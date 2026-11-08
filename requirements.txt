@@ -1,0 +1,18 @@
+# Versions verified in the prototype build environment (Python 3.13, CPU-only).
+# CPU wheel for torch:  pip install torch --index-url https://download.pytorch.org/whl/cpu
+presidio-analyzer==2.2.366
+spacy==3.8.18
+gliner==0.2.29
+gliner2==2.1.0
+openmed[hf]==3.1.0
+torch==2.15.0
+transformers==5.16.1
+Faker==40.44.0
+streamlit==1.66.1
+pandas==3.0.5
+pytest==9.1.1
+# Optional: Azure Health Data Services engine
+azure-health-deidentification==1.0.0
+azure-identity==1.27.0
+# spaCy model (from Hugging Face if GitHub releases are blocked):
+#   python -m spacy download en_core_web_lg

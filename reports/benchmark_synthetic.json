@@ -1,0 +1,1006 @@
+[
+  {
+    "engines": "rules",
+    "verify": "rules",
+    "entity_recall": 0.8176,
+    "char_recall": 0.8277,
+    "char_precision": 0.9844,
+    "ms_per_note": 47.9,
+    "leaks": 93,
+    "review_rate": 0.25,
+    "leaky_notes": 40,
+    "leaky_notes_caught": 10,
+    "recall_by_type": {
+      "ACCOUNT": 1.0,
+      "AGE": 1.0,
+      "CITY": 0.5333333333333333,
+      "DATE": 1.0,
+      "DEVICE": 1.0,
+      "DOCTOR": 0.9833333333333333,
+      "EMAIL": 1.0,
+      "FAX": 1.0,
+      "HEALTH_PLAN": 1.0,
+      "HOSPITAL": 1.0,
+      "IP": 1.0,
+      "LICENSE": 1.0,
+      "MRN": 1.0,
+      "ORGANIZATION": 0.0,
+      "PATIENT": 0.6666666666666666,
+      "PERSON": 0.0,
+      "PHONE": 1.0,
+      "SSN": 1.0,
+      "STREET": 0.8,
+      "URL": 1.0,
+      "ZIP": 0.8
+    },
+    "leaks_by_type": {
+      "PERSON": 30,
+      "CITY": 14,
+      "ORGANIZATION": 20,
+      "PATIENT": 20,
+      "STREET": 4,
+      "ZIP": 4,
+      "DOCTOR": 1
+    },
+    "leak_examples": [
+      {
+        "note_id": "synth-0000",
+        "entity": "PERSON",
+        "gold": "Amanda",
+        "masked_chars": "0/6",
+        "context": "23 and is accompanied today by his wife Amanda, who can be reached at (629) 271-3943. "
+      },
+      {
+        "note_id": "synth-0000",
+        "entity": "CITY",
+        "gold": "Brandihaven",
+        "masked_chars": "0/11",
+        "context": " be reached at (629) 271-3943. Lives in Brandihaven, IL and works at Coleman Public Library"
+      },
+      {
+        "note_id": "synth-0000",
+        "entity": "ORGANIZATION",
+        "gold": "Coleman Public Library",
+        "masked_chars": "0/22",
+        "context": ". Lives in Brandihaven, IL and works at Coleman Public Library. Exam: synovitis of the MCPs. Heberden "
+      },
+      {
+        "note_id": "synth-0001",
+        "entity": "PATIENT",
+        "gold": "Daniel Burton",
+        "masked_chars": "0/13",
+        "context": "r Dr. Montgomery,  Thank you for seeing Daniel Burton (DOB 08/09/1969, MRN A4958837) for eval"
+      },
+      {
+        "note_id": "synth-0002",
+        "entity": "PERSON",
+        "gold": "alicia",
+        "masked_chars": "0/6",
+        "context": "ing prednisone. Spoke with her daughter alicia who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0002",
+        "entity": "PATIENT",
+        "gold": "Holly",
+        "masked_chars": "0/5",
+        "context": "im. Routed to David Barnes, NP. Patient Holly agreed to come in on 11/11/2025. "
+      },
+      {
+        "note_id": "synth-0003",
+        "entity": "ORGANIZATION",
+        "gold": "Cruz Senior Living",
+        "masked_chars": "0/18",
+        "context": "re and Raynaud phenomenon, brought from Cruz Senior Living. Pacemaker serial no. PM749078. Son Ali"
+      },
+      {
+        "note_id": "synth-0003",
+        "entity": "PERSON",
+        "gold": "Alison Murray",
+        "masked_chars": "0/13",
+        "context": "ing. Pacemaker serial no. PM749078. Son Alison Murray is health care proxy, phone 411-708-871"
+      },
+      {
+        "note_id": "synth-0004",
+        "entity": "PERSON",
+        "gold": "Monica",
+        "masked_chars": "0/6",
+        "context": "and is accompanied today by his husband Monica, who can be reached at 947.659.4717. Li"
+      },
+      {
+        "note_id": "synth-0004",
+        "entity": "CITY",
+        "gold": "East Shaneside",
+        "masked_chars": "0/14",
+        "context": "an be reached at 947.659.4717. Lives in East Shaneside, KY and works at Perry Elementary Schoo"
+      },
+      {
+        "note_id": "synth-0004",
+        "entity": "ORGANIZATION",
+        "gold": "Perry Elementary School",
+        "masked_chars": "0/23",
+        "context": "ives in East Shaneside, KY and works at Perry Elementary School. Exam: synovitis of the MCPs. Raynaud p"
+      },
+      {
+        "note_id": "synth-0005",
+        "entity": "PATIENT",
+        "gold": "Tina Hernandez",
+        "masked_chars": "0/14",
+        "context": "ear Dr. Martinez,  Thank you for seeing Tina Hernandez (DOB 10/27/1992, MRN E5975018) for eval"
+      },
+      {
+        "note_id": "synth-0006",
+        "entity": "PERSON",
+        "gold": "timothy",
+        "masked_chars": "0/7",
+        "context": " sulfasalazine. Spoke with her daughter timothy who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0006",
+        "entity": "PATIENT",
+        "gold": "Anita",
+        "masked_chars": "0/5",
+        "context": " Routed to Scott Rodriguez, NP. Patient Anita agreed to come in on Mar 27, 2025. "
+      },
+      {
+        "note_id": "synth-0007",
+        "entity": "ORGANIZATION",
+        "gold": "Collins Senior Living",
+        "masked_chars": "0/21",
+        "context": "t flare and Still disease, brought from Collins Senior Living. Pacemaker serial no. SN801133. Son Pau"
+      }
+    ]
+  },
+  {
+    "engines": "rules+spacy",
+    "verify": "rules",
+    "entity_recall": 0.9608,
+    "char_recall": 0.9744,
+    "char_precision": 0.8953,
+    "ms_per_note": 43.3,
+    "leaks": 20,
+    "review_rate": 0.25,
+    "leaky_notes": 20,
+    "leaky_notes_caught": 10,
+    "recall_by_type": {
+      "ACCOUNT": 1.0,
+      "AGE": 1.0,
+      "CITY": 0.9666666666666667,
+      "DATE": 1.0,
+      "DEVICE": 1.0,
+      "DOCTOR": 1.0,
+      "EMAIL": 1.0,
+      "FAX": 1.0,
+      "HEALTH_PLAN": 1.0,
+      "HOSPITAL": 1.0,
+      "IP": 1.0,
+      "LICENSE": 1.0,
+      "MRN": 1.0,
+      "ORGANIZATION": 0.9,
+      "PATIENT": 1.0,
+      "PERSON": 0.6666666666666666,
+      "PHONE": 1.0,
+      "SSN": 1.0,
+      "STREET": 0.8,
+      "URL": 1.0,
+      "ZIP": 0.85
+    },
+    "leaks_by_type": {
+      "CITY": 1,
+      "PERSON": 10,
+      "ORGANIZATION": 2,
+      "STREET": 4,
+      "ZIP": 3
+    },
+    "leak_examples": [
+      {
+        "note_id": "synth-0000",
+        "entity": "CITY",
+        "gold": "Brandihaven",
+        "masked_chars": "0/11",
+        "context": " be reached at (629) 271-3943. Lives in Brandihaven, IL and works at Coleman Public Library"
+      },
+      {
+        "note_id": "synth-0002",
+        "entity": "PERSON",
+        "gold": "alicia",
+        "masked_chars": "0/6",
+        "context": "ing prednisone. Spoke with her daughter alicia who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0004",
+        "entity": "ORGANIZATION",
+        "gold": "Perry Elementary School",
+        "masked_chars": "0/23",
+        "context": "ives in East Shaneside, KY and works at Perry Elementary School. Exam: synovitis of the MCPs. Raynaud p"
+      },
+      {
+        "note_id": "synth-0006",
+        "entity": "PERSON",
+        "gold": "timothy",
+        "masked_chars": "0/7",
+        "context": " sulfasalazine. Spoke with her daughter timothy who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0009",
+        "entity": "STREET",
+        "gold": "63387 Simon Burgs",
+        "masked_chars": "11/17",
+        "context": "Kramer Health 63387 Simon Burgs Thomasborough, UT 79817 Tel (568) 899-6"
+      },
+      {
+        "note_id": "synth-0010",
+        "entity": "PERSON",
+        "gold": "mary",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter mary who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0011",
+        "entity": "ZIP",
+        "gold": "61495",
+        "masked_chars": "0/5",
+        "context": ": 676 Jenny Extension, North Edward, MH 61495  HPI: 102-year-old with gout flare and "
+      },
+      {
+        "note_id": "synth-0013",
+        "entity": "STREET",
+        "gold": "9868 Amanda Pine Apt. 729",
+        "masked_chars": "15/25",
+        "context": "Kent Clinic 9868 Amanda Pine Apt. 729 Port Laurenburgh, FL 62562 Tel 586-352-"
+      },
+      {
+        "note_id": "synth-0014",
+        "entity": "PERSON",
+        "gold": "anna",
+        "masked_chars": "0/4",
+        "context": "ng tofacitinib. Spoke with her daughter anna who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0017",
+        "entity": "ZIP",
+        "gold": "89102",
+        "masked_chars": "0/5",
+        "context": " 31144 Rebecca Falls Katelynchester, PR 89102 Tel 466-398-9914  Fax 658-940-5726  02/"
+      },
+      {
+        "note_id": "synth-0018",
+        "entity": "PERSON",
+        "gold": "laurie",
+        "masked_chars": "0/6",
+        "context": "ng allopurinol. Spoke with her daughter laurie who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0019",
+        "entity": "STREET",
+        "gold": "24023 Fuller Pines",
+        "masked_chars": "12/18",
+        "context": "er 27, 2023   SSN: 133-06-8633 Address: 24023 Fuller Pines, West Sean, TX 23818  HPI: 92-year-old "
+      },
+      {
+        "note_id": "synth-0022",
+        "entity": "PERSON",
+        "gold": "john",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter john who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0026",
+        "entity": "PERSON",
+        "gold": "william",
+        "masked_chars": "0/7",
+        "context": "ng allopurinol. Spoke with her daughter william who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0028",
+        "entity": "ORGANIZATION",
+        "gold": "Maddox Elementary School",
+        "masked_chars": "0/24",
+        "context": ". Lives in Melissaview, CT and works at Maddox Elementary School. Exam: synovitis of the MCPs. Crohn dis"
+      }
+    ]
+  },
+  {
+    "engines": "rules+gliner2",
+    "verify": "rules",
+    "entity_recall": 0.9725,
+    "char_recall": 0.9906,
+    "char_precision": 0.9396,
+    "ms_per_note": 475.5,
+    "leaks": 14,
+    "review_rate": 0.25,
+    "leaky_notes": 14,
+    "leaky_notes_caught": 10,
+    "recall_by_type": {
+      "ACCOUNT": 1.0,
+      "AGE": 1.0,
+      "CITY": 1.0,
+      "DATE": 1.0,
+      "DEVICE": 1.0,
+      "DOCTOR": 0.9833333333333333,
+      "EMAIL": 1.0,
+      "FAX": 1.0,
+      "HEALTH_PLAN": 1.0,
+      "HOSPITAL": 1.0,
+      "IP": 1.0,
+      "LICENSE": 1.0,
+      "MRN": 1.0,
+      "ORGANIZATION": 1.0,
+      "PATIENT": 1.0,
+      "PERSON": 0.6666666666666666,
+      "PHONE": 1.0,
+      "SSN": 1.0,
+      "STREET": 0.85,
+      "URL": 1.0,
+      "ZIP": 1.0
+    },
+    "leaks_by_type": {
+      "PERSON": 10,
+      "STREET": 3,
+      "DOCTOR": 1
+    },
+    "leak_examples": [
+      {
+        "note_id": "synth-0002",
+        "entity": "PERSON",
+        "gold": "alicia",
+        "masked_chars": "0/6",
+        "context": "ing prednisone. Spoke with her daughter alicia who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0006",
+        "entity": "PERSON",
+        "gold": "timothy",
+        "masked_chars": "0/7",
+        "context": " sulfasalazine. Spoke with her daughter timothy who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0009",
+        "entity": "STREET",
+        "gold": "63387 Simon Burgs",
+        "masked_chars": "16/17",
+        "context": "Kramer Health 63387 Simon Burgs Thomasborough, UT 79817 Tel (568) 899-6"
+      },
+      {
+        "note_id": "synth-0010",
+        "entity": "PERSON",
+        "gold": "mary",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter mary who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0014",
+        "entity": "PERSON",
+        "gold": "anna",
+        "masked_chars": "0/4",
+        "context": "ng tofacitinib. Spoke with her daughter anna who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0018",
+        "entity": "PERSON",
+        "gold": "laurie",
+        "masked_chars": "0/6",
+        "context": "ng allopurinol. Spoke with her daughter laurie who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0019",
+        "entity": "STREET",
+        "gold": "24023 Fuller Pines",
+        "masked_chars": "17/18",
+        "context": "er 27, 2023   SSN: 133-06-8633 Address: 24023 Fuller Pines, West Sean, TX 23818  HPI: 92-year-old "
+      },
+      {
+        "note_id": "synth-0022",
+        "entity": "PERSON",
+        "gold": "john",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter john who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0025",
+        "entity": "DOCTOR",
+        "gold": "Kimberly Collins MD",
+        "masked_chars": "16/19",
+        "context": "l.example.com/records/7826.  Sincerely, Kimberly Collins MD, MD NPI 1130590580 "
+      },
+      {
+        "note_id": "synth-0026",
+        "entity": "PERSON",
+        "gold": "william",
+        "masked_chars": "0/7",
+        "context": "ng allopurinol. Spoke with her daughter william who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0030",
+        "entity": "PERSON",
+        "gold": "timothy",
+        "masked_chars": "0/7",
+        "context": " sulfasalazine. Spoke with her daughter timothy who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0034",
+        "entity": "PERSON",
+        "gold": "james",
+        "masked_chars": "0/5",
+        "context": "ing prednisone. Spoke with her daughter james who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0035",
+        "entity": "STREET",
+        "gold": "64003 Dyer Rue",
+        "masked_chars": "13/14",
+        "context": "er 21, 2023   SSN: 539-31-8963 Address: 64003 Dyer Rue, Millerbury, TN 56117  HPI: 93-year-old"
+      },
+      {
+        "note_id": "synth-0038",
+        "entity": "PERSON",
+        "gold": "gary",
+        "masked_chars": "0/4",
+        "context": "ing prednisone. Spoke with her daughter gary who manages meds. Pharmacy contact emai"
+      }
+    ]
+  },
+  {
+    "engines": "rules+nvidia",
+    "verify": "rules",
+    "entity_recall": 0.949,
+    "char_recall": 0.9752,
+    "char_precision": 0.9694,
+    "ms_per_note": 1165.0,
+    "leaks": 26,
+    "review_rate": 0.575,
+    "leaky_notes": 24,
+    "leaky_notes_caught": 21,
+    "recall_by_type": {
+      "ACCOUNT": 1.0,
+      "AGE": 1.0,
+      "CITY": 0.9666666666666667,
+      "DATE": 1.0,
+      "DEVICE": 1.0,
+      "DOCTOR": 0.9833333333333333,
+      "EMAIL": 1.0,
+      "FAX": 1.0,
+      "HEALTH_PLAN": 1.0,
+      "HOSPITAL": 1.0,
+      "IP": 1.0,
+      "LICENSE": 1.0,
+      "MRN": 1.0,
+      "ORGANIZATION": 1.0,
+      "PATIENT": 0.9666666666666667,
+      "PERSON": 0.3333333333333333,
+      "PHONE": 1.0,
+      "SSN": 1.0,
+      "STREET": 0.9,
+      "URL": 1.0,
+      "ZIP": 1.0
+    },
+    "leaks_by_type": {
+      "PERSON": 20,
+      "STREET": 2,
+      "CITY": 1,
+      "PATIENT": 2,
+      "DOCTOR": 1
+    },
+    "leak_examples": [
+      {
+        "note_id": "synth-0002",
+        "entity": "PERSON",
+        "gold": "alicia",
+        "masked_chars": "0/6",
+        "context": "ing prednisone. Spoke with her daughter alicia who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0003",
+        "entity": "PERSON",
+        "gold": "Alison Murray",
+        "masked_chars": "6/13",
+        "context": "ing. Pacemaker serial no. PM749078. Son Alison Murray is health care proxy, phone 411-708-871"
+      },
+      {
+        "note_id": "synth-0006",
+        "entity": "PERSON",
+        "gold": "timothy",
+        "masked_chars": "0/7",
+        "context": " sulfasalazine. Spoke with her daughter timothy who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0007",
+        "entity": "PERSON",
+        "gold": "Paul Yang",
+        "masked_chars": "4/9",
+        "context": "ing. Pacemaker serial no. SN801133. Son Paul Yang is health care proxy, phone 556-223-756"
+      },
+      {
+        "note_id": "synth-0009",
+        "entity": "STREET",
+        "gold": "63387 Simon Burgs",
+        "masked_chars": "0/17",
+        "context": "Kramer Health 63387 Simon Burgs Thomasborough, UT 79817 Tel (568) 899-6"
+      },
+      {
+        "note_id": "synth-0010",
+        "entity": "PERSON",
+        "gold": "mary",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter mary who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0011",
+        "entity": "PERSON",
+        "gold": "Ronald Baird",
+        "masked_chars": "6/12",
+        "context": "ing. Pacemaker serial no. SN518359. Son Ronald Baird is health care proxy, phone 604.306.788"
+      },
+      {
+        "note_id": "synth-0013",
+        "entity": "STREET",
+        "gold": "9868 Amanda Pine Apt. 729",
+        "masked_chars": "20/25",
+        "context": "Kent Clinic 9868 Amanda Pine Apt. 729 Port Laurenburgh, FL 62562 Tel 586-352-"
+      },
+      {
+        "note_id": "synth-0014",
+        "entity": "PERSON",
+        "gold": "anna",
+        "masked_chars": "0/4",
+        "context": "ng tofacitinib. Spoke with her daughter anna who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0015",
+        "entity": "CITY",
+        "gold": "East Elizabethville",
+        "masked_chars": "14/19",
+        "context": " Address: 372 Martinez Mills Suite 136, East Elizabethville, MH 20744  HPI: 98-year-old with gout f"
+      },
+      {
+        "note_id": "synth-0015",
+        "entity": "PERSON",
+        "gold": "Holly King",
+        "masked_chars": "5/10",
+        "context": "ing. Pacemaker serial no. SN774147. Son Holly King is health care proxy, phone 294.912.427"
+      },
+      {
+        "note_id": "synth-0018",
+        "entity": "PERSON",
+        "gold": "laurie",
+        "masked_chars": "0/6",
+        "context": "ng allopurinol. Spoke with her daughter laurie who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0019",
+        "entity": "PERSON",
+        "gold": "Wendy Johnson",
+        "masked_chars": "5/13",
+        "context": "ing. Pacemaker serial no. SN190963. Son Wendy Johnson is health care proxy, phone 940-605-758"
+      },
+      {
+        "note_id": "synth-0021",
+        "entity": "PATIENT",
+        "gold": "Vicki Hood MD",
+        "masked_chars": "10/13",
+        "context": "Dear Dr. Kaufman,  Thank you for seeing Vicki Hood MD (DOB 11/5/1972, MRN 35811353) for evalu"
+      },
+      {
+        "note_id": "synth-0022",
+        "entity": "PERSON",
+        "gold": "john",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter john who manages meds. Pharmacy contact emai"
+      }
+    ]
+  },
+  {
+    "engines": "rules+openmed",
+    "verify": "rules",
+    "entity_recall": 0.9588,
+    "char_recall": 0.9672,
+    "char_precision": 0.9666,
+    "ms_per_note": 260.2,
+    "leaks": 21,
+    "review_rate": 0.25,
+    "leaky_notes": 21,
+    "leaky_notes_caught": 10,
+    "recall_by_type": {
+      "ACCOUNT": 1.0,
+      "AGE": 1.0,
+      "CITY": 1.0,
+      "DATE": 1.0,
+      "DEVICE": 1.0,
+      "DOCTOR": 0.9833333333333333,
+      "EMAIL": 1.0,
+      "FAX": 1.0,
+      "HEALTH_PLAN": 1.0,
+      "HOSPITAL": 1.0,
+      "IP": 1.0,
+      "LICENSE": 1.0,
+      "MRN": 1.0,
+      "ORGANIZATION": 0.65,
+      "PATIENT": 0.9833333333333333,
+      "PERSON": 0.6666666666666666,
+      "PHONE": 1.0,
+      "SSN": 1.0,
+      "STREET": 0.9,
+      "URL": 1.0,
+      "ZIP": 1.0
+    },
+    "leaks_by_type": {
+      "ORGANIZATION": 7,
+      "PERSON": 10,
+      "STREET": 2,
+      "PATIENT": 1,
+      "DOCTOR": 1
+    },
+    "leak_examples": [
+      {
+        "note_id": "synth-0000",
+        "entity": "ORGANIZATION",
+        "gold": "Coleman Public Library",
+        "masked_chars": "7/22",
+        "context": ". Lives in Brandihaven, IL and works at Coleman Public Library. Exam: synovitis of the MCPs. Heberden "
+      },
+      {
+        "note_id": "synth-0002",
+        "entity": "PERSON",
+        "gold": "alicia",
+        "masked_chars": "0/6",
+        "context": "ing prednisone. Spoke with her daughter alicia who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0004",
+        "entity": "ORGANIZATION",
+        "gold": "Perry Elementary School",
+        "masked_chars": "5/23",
+        "context": "ives in East Shaneside, KY and works at Perry Elementary School. Exam: synovitis of the MCPs. Raynaud p"
+      },
+      {
+        "note_id": "synth-0006",
+        "entity": "PERSON",
+        "gold": "timothy",
+        "masked_chars": "0/7",
+        "context": " sulfasalazine. Spoke with her daughter timothy who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0009",
+        "entity": "STREET",
+        "gold": "63387 Simon Burgs",
+        "masked_chars": "16/17",
+        "context": "Kramer Health 63387 Simon Burgs Thomasborough, UT 79817 Tel (568) 899-6"
+      },
+      {
+        "note_id": "synth-0010",
+        "entity": "PERSON",
+        "gold": "mary",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter mary who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0012",
+        "entity": "ORGANIZATION",
+        "gold": "Allen Elementary School",
+        "masked_chars": "5/23",
+        "context": "Lives in South Valerie, ID and works at Allen Elementary School. Exam: synovitis of the MCPs. Raynaud p"
+      },
+      {
+        "note_id": "synth-0013",
+        "entity": "STREET",
+        "gold": "9868 Amanda Pine Apt. 729",
+        "masked_chars": "22/25",
+        "context": "Kent Clinic 9868 Amanda Pine Apt. 729 Port Laurenburgh, FL 62562 Tel 586-352-"
+      },
+      {
+        "note_id": "synth-0014",
+        "entity": "PERSON",
+        "gold": "anna",
+        "masked_chars": "0/4",
+        "context": "ng tofacitinib. Spoke with her daughter anna who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0016",
+        "entity": "ORGANIZATION",
+        "gold": "Morgan Elementary School",
+        "masked_chars": "0/24",
+        "context": " Lives in Mcknightfurt, MA and works at Morgan Elementary School. Exam: synovitis of the MCPs. Sjogren s"
+      },
+      {
+        "note_id": "synth-0018",
+        "entity": "PERSON",
+        "gold": "laurie",
+        "masked_chars": "0/6",
+        "context": "ng allopurinol. Spoke with her daughter laurie who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0020",
+        "entity": "ORGANIZATION",
+        "gold": "Daniel Elementary School",
+        "masked_chars": "0/24",
+        "context": "3. Lives in Wallerport, UT and works at Daniel Elementary School. Exam: synovitis of the MCPs. Baker cys"
+      },
+      {
+        "note_id": "synth-0021",
+        "entity": "PATIENT",
+        "gold": "Vicki Hood MD",
+        "masked_chars": "10/13",
+        "context": "Dear Dr. Kaufman,  Thank you for seeing Vicki Hood MD (DOB 11/5/1972, MRN 35811353) for evalu"
+      },
+      {
+        "note_id": "synth-0022",
+        "entity": "PERSON",
+        "gold": "john",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter john who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0024",
+        "entity": "ORGANIZATION",
+        "gold": "Hall Elementary School",
+        "masked_chars": "0/22",
+        "context": "ves in Lake Aliciafort, KS and works at Hall Elementary School. Exam: synovitis of the MCPs. Bouchard "
+      }
+    ]
+  },
+  {
+    "engines": "rules+gliner2+openmed",
+    "verify": "rules",
+    "entity_recall": 0.9765,
+    "char_recall": 0.9909,
+    "char_precision": 0.9222,
+    "ms_per_note": 1273.4,
+    "leaks": 12,
+    "review_rate": 0.25,
+    "leaky_notes": 12,
+    "leaky_notes_caught": 10,
+    "recall_by_type": {
+      "ACCOUNT": 1.0,
+      "AGE": 1.0,
+      "CITY": 1.0,
+      "DATE": 1.0,
+      "DEVICE": 1.0,
+      "DOCTOR": 0.9833333333333333,
+      "EMAIL": 1.0,
+      "FAX": 1.0,
+      "HEALTH_PLAN": 1.0,
+      "HOSPITAL": 1.0,
+      "IP": 1.0,
+      "LICENSE": 1.0,
+      "MRN": 1.0,
+      "ORGANIZATION": 1.0,
+      "PATIENT": 1.0,
+      "PERSON": 0.6666666666666666,
+      "PHONE": 1.0,
+      "SSN": 1.0,
+      "STREET": 0.95,
+      "URL": 1.0,
+      "ZIP": 1.0
+    },
+    "leaks_by_type": {
+      "PERSON": 10,
+      "STREET": 1,
+      "DOCTOR": 1
+    },
+    "leak_examples": [
+      {
+        "note_id": "synth-0002",
+        "entity": "PERSON",
+        "gold": "alicia",
+        "masked_chars": "0/6",
+        "context": "ing prednisone. Spoke with her daughter alicia who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0006",
+        "entity": "PERSON",
+        "gold": "timothy",
+        "masked_chars": "0/7",
+        "context": " sulfasalazine. Spoke with her daughter timothy who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0009",
+        "entity": "STREET",
+        "gold": "63387 Simon Burgs",
+        "masked_chars": "16/17",
+        "context": "Kramer Health 63387 Simon Burgs Thomasborough, UT 79817 Tel (568) 899-6"
+      },
+      {
+        "note_id": "synth-0010",
+        "entity": "PERSON",
+        "gold": "mary",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter mary who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0014",
+        "entity": "PERSON",
+        "gold": "anna",
+        "masked_chars": "0/4",
+        "context": "ng tofacitinib. Spoke with her daughter anna who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0018",
+        "entity": "PERSON",
+        "gold": "laurie",
+        "masked_chars": "0/6",
+        "context": "ng allopurinol. Spoke with her daughter laurie who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0022",
+        "entity": "PERSON",
+        "gold": "john",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter john who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0025",
+        "entity": "DOCTOR",
+        "gold": "Kimberly Collins MD",
+        "masked_chars": "16/19",
+        "context": "l.example.com/records/7826.  Sincerely, Kimberly Collins MD, MD NPI 1130590580 "
+      },
+      {
+        "note_id": "synth-0026",
+        "entity": "PERSON",
+        "gold": "william",
+        "masked_chars": "0/7",
+        "context": "ng allopurinol. Spoke with her daughter william who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0030",
+        "entity": "PERSON",
+        "gold": "timothy",
+        "masked_chars": "0/7",
+        "context": " sulfasalazine. Spoke with her daughter timothy who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0034",
+        "entity": "PERSON",
+        "gold": "james",
+        "masked_chars": "0/5",
+        "context": "ing prednisone. Spoke with her daughter james who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0038",
+        "entity": "PERSON",
+        "gold": "gary",
+        "masked_chars": "0/4",
+        "context": "ing prednisone. Spoke with her daughter gary who manages meds. Pharmacy contact emai"
+      }
+    ]
+  },
+  {
+    "engines": "rules+gliner2",
+    "verify": "openmed",
+    "entity_recall": 0.9725,
+    "char_recall": 0.9906,
+    "char_precision": 0.9396,
+    "ms_per_note": 675.6,
+    "leaks": 14,
+    "review_rate": 0.3,
+    "leaky_notes": 14,
+    "leaky_notes_caught": 10,
+    "recall_by_type": {
+      "ACCOUNT": 1.0,
+      "AGE": 1.0,
+      "CITY": 1.0,
+      "DATE": 1.0,
+      "DEVICE": 1.0,
+      "DOCTOR": 0.9833333333333333,
+      "EMAIL": 1.0,
+      "FAX": 1.0,
+      "HEALTH_PLAN": 1.0,
+      "HOSPITAL": 1.0,
+      "IP": 1.0,
+      "LICENSE": 1.0,
+      "MRN": 1.0,
+      "ORGANIZATION": 1.0,
+      "PATIENT": 1.0,
+      "PERSON": 0.6666666666666666,
+      "PHONE": 1.0,
+      "SSN": 1.0,
+      "STREET": 0.85,
+      "URL": 1.0,
+      "ZIP": 1.0
+    },
+    "leaks_by_type": {
+      "PERSON": 10,
+      "STREET": 3,
+      "DOCTOR": 1
+    },
+    "leak_examples": [
+      {
+        "note_id": "synth-0002",
+        "entity": "PERSON",
+        "gold": "alicia",
+        "masked_chars": "0/6",
+        "context": "ing prednisone. Spoke with her daughter alicia who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0006",
+        "entity": "PERSON",
+        "gold": "timothy",
+        "masked_chars": "0/7",
+        "context": " sulfasalazine. Spoke with her daughter timothy who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0009",
+        "entity": "STREET",
+        "gold": "63387 Simon Burgs",
+        "masked_chars": "16/17",
+        "context": "Kramer Health 63387 Simon Burgs Thomasborough, UT 79817 Tel (568) 899-6"
+      },
+      {
+        "note_id": "synth-0010",
+        "entity": "PERSON",
+        "gold": "mary",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter mary who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0014",
+        "entity": "PERSON",
+        "gold": "anna",
+        "masked_chars": "0/4",
+        "context": "ng tofacitinib. Spoke with her daughter anna who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0018",
+        "entity": "PERSON",
+        "gold": "laurie",
+        "masked_chars": "0/6",
+        "context": "ng allopurinol. Spoke with her daughter laurie who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0019",
+        "entity": "STREET",
+        "gold": "24023 Fuller Pines",
+        "masked_chars": "17/18",
+        "context": "er 27, 2023   SSN: 133-06-8633 Address: 24023 Fuller Pines, West Sean, TX 23818  HPI: 92-year-old "
+      },
+      {
+        "note_id": "synth-0022",
+        "entity": "PERSON",
+        "gold": "john",
+        "masked_chars": "0/4",
+        "context": "g methotrexate. Spoke with her daughter john who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0025",
+        "entity": "DOCTOR",
+        "gold": "Kimberly Collins MD",
+        "masked_chars": "16/19",
+        "context": "l.example.com/records/7826.  Sincerely, Kimberly Collins MD, MD NPI 1130590580 "
+      },
+      {
+        "note_id": "synth-0026",
+        "entity": "PERSON",
+        "gold": "william",
+        "masked_chars": "0/7",
+        "context": "ng allopurinol. Spoke with her daughter william who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0030",
+        "entity": "PERSON",
+        "gold": "timothy",
+        "masked_chars": "0/7",
+        "context": " sulfasalazine. Spoke with her daughter timothy who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0034",
+        "entity": "PERSON",
+        "gold": "james",
+        "masked_chars": "0/5",
+        "context": "ing prednisone. Spoke with her daughter james who manages meds. Pharmacy contact emai"
+      },
+      {
+        "note_id": "synth-0035",
+        "entity": "STREET",
+        "gold": "64003 Dyer Rue",
+        "masked_chars": "13/14",
+        "context": "er 21, 2023   SSN: 539-31-8963 Address: 64003 Dyer Rue, Millerbury, TN 56117  HPI: 93-year-old"
+      },
+      {
+        "note_id": "synth-0038",
+        "entity": "PERSON",
+        "gold": "gary",
+        "masked_chars": "0/4",
+        "context": "ing prednisone. Spoke with her daughter gary who manages meds. Pharmacy contact emai"
+      }
+    ]
+  }
+]

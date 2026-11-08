@@ -1,0 +1,55 @@
+# CLAUDE.md: ClinicSafeAI PHI de-identification app
+
+Read this file first in every coding session. It holds the rules that every change must respect. The full specification is `docs/design/PHASE1_SPEC.md`; references are in `docs/design/REFERENCES.md`; open decisions are in `docs/design/DECISIONS.md`; project inputs are in `docs/context/`.
+
+## What we are building
+
+A locally installed Windows and macOS application that lets non-technical physicians de-identify clinical documents (TXT, Word, CSV, PDF; images later) before using an AI assistant. One engine, two modes:
+
+- **Desktop mode:** Tauri 2 window, Python engine as a sidecar bound to 127.0.0.1, single physician, works offline.
+- **Clinic-server mode:** same engine as a background service on the clinic network, browser access, TLS, individual sign-in with MFA, roles.
+
+The physician drops a file, sees the original with identifiers highlighted (left) and the redacted text (right), reviews yellow items, approves with an attestation, downloads an AI-ready file (.md, .txt or .csv), and later pastes the AI answer back to restore real names from an encrypted local vault.
+
+The existing `deid/` package (v1.1.0) is the engine core. Reuse it; do not rewrite detection.
+
+## Non-negotiable invariants (HIPAA and safety)
+
+Every pull request must keep all of these true. If a task seems to require breaking one, stop and ask.
+
+1. **No PHI leaves the machine** except the approved, tokenized download or clipboard copy that the physician explicitly triggers. No telemetry, analytics, crash upload or network call may carry document content, file names, detected values or tokens-to-value mappings.
+2. **No outbound network during processing.** Models are bundled and loaded from disk; set HF_HUB_OFFLINE=1, TRANSFORMERS_OFFLINE=1, OPENMED_OFFLINE=1. Model files are SHA-256 verified before load; refuse to load on mismatch or missing manifest.
+3. **Logs and audit records never contain PHI.** Allow-listed fields only: user, time, action, file type, counts by category, gate result, engine and model versions, error codes. Never raw text, file names, tokens or values. Add a test whenever a new log field is introduced.
+4. **PHI at rest only in the encrypted vault.** Originals and the token lookup table live in a SQLCipher database whose key is held by the OS key store (Windows DPAPI, macOS Keychain). No plaintext PHI in temp files, caches, OCR output or crash dumps. Refuse to start if full-disk encryption (BitLocker or FileVault) is off.
+5. **Tokens are random.** Generate re-identification tokens with a cryptographically secure random generator (`secrets`). Never derive a token from the identifier (no hashes, no HMAC, no encryption of the value): 45 CFR 164.514(c)(1). Consistency across documents comes from looking the identifier up in the vault.
+6. **Safe Harbor transforms are fixed:** all 18 identifier categories replaced; dates reduced to year; year withheld when an age over 89 appears; ZIP reduced to 3 digits, or 000 for restricted areas. Date shifting is never used in Safe Harbor output.
+7. **Fail closed.** Unsupported content, image-only PDF pages, detector errors or timeouts, verification findings or unreviewed items block release. The gate never returns "ready" by default.
+8. **No compliance claims in the product.** Never label output "HIPAA compliant" or "de-identified". Use "Safe Harbor candidate" until the gate passes and a named reviewer attests.
+9. **Downloads use neutral file names** (`deidentified_YYYY-MM-DD_NNNN.md`), never derived from the original name, and are re-scanned as written; saving is blocked on any finding.
+10. **Server mode is never exposed without authentication.** Desktop mode binds only to 127.0.0.1 with a per-launch token.
+
+## Engineering conventions
+
+- Python 3.12 for the engine; TypeScript + React for the UI; Rust only for the Tauri shell.
+- Keep the engine importable and testable without the UI. The UI talks to the engine only through the local HTTP API defined in the spec.
+- Synthetic data only, in code, tests, fixtures, screenshots and issues. Never paste real patient data anywhere, including prompts to AI tools.
+- Every requirement in the spec has an ID (for example `R2.3`, `SEC-4`). Reference the ID in commit messages and test names.
+- Write the test first for any change to detection, transformation, gate, vault or export.
+- Pin every dependency version and every model revision; record them in the report and the audit record.
+- Professional, plain wording in UI text: no technical terms on physician screens (see spec section 7).
+
+## Commands
+
+```bash
+pip install -r requirements.txt          # engine dependencies
+python -m pytest -q                      # unit tests (rules engine only, no model download)
+python -m deid.cli evaluate --n 40       # synthetic benchmark (needs models)
+```
+
+Commands for the engine service, UI and desktop build are added as those parts are built (spec section 12).
+
+## Current state (2026-11-08)
+
+- `deid/` v1.1.0: 7-stage pipeline, release gate, OpenMed verifier, PHI-free audit, model integrity check, 65 tests passing.
+- `app.py` (Streamlit) and `infra/` (Azure) belong to the earlier cloud prototype. The Streamlit UI is replaced in phase 1; Azure is optional pending decision D-6.
+- Phase 1 work has not started. Begin with milestone M1 in the spec.

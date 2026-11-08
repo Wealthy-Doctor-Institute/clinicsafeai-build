@@ -1,0 +1,18 @@
+[
+  {
+    "allowedMemberTypes": ["User"],
+    "description": "Can de-identify notes and download de-identified output.",
+    "displayName": "De-identification user",
+    "isEnabled": true,
+    "value": "Deid.User",
+    "id": "0d3c6b6e-6a51-4d7a-9a0e-5b1f2b7c8d01"
+  },
+  {
+    "allowedMemberTypes": ["User"],
+    "description": "User rights plus quick evaluation and, when enabled, audited viewing of original values.",
+    "displayName": "De-identification administrator",
+    "isEnabled": true,
+    "value": "Deid.Admin",
+    "id": "0d3c6b6e-6a51-4d7a-9a0e-5b1f2b7c8d02"
+  }
+]
