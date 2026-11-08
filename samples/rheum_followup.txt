@@ -1,0 +1,15 @@
+RHEUMATOLOGY FOLLOW-UP NOTE
+Patient: Maria L. Gonzalez        MRN: 4482913        DOB: 03/14/1961
+Date of service: October 2, 2026
+Attending: Alan Whitfield, MD     Mercy Rheumatology Associates, 1420 Oak Street, Suite 210, Toledo, OH 43604
+Phone: (419) 555-0182   Fax: 419-555-0199   Email: maria.gonzalez61@example.com
+Insurance: Buckeye Health Plan, Member ID: BHP-77120934
+
+HPI: Ms. Gonzalez is a 65-year-old woman with seropositive rheumatoid arthritis diagnosed in 2014,
+on methotrexate 15 mg weekly. She reports morning stiffness of 45 minutes, improved from 2 hours
+at the visit on 7/18/2026. Her mother, Rosa Gonzalez (age 91), lives with her in Toledo and drives
+her to visits. She works as a schoolteacher at Lincoln Elementary.
+
+Labs (drawn 09/28/2026): CRP 6.2 mg/L, ESR 24 mm/hr. Accession no. LAB-2026-558812.
+Plan: Continue methotrexate, start folic acid. Follow up in 3 months. Patient portal: https://portal.mercyrheum.example.com/u/mgonzalez
+Electronically signed by: Alan Whitfield, MD on 10/02/2026 14:32. NPI 1093817745.
