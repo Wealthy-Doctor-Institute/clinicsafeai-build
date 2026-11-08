@@ -33,6 +33,8 @@ Every pull request must keep all of these true. If a task seems to require break
 - Python 3.12 for the engine; TypeScript + React for the UI; Rust only for the Tauri shell.
 - Keep the engine importable and testable without the UI. The UI talks to the engine only through the local HTTP API defined in the spec.
 - Synthetic data only, in code, tests, fixtures, screenshots and issues. Never paste real patient data anywhere, including prompts to AI tools.
+- `.claude/settings.json` denies Claude Code's file tools access to `real_data/`, `exports/`, vault and database files, `.env` files and keys. These rules do not restrict shell commands, so never place real data inside the repository tree, and never use shell commands to read such files.
+- Pull requests follow `.github/pull_request_template.md`.
 - Every requirement in the spec has an ID (for example `R2.3`, `SEC-4`). Reference the ID in commit messages and test names.
 - Write the test first for any change to detection, transformation, gate, vault or export.
 - Pin every dependency version and every model revision; record them in the report and the audit record.
