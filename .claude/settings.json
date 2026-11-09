@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(**/real_data/**)",
+      "Edit(**/real_data/**)",
+      "Write(**/real_data/**)",
+      "Read(**/exports/**)",
+      "Edit(**/exports/**)",
+      "Write(**/exports/**)",
+      "Read(**/*.vault)",
+      "Read(**/*.db)",
+      "Read(**/*.sqlite)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Edit(**/.env)",
+      "Edit(**/.env.*)",
+      "Write(**/.env)",
+      "Write(**/.env.*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)"
+    ]
+  }
+}
