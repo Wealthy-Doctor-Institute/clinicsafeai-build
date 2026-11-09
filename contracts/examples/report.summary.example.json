@@ -1,0 +1,207 @@
+{
+  "schema_version": "1.0",
+  "variant": "summary",
+  "document": {
+    "source_type": "docx",
+    "units": 12,
+    "hidden_units": 2,
+    "processed_at": "2026-11-09T15:00:00Z",
+    "engine_version": "1.1.0",
+    "models": [
+      {
+        "name": "gliner2-privacy-filter-PII-multi",
+        "revision": "1cb4166094dc58fa8d836429f060d6c95f62b495",
+        "sha256": "example"
+      },
+      {
+        "name": "OpenMed-PII-SuperClinical-Small-44M-v1",
+        "revision": "a2360d3f42526fc660ac3b2b2301e1c2d94eba61",
+        "sha256": "example"
+      }
+    ],
+    "policy": "Approved Safe Harbor candidate"
+  },
+  "identified": [
+    {
+      "safe_harbor_ref": "A",
+      "category": "PATIENT",
+      "count": 1,
+      "action": "tokenized",
+      "detectors": [
+        "gliner2",
+        "rules"
+      ]
+    },
+    {
+      "safe_harbor_ref": "B",
+      "category": "HOSPITAL",
+      "count": 1,
+      "action": "tokenized",
+      "detectors": [
+        "gliner2"
+      ]
+    },
+    {
+      "safe_harbor_ref": "C",
+      "category": "DATE",
+      "count": 2,
+      "action": "generalized",
+      "detectors": [
+        "rules"
+      ]
+    },
+    {
+      "safe_harbor_ref": "H",
+      "category": "MRN",
+      "count": 1,
+      "action": "tokenized",
+      "detectors": [
+        "rules"
+      ]
+    }
+  ],
+  "accuracy": {
+    "benchmark": {
+      "dataset": "synthetic, 40 notes, 510 identifiers (engine 1.1.0)",
+      "strict_recall": 0.973,
+      "precision": 0.94,
+      "per_category": {},
+      "source_file": "benchmark/1.1.0.json"
+    },
+    "confidence": {
+      "threshold": 0.3,
+      "low_confidence_count": 1
+    },
+    "verification": {
+      "status": "PASS",
+      "reasons": {}
+    },
+    "reviewer": {
+      "added": 0,
+      "removed": 0,
+      "kept": 1,
+      "agreement": 1.0
+    }
+  },
+  "hipaa_checks": [
+    {
+      "ref": "A",
+      "name": "Names",
+      "state": "found_removed",
+      "count": 1
+    },
+    {
+      "ref": "B",
+      "name": "Geographic subdivisions smaller than a state",
+      "state": "found_removed",
+      "count": 1
+    },
+    {
+      "ref": "C",
+      "name": "Dates (except year) and ages over 89",
+      "state": "found_removed",
+      "count": 2
+    },
+    {
+      "ref": "D",
+      "name": "Telephone numbers",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "E",
+      "name": "Fax numbers",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "F",
+      "name": "Email addresses",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "G",
+      "name": "Social Security numbers",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "H",
+      "name": "Medical record numbers",
+      "state": "found_removed",
+      "count": 1
+    },
+    {
+      "ref": "I",
+      "name": "Health plan beneficiary numbers",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "J",
+      "name": "Account numbers",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "K",
+      "name": "Certificate and license numbers",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "L",
+      "name": "Vehicle identifiers and serial numbers",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "M",
+      "name": "Device identifiers and serial numbers",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "N",
+      "name": "Web URLs",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "O",
+      "name": "IP addresses",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "P",
+      "name": "Biometric identifiers",
+      "state": "none_detected",
+      "count": 0
+    },
+    {
+      "ref": "Q",
+      "name": "Full-face photographs and comparable images",
+      "state": "not_checkable_in_text",
+      "count": 0
+    },
+    {
+      "ref": "R",
+      "name": "Any other unique identifying number, characteristic or code",
+      "state": "none_detected",
+      "count": 0
+    }
+  ],
+  "rules_applied": [
+    "dates_to_year",
+    "age_over_89",
+    "zip3_restricted_000"
+  ],
+  "release": {
+    "gate": "PASS",
+    "reviewer": "user-0001",
+    "approved_at": "2026-11-09T15:04:00Z",
+    "attestation": true
+  }
+}

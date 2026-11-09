@@ -1,6 +1,6 @@
 # PHI De-identification Service
 
-> **Phase 1 (ClinicSafeAI desktop app):** start with `CLAUDE.md`, then `docs/design/PHASE1_SPEC.md`, `docs/design/DECISIONS.md` and `docs/design/REFERENCES.md`. Project inputs are in `docs/context/`.
+> **Phase 1 (ClinicSafeAI desktop app):** start with `CLAUDE.md`, then `docs/design/WORKSTREAMS.md` (who owns `deid/`, `documents/`, `app/` and `contracts/`), `docs/design/PHASE1_SPEC.md`, `docs/design/DECISIONS.md` and `docs/design/REFERENCES.md`. Project inputs are in `docs/context/`.
 
 
 A de-identification service that de-identifies free-text clinical notes. It runs several detection engines side by side under Microsoft Presidio, merges their findings so nothing flagged by any engine is missed, and applies HIPAA Safe Harbor style transformations or consistent surrogates. Every document gets a residual-risk scan and an audit record.
@@ -16,7 +16,7 @@ A de-identification service that de-identifies free-text clinical notes. It runs
 | Pipeline | `deid/pipeline.py` | Normalize, detect, filter, adjudicate (union, near misses), transform, verify, release gate |
 | Transformations | `deid/transform.py` | Safe Harbor generalization, keyed consistent surrogates, per-patient date shift |
 | Evaluation | `deid/evaluate.py`, `deid/synth.py` | Strict entity recall, character recall and precision, leak listing; synthetic corpus or your JSONL |
-| Web UI | `app.py` | Single note, batch zip, evaluation tab; sign-in gate, idle timeout, audited downloads |
+| Web UI | `streamlit_app.py` | Single note, batch zip, evaluation tab; sign-in gate, idle timeout, audited downloads |
 | Security | `deid/security.py` | Fail-closed settings, Entra identity from platform headers, role-based authorization |
 | Audit | `deid/audit.py` | One JSON event per action on stdout, allow-listed fields only (no PHI) |
 | CLI | `deid/cli.py` | Folder in, folder out, plus `audit.jsonl`; benchmark runner |
@@ -62,7 +62,7 @@ python -m spacy download en_core_web_lg
 export DEID_SECRET="$(openssl rand -hex 32)"   # keep in a secrets manager in production
 
 # Web UI
-DEID_ENV=development streamlit run app.py      # local only: no sign-in, both roles
+DEID_ENV=development streamlit run streamlit_app.py      # local only: no sign-in, both roles
 
 # CLI: one folder per patient keeps surrogates and date shifts consistent across that patient's notes
 python -m deid.cli deidentify --in notes/ --out deid_out/ --engines rules,gliner2 --mode safe_harbor
@@ -209,7 +209,7 @@ Remaining work before go-live (also tracked in the design document):
 
 ```
 phi-deid/
-  app.py                  Streamlit UI (sign-in gate, idle timeout, audited actions)
+  streamlit_app.py        Streamlit UI (sign-in gate, idle timeout, audited actions)
   Dockerfile              pinned base image and models, offline runtime, non-root
   requirements.txt        development dependencies
   requirements-runtime.txt  image dependencies

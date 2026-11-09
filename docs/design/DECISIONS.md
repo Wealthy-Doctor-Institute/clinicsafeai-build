@@ -18,3 +18,4 @@ Status values: **Adopted** (build to it), **Default** (build to it unless the pr
 | D-12 | Accuracy evidence in report | Adopted | All four: benchmark, confidence, verification, reviewer corrections | R6.3 |
 | D-13 | AI services recommended to physicians | Adopted | BAA-covered service even for redacted output: ChatGPT for Clinicians (individual clinicians) or Claude for Healthcare on a HIPAA-enabled Claude Enterprise plan or the Anthropic API; no personal accounts | Spec 7.4 |
 | D-14 | Restricted ZIP3 list source | Open | Replace the 2000 Census list with current Census data before release; owner to confirm data source | SEC-6 |
+| D-15 | Repository structure | Adopted | One repository, three workstream folders (`deid/` Dev 1, `documents/` Dev 2, `app/` Dev 3) plus shared `contracts/` and integration tests; team feedback 2026-11-09 | Spec 4.1, WORKSTREAMS.md |

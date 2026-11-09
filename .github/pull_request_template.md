@@ -2,6 +2,13 @@
 
 <!-- What changed and why, in two or three sentences. -->
 
+## Workstream
+
+- [ ] Dev 1: privacy engine (`deid/`)
+- [ ] Dev 2: document processing (`documents/`)
+- [ ] Dev 3: UI and workflow (`app/`)
+- [ ] Contract change (`contracts/`): separate pull request, `CONTRACT_VERSION` bumped, all three owners approve
+
 ## Requirement IDs
 
 <!-- From docs/design/PHASE1_SPEC.md, for example R2.3, SEC-4, M1. -->

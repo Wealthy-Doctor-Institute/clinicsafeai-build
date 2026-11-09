@@ -1,0 +1,227 @@
+openapi: 3.1.0
+info:
+  title: ClinicSafeAI local engine API
+  version: 0.1.0
+  description: >
+    Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
+    turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
+    127.0.0.1 and requires a per-launch bearer token; server mode uses HTTPS and session sign-in.
+    Responses marked x-contains-phi carry patient data and must never be logged or cached to disk.
+servers:
+  - url: http://127.0.0.1:{port}/v1
+    variables:
+      port: {default: "0", description: "Random free port chosen at launch"}
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}
+  schemas:
+    GateState: {type: string, enum: [PASS, REVIEW, BLOCK]}
+    JobState: {type: string, enum: [DRAFT, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED]}
+    Job:
+      type: object
+      required: [job_id, state, gate, source_type, unit_count, unsupported, warnings]
+      properties:
+        job_id: {type: string}
+        state: {$ref: "#/components/schemas/JobState"}
+        gate: {$ref: "#/components/schemas/GateState"}
+        gate_reasons: {type: object, additionalProperties: {type: integer}}
+        source_type: {type: string, enum: [txt, csv, docx, pdf]}
+        unit_count: {type: integer}
+        unsupported: {type: array, items: {type: string}}
+        warnings: {type: array, items: {type: string}}
+    Highlight:
+      type: object
+      required: [finding_id, start, end, category, status]
+      properties:
+        finding_id: {type: string}
+        start: {type: integer}
+        end: {type: integer}
+        category: {type: string}
+        status: {type: string, enum: [auto, review, removed_by_user, kept_by_user, added_by_user]}
+        review_reason: {type: [string, "null"]}
+    UnitView:
+      type: object
+      required: [unit_id, locator, hidden, original, redacted, highlights_original, highlights_redacted]
+      properties:
+        unit_id: {type: string}
+        locator: {type: object}
+        hidden: {type: boolean}
+        original: {type: string}
+        redacted: {type: string}
+        highlights_original: {type: array, items: {$ref: "#/components/schemas/Highlight"}}
+        highlights_redacted: {type: array, items: {$ref: "#/components/schemas/Highlight"}}
+    Problem:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string, description: "Stable error code, safe to log"}
+        message: {type: string, description: "Plain-language text for the physician; no PHI"}
+        reasons: {type: object, additionalProperties: {type: integer}}
+paths:
+  /health:
+    get:
+      summary: Engine status (no PHI)
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, engine_version, contract_version, models_verified]
+                properties:
+                  status: {type: string, enum: [ok, degraded]}
+                  engine_version: {type: string}
+                  contract_version: {type: string}
+                  models_verified: {type: boolean}
+  /jobs:
+    post:
+      summary: Upload a file and start processing (R2.2)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "415": {description: Unsupported file type, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /jobs/{job_id}:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Job state and gate
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+    delete:
+      summary: Discard the job and its in-memory data
+      responses:
+        "204": {description: Deleted}
+  /jobs/{job_id}/view:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Side-by-side panes (R2.3-R2.5)
+      x-contains-phi: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [units]
+                properties:
+                  units: {type: array, items: {$ref: "#/components/schemas/UnitView"}}
+  /jobs/{job_id}/findings/{finding_id}:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: string}}
+      - {name: finding_id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Resolve a finding (R2.6)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {type: string, enum: [remove, keep]}
+      responses:
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+  /jobs/{job_id}/findings:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: Add a missed identifier (R2.7)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [unit_id, start, end, category]
+              properties:
+                unit_id: {type: string}
+                start: {type: integer}
+                end: {type: integer}
+                category: {type: string}
+      responses:
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+  /jobs/{job_id}/approve:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: Approve with attestation (R5.1)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [attestation]
+              properties:
+                attestation: {type: boolean, const: true}
+      responses:
+        "200": {description: Approved, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "409": {description: Not approvable, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /jobs/{job_id}/export:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: Download for AI (R5.2-R5.5); re-scanned before bytes are returned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [format]
+              properties:
+                format: {type: string, enum: [md, txt, csv]}
+                header: {type: boolean, default: false}
+      responses:
+        "200":
+          description: File bytes with a neutral Content-Disposition name (deidentified_YYYY-MM-DD_NNNN.ext)
+          content:
+            text/markdown: {schema: {type: string}}
+            text/plain: {schema: {type: string}}
+            text/csv: {schema: {type: string}}
+        "409": {description: Re-scan found an identifier; job returned to review, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /jobs/{job_id}/report:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: string}}
+      - {name: variant, in: query, required: false, schema: {type: string, enum: [summary, detailed], default: summary}}
+    get:
+      summary: Report JSON (contracts/schemas/report.schema.json); detailed variant contains PHI
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object}}}}
+  /restore:
+    post:
+      summary: Restore names from tokens (R7.2); requires PIN (desktop) or Re-identifier role (server)
+      x-contains-phi: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: {type: string}
+                pin: {type: string, description: "Desktop mode only"}
+      responses:
+        "200":
+          description: Restored text
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text, restored, unknown_tokens]
+                properties:
+                  text: {type: string}
+                  restored: {type: integer}
+                  unknown_tokens: {type: array, items: {type: string}}
+        "403": {description: Not permitted, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}

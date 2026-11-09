@@ -1,6 +1,6 @@
 """Streamlit front end for the PHI de-identification service.
 
-Run locally:      streamlit run app.py                      (DEID_ENV=development, no sign-in)
+Run locally:      streamlit run streamlit_app.py                      (DEID_ENV=development, no sign-in)
 Run in Azure:     container image, DEID_ENV=production      (Entra ID sign-in via Container Apps)
 
 Security behavior (production):
