@@ -23,7 +23,7 @@ The existing `deid/` package (v1.1.0) is the engine core. Reuse it; do not rewri
 | `app/` | Dev 3: UI and workflow | Engine service, review UI, desktop shell, packaging |
 | `tests/contracts/`, `tests/integration/` | Shared | Contract tests and cross-workstream tests |
 
-Each workstream folder has its own `CLAUDE.md` with folder-specific rules. Workstream folders never import each other; only `app/engine` wires them together, through `contracts/interfaces.py`. Details: `docs/design/WORKSTREAMS.md`.
+Each workstream folder has its own `CLAUDE.md` with folder-specific rules. Workstream folders never import each other; only `app/engine` wires them together, through `contracts/interfaces.py`. Details: `docs/design/WORKSTREAMS.md`. Which function in which file handles each step, and how files depend on each other: `docs/design/DATAFLOW.md` (update it when a planned name changes).
 
 ## Non-negotiable invariants (HIPAA and safety)
 

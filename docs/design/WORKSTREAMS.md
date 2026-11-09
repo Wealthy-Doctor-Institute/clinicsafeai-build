@@ -11,6 +11,8 @@ Three workstreams share one repository, one set of contracts and one integration
 
 ## How the pieces connect
 
+The full map of steps, functions, files and dependencies, with diagrams, is in `DATAFLOW.md`. In short:
+
 ```
 file bytes -> documents.<Format>Adapter.read() -> CanonicalDocument
            -> deid PrivacyEngine.process_document() -> DocumentResult (findings, redacted units, gate)
