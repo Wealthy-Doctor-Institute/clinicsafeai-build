@@ -1,0 +1,17 @@
+# Code owners by workstream (docs/design/WORKSTREAMS.md).
+# Replace each placeholder with the owner's GitHub handle (for example @octocat) and remove the
+# leading "# " to activate the line. Lines stay commented until real handles are filled in.
+#
+# Shared contracts need all three owners:
+# /contracts/            DEV1_HANDLE DEV2_HANDLE DEV3_HANDLE
+# /tests/contracts/      DEV1_HANDLE DEV2_HANDLE DEV3_HANDLE
+# /tests/integration/    DEV1_HANDLE DEV2_HANDLE DEV3_HANDLE
+#
+# Workstreams:
+# /deid/                 DEV1_HANDLE
+# /documents/            DEV2_HANDLE
+# /app/                  DEV3_HANDLE
+#
+# Rules and design documents:
+# /CLAUDE.md             DEV1_HANDLE DEV2_HANDLE DEV3_HANDLE
+# /docs/design/          DEV1_HANDLE DEV2_HANDLE DEV3_HANDLE

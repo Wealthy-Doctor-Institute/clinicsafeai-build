@@ -147,18 +147,29 @@ flowchart LR
 
 ### 4.1 Target repository layout
 
+Organized by workstream (decision D-15; ownership in `docs/design/WORKSTREAMS.md`):
+
 ```
-deid/            existing engine core (pipeline, recognizers, taxonomy, transform, evaluate, audit, security)
-engine/          FastAPI service: app.py, api_models.py, jobs.py, auth.py, settings.py, server_mode.py
-documents/       model.py (CanonicalDocument), txt.py, csv_adapter.py, docx_adapter.py, pdf_adapter.py, inventory.py
-vault/           store.py (SQLCipher), tokens.py, keys.py (OS key store), retention.py
-report/          build.py, schema.py, templates/ (summary PDF and HTML)
-benchmark/       <engine_version>.json produced by `python -m deid.cli evaluate`, shipped with each release
-ui/              React + TypeScript (Vite): screens, components, api client
-desktop/         Tauri 2 project (src-tauri/), sidecar configuration
-packaging/       PyInstaller spec, Windows service and macOS launchd files, CI workflows, signing scripts
-tests/           unit and integration tests; fixtures/synthetic/ (generated, never real data)
-docs/design/     this specification, decisions, references
+contracts/       Shared (all three): CanonicalDocument, Finding, DocumentResult, JobState, GateState,
+                 protocols (DocumentAdapter, ExportWriter, PrivacyEngine, TokenVault),
+                 schemas/report.schema.json, api/openapi.yaml, examples/
+deid/            Dev 1, privacy engine: pipeline, recognizers, taxonomy, transforms (incl. tokenize),
+                 verify, gate, audit, model integrity; deid/vault/ (SQLCipher store, tokens, keys,
+                 retention); deid/report.py (report data per contracts schema)
+documents/       Dev 2, document processing: txt/csv/docx/pdf adapters, hidden-content inventory,
+                 export writers (.md/.txt/.csv) and neutral naming
+app/             Dev 3, UI and workflow:
+  engine/          FastAPI service implementing contracts/api/openapi.yaml; jobs; auth; server mode
+  ui/              React + TypeScript (Vite): screens, components, API client; report rendering
+  desktop/         Tauri 2 project (src-tauri/), sidecar configuration
+  packaging/       PyInstaller spec, Windows service and macOS launchd files, CI workflows, signing
+benchmark/       <engine_version>.json produced by `python -m deid.cli evaluate` (Dev 1), shipped per release
+tests/
+  contracts/       contract tests (shared)
+  integration/     cross-workstream tests (shared)
+  fixtures/synthetic/  generated fixtures (Dev 2 generator; never real data)
+docs/design/     this specification, decisions, references, workstreams
+streamlit_app.py, Dockerfile, infra/   earlier Azure prototype (decision D-6), not part of phase 1
 ```
 
 ### 4.2 Process model
@@ -182,7 +193,7 @@ docs/design/     this specification, decisions, references
 ## 6. Data model
 
 ```python
-# documents/model.py (sketch; field names are binding)
+# Implemented in contracts/document.py and contracts/findings.py (field names are binding)
 @dataclass
 class Locator:
     kind: Literal["text", "page_block", "docx_part", "csv_cell", "metadata"]
@@ -363,14 +374,18 @@ Every call writes one audit event (allow-listed fields only).
 
 ## 12. Milestones and acceptance tests
 
-| Milestone | Delivers | Acceptance (all automated unless noted) |
-|---|---|---|
-| **M1 Engine service** | `engine/` FastAPI app, jobs in memory, audit, `tokenize` mode, BLOCK state, vault stub (in-memory) | API tests for every endpoint; existing 65 tests pass; tokens never equal for different values and always equal for the same normalized value; no PHI in audit (seeded test) |
-| **M2 Document adapters** | `documents/` for TXT, CSV, DOCX, PDF; inventory; scanned-page block | Generated fixtures with identifiers in body, tables, headers, footers, comments, tracked changes, metadata, PDF annotations: every seeded identifier appears in the inventory and is detected; scanned page fixture returns BLOCK |
-| **M3 Vault** | SQLCipher store, keyring key, PIN, recovery key, retention job, Restore names | Vault file unreadable without key; restore round-trips all tokens; expired rows deleted; tokens random (statistical test on 10,000 issues) |
-| **M4 Review UI and report** | React UI screens 1-4; report on screen; summary PDF/HTML; exports | Playwright: drop fixture, resolve yellow item, approve, download; export name neutral; summary report contains no seeded identifier; manual: physician completes flow on a synthetic file unaided |
-| **M5 Packaging** | Tauri desktop app with sidecar; server service; CI builds for Windows and macOS; signed-update channel; ONNX trial | Clean VM install offline on Windows 11 and macOS; network capture during processing shows no outbound traffic; FDE-off refusal works |
-| **M6 Validation** | Larger synthetic corpus across formats; benchmark file per version; privacy and security review | Benchmark report generated and shipped; authorized real-note validation per decision D-5; review sign-off |
+**M0 Contracts** (done in the workstream-structure pull request): `contracts/` package, report schema, API definition, contract and integration test harness. Later contract changes follow `contracts/README.md`.
+
+| Milestone | Owner | Delivers | Acceptance (all automated unless noted) |
+|---|---|---|---|
+| **M1 Engine service** | Dev 3 (`app/engine`), Dev 1 (`tokenize`, BLOCK, `PrivacyEngine`) | FastAPI app, jobs in memory, audit, `tokenize` mode, BLOCK state, in-memory `TokenVault` | API tests for every endpoint in `openapi.yaml`; existing tests pass; tokens never equal for different values and always equal for the same normalized value; no PHI in audit (seeded test); integration tests use the real `PrivacyEngine` |
+| **M2 Document adapters** | Dev 2 (`documents/`) | Adapters for TXT, CSV, DOCX, PDF; inventory; scanned-page block; export writers; fixture generator | Generated fixtures with identifiers in body, tables, headers, footers, comments, tracked changes, metadata, PDF annotations: every seeded identifier appears in the adapter output and is detected; scanned page fixture returns BLOCK; integration tests use the real adapters |
+| **M3 Vault** | Dev 1 (`deid/vault`) | SQLCipher store, keyring key, PIN, recovery key, retention job, Restore names | Vault file unreadable without key; restore round-trips all tokens; expired rows deleted; tokens random (statistical test on 10,000 issues) |
+| **M4 Review UI and report** | Dev 3 (`app/ui`), Dev 1 (report data) | React UI screens 1-4; report on screen; summary PDF/HTML; exports | Playwright: drop fixture, resolve yellow item, approve, download; export name neutral; summary report validates against the schema and contains no seeded identifier; manual: physician completes flow on a synthetic file unaided |
+| **M5 Packaging** | Dev 3 (`app/desktop`, `app/packaging`) | Tauri desktop app with sidecar; server service; CI builds for Windows and macOS; signed-update channel; ONNX trial (with Dev 1) | Clean VM install offline on Windows 11 and macOS; network capture during processing shows no outbound traffic; FDE-off refusal works |
+| **M6 Validation** | All | Larger synthetic corpus across formats; benchmark file per version; privacy and security review | Benchmark report generated and shipped; authorized real-note validation per decision D-5; review sign-off |
+
+M1 (Dev 1 and Dev 3) and M2 (Dev 2) run in parallel against the contracts; the integration tests are where they meet.
 
 ## 13. Test strategy and fixtures
 
