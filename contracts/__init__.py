@@ -1,0 +1,31 @@
+"""Shared interface contracts for the three ClinicSafeAI workstreams.
+
+Every workstream imports these types; none of them may redefine them. A change here is a
+contract change: it needs its own pull request, a CONTRACT_VERSION bump, updated schemas and
+tests, and approval from all three workstream owners (see contracts/README.md).
+
+Spec references: docs/design/PHASE1_SPEC.md sections 6 (data model), 8 (report), 10 (API).
+"""
+
+CONTRACT_VERSION = "0.1.0"
+
+from .document import CanonicalDocument, ContentUnit, Locator, LocatorKind, SourceType  # noqa: E402
+from .findings import (  # noqa: E402
+    CATEGORIES,
+    SAFE_HARBOR_IDENTIFIERS,
+    TOKENIZED_CATEGORIES,
+    DocumentResult,
+    Finding,
+    FindingStatus,
+)
+from .jobs import ALLOWED_TRANSITIONS, GateState, JobState, can_transition  # noqa: E402
+from .interfaces import DocumentAdapter, ExportWriter, PrivacyEngine, TokenVault  # noqa: E402
+
+__all__ = [
+    "CONTRACT_VERSION",
+    "CanonicalDocument", "ContentUnit", "Locator", "LocatorKind", "SourceType",
+    "CATEGORIES", "SAFE_HARBOR_IDENTIFIERS", "TOKENIZED_CATEGORIES",
+    "DocumentResult", "Finding", "FindingStatus",
+    "ALLOWED_TRANSITIONS", "GateState", "JobState", "can_transition",
+    "DocumentAdapter", "ExportWriter", "PrivacyEngine", "TokenVault",
+]

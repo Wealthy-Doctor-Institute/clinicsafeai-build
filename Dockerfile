@@ -98,7 +98,7 @@ COPY --from=build --chown=10001:10001 /opt/models/tldextract /home/deid/.cache/t
 WORKDIR /app
 COPY --chown=root:root .streamlit/ /app/.streamlit/
 COPY --chown=root:root deid/ /app/deid/
-COPY --chown=root:root app.py /app/app.py
+COPY --chown=root:root streamlit_app.py /app/streamlit_app.py
 COPY --chown=root:root samples/ /app/samples/
 COPY --chown=root:root docs/how_it_works.md /app/docs/how_it_works.md
 COPY --chown=root:root reports/benchmark_synthetic.md /app/reports/benchmark_synthetic.md
@@ -130,4 +130,4 @@ EXPOSE 8501
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4).status == 200 else 1)"
 
-CMD ["streamlit", "run", "app.py"]
+CMD ["streamlit", "run", "streamlit_app.py"]

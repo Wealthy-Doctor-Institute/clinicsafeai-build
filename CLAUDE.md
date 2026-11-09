@@ -13,6 +13,18 @@ The physician drops a file, sees the original with identifiers highlighted (left
 
 The existing `deid/` package (v1.1.0) is the engine core. Reuse it; do not rewrite detection.
 
+## Repository map and ownership
+
+| Folder | Workstream | Contents |
+|---|---|---|
+| `contracts/` | Shared | Data types, protocols, report schema, API definition. Changes need all three owners (`contracts/README.md`) |
+| `deid/` | Dev 1: privacy engine | Detection, transforms, verification, gate, audit, vault, report data |
+| `documents/` | Dev 2: document processing | Format adapters, hidden-content inventory, export writers |
+| `app/` | Dev 3: UI and workflow | Engine service, review UI, desktop shell, packaging |
+| `tests/contracts/`, `tests/integration/` | Shared | Contract tests and cross-workstream tests |
+
+Each workstream folder has its own `CLAUDE.md` with folder-specific rules. Workstream folders never import each other; only `app/engine` wires them together, through `contracts/interfaces.py`. Details: `docs/design/WORKSTREAMS.md`.
+
 ## Non-negotiable invariants (HIPAA and safety)
 
 Every pull request must keep all of these true. If a task seems to require breaking one, stop and ask.
@@ -43,15 +55,17 @@ Every pull request must keep all of these true. If a task seems to require break
 ## Commands
 
 ```bash
-pip install -r requirements.txt          # engine dependencies
-python -m pytest -q                      # unit tests (rules engine only, no model download)
+pip install -r requirements-dev.txt      # engine dependencies plus test tools
+python -m pytest -q                      # all tests (rules engine only, no model download)
+python -m pytest -q tests/contracts tests/integration   # shared contract and integration tests
 python -m deid.cli evaluate --n 40       # synthetic benchmark (needs models)
 ```
 
 Commands for the engine service, UI and desktop build are added as those parts are built (spec section 12).
 
-## Current state (2026-11-08)
+## Current state (2026-11-09)
 
-- `deid/` v1.1.0: 7-stage pipeline, release gate, OpenMed verifier, PHI-free audit, model integrity check, 65 tests passing.
-- `app.py` (Streamlit) and `infra/` (Azure) belong to the earlier cloud prototype. The Streamlit UI is replaced in phase 1; Azure is optional pending decision D-6.
-- Phase 1 work has not started. Begin with milestone M1 in the spec.
+- `deid/` v1.1.0: 7-stage pipeline, release gate, OpenMed verifier, PHI-free audit, model integrity check.
+- `contracts/` v0.1.0 (milestone M0): shared types, protocols, report schema, API definition; 84 tests passing in total (65 engine, 16 contract, 3 integration).
+- `documents/` and `app/` hold READMEs and guidance only; implementation starts with M1 (Dev 1 and Dev 3) and M2 (Dev 2) in parallel.
+- `streamlit_app.py`, `Dockerfile` and `infra/` (Azure) belong to the earlier cloud prototype, kept pending decision D-6; they are not part of phase 1.
