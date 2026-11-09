@@ -1,0 +1,91 @@
+"""Findings and categories (spec sections 6, 9.1; 45 CFR 164.514(b)(2)(i)(A)-(R)).
+
+Produced by Dev 1 (privacy engine), displayed by Dev 3 (review screen), used by Dev 2 export
+writers only through `DocumentResult.redacted_units`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Literal
+
+# Safe Harbor identifier references and names, as listed in 45 CFR 164.514(b)(2)(i).
+SAFE_HARBOR_IDENTIFIERS: dict[str, str] = {
+    "A": "Names",
+    "B": "Geographic subdivisions smaller than a state",
+    "C": "Dates (except year) and ages over 89",
+    "D": "Telephone numbers",
+    "E": "Fax numbers",
+    "F": "Email addresses",
+    "G": "Social Security numbers",
+    "H": "Medical record numbers",
+    "I": "Health plan beneficiary numbers",
+    "J": "Account numbers",
+    "K": "Certificate and license numbers",
+    "L": "Vehicle identifiers and serial numbers",
+    "M": "Device identifiers and serial numbers",
+    "N": "Web URLs",
+    "O": "IP addresses",
+    "P": "Biometric identifiers",
+    "Q": "Full-face photographs and comparable images",
+    "R": "Any other unique identifying number, characteristic or code",
+}
+
+# Canonical categories and their Safe Harbor reference (None = not one of the 18, handled by policy).
+CATEGORIES: dict[str, str | None] = {
+    "PATIENT": "A", "DOCTOR": "A", "PERSON": "A",
+    "STREET": "B", "CITY": "B", "ZIP": "B", "LOCATION": "B", "HOSPITAL": "B",
+    "DATE": "C", "AGE": "C",
+    "PHONE": "D", "FAX": "E", "EMAIL": "F", "SSN": "G", "MRN": "H", "HEALTH_PLAN": "I",
+    "ACCOUNT": "J", "LICENSE": "K", "VEHICLE": "L", "DEVICE": "M", "URL": "N", "IP": "O",
+    "BIOMETRIC": "P", "ID": "R", "USERNAME": "R",
+    "ORGANIZATION": None, "STATE": None, "COUNTRY": None, "PROFESSION": None,
+}
+
+# Categories replaced by vault tokens (spec 9.1). DATE, AGE and ZIP are generalized, never tokenized.
+TOKENIZED_CATEGORIES: frozenset[str] = frozenset({
+    "PATIENT", "PERSON", "DOCTOR", "MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE", "SSN", "PHONE",
+    "FAX", "EMAIL", "URL", "IP", "DEVICE", "VEHICLE", "STREET", "CITY", "LOCATION", "HOSPITAL",
+    "ORGANIZATION", "ID", "USERNAME", "BIOMETRIC",
+})
+
+FindingStatus = Literal["auto", "review", "removed_by_user", "kept_by_user", "added_by_user"]
+
+
+@dataclass
+class Finding:
+    finding_id: str
+    unit_id: str
+    start: int                   # offsets within ContentUnit.text
+    end: int
+    category: str                # key of CATEGORIES
+    score: float
+    detectors: list[str]
+    status: FindingStatus
+    replacement: str             # token, generalized value or tag
+    safe_harbor_ref: str | None = None
+    review_reason: str | None = None   # e.g. "low_confidence", "lowercase_name", "verifier"
+
+    def __post_init__(self) -> None:
+        if self.category not in CATEGORIES:
+            raise ValueError(f"unknown category {self.category!r}")
+        if not (0 <= self.start < self.end):
+            raise ValueError("finding offsets must satisfy 0 <= start < end")
+        if self.safe_harbor_ref is None:
+            self.safe_harbor_ref = CATEGORIES[self.category]
+
+
+@dataclass
+class DocumentResult:
+    """Output of PrivacyEngine.process_document for one CanonicalDocument."""
+
+    job_id: str
+    findings: list[Finding]
+    redacted_units: dict[str, str]          # unit_id -> redacted text
+    gate: str                               # GateState value
+    gate_reasons: dict[str, int] = field(default_factory=dict)
+    engine_version: str = ""
+    models: list[dict] = field(default_factory=list)   # {"name", "revision", "sha256"}
+
+    def to_dict(self) -> dict:
+        return asdict(self)
