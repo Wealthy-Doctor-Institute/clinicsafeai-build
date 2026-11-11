@@ -6,12 +6,13 @@ an AI-ready file. Nothing here imports deid/ or app/, and nothing is written to 
 
 from .csv_adapter import CsvAdapter
 from .docx_adapter import DocxAdapter
+from .pdf_adapter import PdfAdapter
 from .export import CsvWriter, DocumentWriter, MarkdownWriter, TextWriter, neutral_name
 from .inventory import collect_hidden, unsupported_parts
 from .txt_adapter import TxtAdapter
 
 __all__ = [
-    "TxtAdapter", "CsvAdapter", "DocxAdapter",
+    "TxtAdapter", "CsvAdapter", "DocxAdapter", "PdfAdapter",
     "MarkdownWriter", "TextWriter", "CsvWriter", "DocumentWriter", "neutral_name",
     "collect_hidden", "unsupported_parts",
 ]
