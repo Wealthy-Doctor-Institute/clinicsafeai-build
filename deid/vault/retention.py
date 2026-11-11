@@ -1,0 +1,20 @@
+"""Daily retention job (R7.4). The engine service calls `purge_if_due` at start and then once a
+day; it deletes originals older than the clinic's retention period and tokens not used within it."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from .store import SqlCipherVault
+
+PURGE_INTERVAL = timedelta(hours=24)
+
+
+def purge_if_due(vault: SqlCipherVault, now: datetime | None = None) -> dict[str, int] | None:
+    """Run the purge if 24 hours have passed since the last one. Returns the counts of deleted
+    rows (safe for the audit record), or None when it was not due."""
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    last = vault.last_purge()
+    if last is not None and moment - last < PURGE_INTERVAL:
+        return None
+    return vault.purge(now=moment)
