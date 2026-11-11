@@ -225,7 +225,151 @@ def docx_with_embedded_object() -> Fixture:
     return Fixture("note_embedded.docx", build_docx(parts), list(DOCX_GOLD))
 
 
-ALL = (txt_note, txt_cp1252, csv_table, docx_note, docx_with_embedded_object)
+# -- PDF -----------------------------------------------------------------------------------------
+def _pdf_string(text: str) -> str:
+    return "(" + text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") + ")"
+
+
+def text_stream(lines: list[str], invisible: bool = False, top: int = 720) -> str:
+    """Page content: one line of text per entry, 18 points apart, in the standard Helvetica font."""
+    mode = "3 Tr " if invisible else ""
+    rows = " ".join(f"{_pdf_string(line)} Tj 0 -18 Td" if line else "0 -18 Td" for line in lines)
+    return f"BT /F1 11 Tf {mode}72 {top} Td {rows} ET"
+
+
+SCAN_STREAM = "q 612 0 0 792 0 0 cm /Im1 Do Q"            # one picture covering the whole page
+LOGO_STREAM = "q 60 0 0 30 500 740 cm /Im1 Do Q"          # a small picture in the corner
+OUTLINE_STREAM = " ".join(f"{72 + i * 4} 700 m {74 + i * 4} 712 l S" for i in range(40))   # text drawn as shapes
+
+
+class PdfBuilder:
+    """Writes a small PDF by hand, so the fixtures need no PDF library."""
+
+    def __init__(self) -> None:
+        self.objects: list[bytes] = []
+        self.pages: list[int] = []
+        self.catalog_extra = ""
+        self.info = ""
+        self.trailer_extra = ""
+        self.pages_id = self.add("")                      # filled in by build()
+        self.font = self.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+        self.image = self.stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray "
+                                 "/BitsPerComponent 8", b"\x00\x80\xc0\xff")
+
+    def add(self, body: str | bytes) -> int:
+        self.objects.append(body.encode("latin-1") if isinstance(body, str) else body)
+        return len(self.objects)
+
+    def stream(self, dictionary: str, data: str | bytes) -> int:
+        raw = data.encode("latin-1") if isinstance(data, str) else data
+        return self.add(f"<< {dictionary} /Length {len(raw)} >>\nstream\n".encode("latin-1") + raw + b"\nendstream")
+
+    def page(self, content: str, annotations: list[str] | None = None) -> int:
+        stream = self.stream("", content)
+        annots = ""
+        if annotations:
+            annots = " /Annots [" + " ".join(f"{self.add(a)} 0 R" for a in annotations) + "]"
+        number = self.add(f"<< /Type /Page /Parent {self.pages_id} 0 R /MediaBox [0 0 612 792] /Contents {stream} 0 R "
+                          f"/Resources << /Font << /F1 {self.font} 0 R >> /XObject << /Im1 {self.image} 0 R >> >>"
+                          f"{annots} >>")
+        self.pages.append(number)
+        return number
+
+    def build(self) -> bytes:
+        kids = " ".join(f"{n} 0 R" for n in self.pages)
+        self.objects[self.pages_id - 1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(self.pages)} >>".encode()
+        catalog = self.add(f"<< /Type /Catalog /Pages {self.pages_id} 0 R {self.catalog_extra} >>")
+        info = self.add(f"<< {self.info} >>") if self.info else None
+        out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+        offsets = []
+        for number, body in enumerate(self.objects, start=1):
+            offsets.append(len(out))
+            out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+        xref = len(out)
+        out += f"xref\n0 {len(self.objects) + 1}\n0000000000 65535 f \n".encode()
+        out += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
+        trailer = f"/Size {len(self.objects) + 1} /Root {catalog} 0 R" + (f" /Info {info} 0 R" if info else "")
+        trailer += self.trailer_extra
+        out += f"trailer\n<< {trailer} >>\nstartxref\n{xref}\n%%EOF\n".encode()
+        return bytes(out)
+
+
+PDF_PAGE_1 = ["Rheumatology follow-up", "", "Patient: Maria Gonzalez  MRN: 4482913",
+              "DOB: 03/14/1961  Phone: (419) 555-0182", "", "Assessment: seropositive RA; methotrexate 15 mg weekly."]
+PDF_PAGE_2 = ["Plan: recheck CBC and LFTs in 8 weeks.", "", "Email: maria.gonzalez@example.org"]
+PDF_GOLD = [
+    _gold("Maria Gonzalez", "PATIENT", "body"), _gold("4482913", "MRN", "body"),
+    _gold("03/14/1961", "DATE", "body"), _gold("(419) 555-0182", "PHONE", "body"),
+    _gold("maria.gonzalez@example.org", "EMAIL", "body"),
+    _gold("5519027", "MRN", "form_field"),
+    _gold("(419) 555-0147", "PHONE", "annotation", True),
+    _gold("Dana Whitfield", "PERSON", "annotation", True),
+    _gold("https://portal.example.org/patients/4482913", "URL", "link", True),
+    _gold("4482913", "MRN", "properties", True),
+    _gold("Alan Reyes", "PERSON", "properties", True),
+    _gold("(419) 555-0111", "PHONE", "bookmark", True),
+    _gold("m.gonzalez@example.org", "EMAIL", "xmp", True),
+]
+_XMP = ('<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:description><rdf:Alt><rdf:li xml:lang="x-default">'
+        "Email: m.gonzalez@example.org</rdf:li></rdf:Alt></dc:description></rdf:Description></rdf:RDF>"
+        '</x:xmpmeta><?xpacket end="w"?>')
+
+
+def pdf_builder() -> PdfBuilder:
+    """Two text pages with a note, a link, a filled form field, properties, a bookmark and XMP metadata."""
+    pdf = PdfBuilder()
+    field = ("<< /Type /Annot /Subtype /Widget /FT /Tx /T (prior_mrn) /TU (Prior chart number) "
+             "/V (Prior MRN: 5519027) /Rect [72 560 300 580] >>")
+    first = pdf.page(text_stream(PDF_PAGE_1), [
+        "<< /Type /Annot /Subtype /Text /Rect [400 700 420 720] /T (Dana Whitfield) /M (D:20260203091400Z) "
+        f"/Contents {_pdf_string('Daughter can be reached at Phone: (419) 555-0147')} >>",
+        "<< /Type /Annot /Subtype /Link /Rect [72 600 300 615] "
+        "/A << /S /URI /URI (https://portal.example.org/patients/4482913) >> >>",
+        field,
+    ])
+    pdf.page(text_stream(PDF_PAGE_2) + " " + LOGO_STREAM)
+    field_id = pdf.objects.index(field.encode("latin-1")) + 1
+    bookmark = pdf.add(f"<< /Title {_pdf_string('Pharmacy Phone: (419) 555-0111')} /Parent {len(pdf.objects) + 2} 0 R "
+                       f"/Dest [{first} 0 R /Fit] >>")
+    outlines = pdf.add(f"<< /Type /Outlines /First {bookmark} 0 R /Last {bookmark} 0 R /Count 1 >>")
+    metadata = pdf.stream("/Type /Metadata /Subtype /XML", _XMP)
+    pdf.catalog_extra = (f"/Outlines {outlines} 0 R /Metadata {metadata} 0 R "
+                         f"/AcroForm << /Fields [{field_id} 0 R] >>")
+    pdf.info = ("/Title (Follow-up for MRN: 4482913) /Author (Alan Reyes) /Producer (Synthetic) "
+                "/CreationDate (D:20260203090000Z)")
+    return pdf
+
+
+def pdf_note() -> Fixture:
+    return Fixture("note.pdf", pdf_builder().build(), list(PDF_GOLD))
+
+
+def pdf_scanned() -> Fixture:
+    """Page 1 has text; page 2 is a picture of a page with no text: release must be blocked."""
+    pdf = PdfBuilder()
+    pdf.page(text_stream(PDF_PAGE_1))
+    pdf.page(SCAN_STREAM)
+    return Fixture("note_scanned.pdf", pdf.build(), list(PDF_GOLD[:4]))
+
+
+def pdf_scan_with_text_layer() -> Fixture:
+    """A scanned page that carries an invisible text layer from character recognition."""
+    pdf = PdfBuilder()
+    pdf.page(SCAN_STREAM + " " + text_stream(PDF_PAGE_1, invisible=True))
+    return Fixture("note_scan_text_layer.pdf", pdf.build(), list(PDF_GOLD[:4]))
+
+
+def pdf_outlined_text() -> Fixture:
+    """Text drawn as shapes: something is on the page, but there is no text to read."""
+    pdf = PdfBuilder()
+    pdf.page(OUTLINE_STREAM)
+    return Fixture("note_outlined.pdf", pdf.build(), [])
+
+
+ALL = (txt_note, txt_cp1252, csv_table, docx_note, docx_with_embedded_object, pdf_note, pdf_scanned,
+       pdf_scan_with_text_layer, pdf_outlined_text)
 
 
 def main() -> None:

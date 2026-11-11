@@ -22,7 +22,7 @@ documents/
   txt_adapter.py    # TxtAdapter: one unit per paragraph
   csv_adapter.py    # CsvAdapter: one unit per cell, column categories from known headers
   docx_adapter.py   # DocxAdapter: standard library only (zipfile, ElementTree)
-  pdf_adapter.py    # planned; the PDF library is not chosen yet (see docs/design/REFERENCES.md)
+  pdf_adapter.py    # PdfAdapter: pdfminer.six; text pages, scanned pages and mixed pages
   inventory.py      # Inventory (builds the CanonicalDocument), hidden content, unsupported parts
   export.py         # DocumentWriter, MarkdownWriter, TextWriter, CsvWriter, neutral_name()
 ```
@@ -33,6 +33,9 @@ documents/
 - A unit whose whole text is one known identifier (a CSV cell in a known column, an author name in the properties) carries `column_category`, so the privacy engine replaces the whole text.
 - Descriptions in `unsupported` and `warnings` are fixed sentences; they never quote file content or part names.
 - Word parts are classified in `inventory.classify_docx_part()`: read, no text, picture (warning), swept for text, or unsupported (blocks release). A part that is not recognised is unsupported.
+- PDF pages are handled by what they hold. Text layer: one unit per text block with page and position (left, top, right, bottom in points from the top-left corner). Pictures or many drawn shapes with no text (a scan, or text drawn as outlines): unsupported, naming the page. Text plus a picture covering half the page or more (a scan with a recognised-text layer): read, with a warning naming the page. Text that comes out as character codes: unsupported.
+- PDF form field values are visible units, because they are part of what the reader sees; notes, link targets, properties, bookmarks, XMP metadata and field names are hidden units. Attached files, scripts, XFA forms and password-protected files are unsupported.
+- The pdfminer logger is silenced, because its warnings can quote values from the file.
 - XML with a document type declaration, packages over the size limits, and files that are not Word packages are unsupported.
 
 ## Acceptance (milestone M2)

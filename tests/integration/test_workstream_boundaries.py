@@ -10,7 +10,7 @@ from contracts import CATEGORIES, CanonicalDocument, DocumentResult, GateState, 
 from deid.engine import ClinicPrivacyEngine
 from deid.vault import InMemoryTokenVault
 from deid.vault.tokens import TOKEN_RE
-from documents import CsvAdapter, DocumentWriter, DocxAdapter, TxtAdapter, collect_hidden
+from documents import CsvAdapter, DocumentWriter, DocxAdapter, PdfAdapter, TxtAdapter, collect_hidden
 from tests.fixtures.synthetic import generate
 
 SYNTHETIC = [
@@ -74,6 +74,8 @@ FIXTURES = [
     (generate.txt_cp1252, TxtAdapter, ("md", "txt")),
     (generate.csv_table, CsvAdapter, ("csv",)),
     (generate.docx_note, DocxAdapter, ("md", "txt")),
+    (generate.pdf_note, PdfAdapter, ("md", "txt")),
+    (generate.pdf_scan_with_text_layer, PdfAdapter, ("md", "txt")),
 ]
 
 
@@ -118,3 +120,9 @@ def test_m2_unreadable_content_blocks_release():
     assert result.gate == GateState.BLOCK.value and result.gate_reasons.get("unsupported_content") == 1
     result = reference_engine(DocxAdapter().read(b"not a word file", "job-m2-block-2"))
     assert result.gate == GateState.BLOCK.value
+
+
+@pytest.mark.parametrize("make", [generate.pdf_scanned, generate.pdf_outlined_text], ids=lambda make: make.__name__)
+def test_m2_scanned_pdf_pages_block_release(make):
+    result = reference_engine(PdfAdapter().read(make().data, "job-m2-scan"))
+    assert result.gate == GateState.BLOCK.value and result.gate_reasons.get("unsupported_content") == 1

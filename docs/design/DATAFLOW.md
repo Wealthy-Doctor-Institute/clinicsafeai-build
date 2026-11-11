@@ -83,7 +83,7 @@ flowchart TB
 | 2 | Create job | Engine service (Dev 3) | `create_job()` route `POST /jobs` | `app/engine/main.py` | Existing (M1) | bytes -> `Job` (DRAFT) | `jobs.py`, `registry.py`, `deid/audit.py` |
 | 3 | Track job state | Engine service (Dev 3) | `JobStore.create/get/transition()` | `app/engine/jobs.py` | Existing (M1) | job id -> state | `contracts.jobs.can_transition` |
 | 4 | Choose adapter | Engine service (Dev 3) | `adapter_for(source_type)` | `app/engine/registry.py` | Existing (M1) | extension -> `DocumentAdapter` | `documents/*_adapter.py` |
-| 5 | Parse file | Documents (Dev 2) | `TxtAdapter.read`, `CsvAdapter.read`, `DocxAdapter.read`, `PdfAdapter.read` | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | TXT, CSV, DOCX existing (M2); PDF planned (library not chosen) | bytes -> `CanonicalDocument` | `contracts.document`; `documents/_text.py` `decode()`; standard library (`zipfile`, `xml.etree`) for DOCX |
+| 5 | Parse file | Documents (Dev 2) | `TxtAdapter.read`, `CsvAdapter.read`, `DocxAdapter.read`, `PdfAdapter.read` | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Existing (M2) | bytes -> `CanonicalDocument` | `contracts.document`; `documents/_text.py` `decode()`; standard library (`zipfile`, `xml.etree`) for DOCX; pdfminer.six for PDF |
 | 6 | Inventory hidden content | Documents (Dev 2) | `Inventory`, `collect_hidden()`, `unsupported_parts()`, `classify_docx_part()` | `documents/inventory.py` | Existing (M2) | parsed file -> hidden units, `unsupported` list | adapters |
 | 7 | Validate document | Shared | `CanonicalDocument.validate()` | `contracts/document.py` | Existing | document -> problems list | none |
 | 8 | Process document | Privacy engine (Dev 1) | `ClinicPrivacyEngine.process_document()` | `deid/engine.py` | Existing (M1) | `CanonicalDocument` -> `DocumentResult` | `pipeline.py`, `transform.py`, `vault/`, `contracts.findings` |
@@ -157,7 +157,7 @@ flowchart TB
   end
 
     FAST["FastAPI"]:::ext
-    PDF["PyMuPDF"]:::ext
+    PDF["pdfminer.six"]:::ext
     PRES["Presidio"]:::ext
     GL2["GLiNER2-PII"]:::ext
     OM["OpenMed"]:::ext
@@ -271,7 +271,7 @@ sequenceDiagram
 | `deid/models.py` | Dev 1 | Existing (M1) | `enforce_offline`, `model_path`, `verify_model_dir`, `verify_spacy`, `records`, `all_verified` | `deid/__init__.py`, `deid/recognizers.py`, `deid/pipeline.py`, `deid/engine.py` |
 | `deid/vault/` (`memory.py`, `store.py`, `tokens.py`, `keys.py`, `retention.py`) | Dev 1 | `memory.py`, `tokens.py` existing (M1); rest planned M3 | `token_for`, `restore`, `new_token` | `deid/engine.py`, `app/engine` (restore) |
 | `deid/report.py` | Dev 1 | Planned M4 | `build_report` | `app/engine` |
-| `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Dev 2 | TXT, CSV, DOCX existing (M2); PDF planned | `<Format>Adapter.read` | `app/engine/registry.py` |
+| `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Dev 2 | Existing (M2) | `<Format>Adapter.read` | `app/engine/registry.py` |
 | `documents/inventory.py` | Dev 2 | Existing (M2) | `Inventory`, `collect_hidden`, `unsupported_parts` | adapters |
 | `documents/export.py` | Dev 2 | Existing (M2) | `DocumentWriter`, `MarkdownWriter`, `TextWriter`, `CsvWriter`, `neutral_name` | `app/engine/main.py` |
 | `app/engine/main.py` | Dev 3 | Existing (M1) | `create_app`, `serve`, `run`; routes in `openapi.yaml` (Starlette) | UI, desktop shell |

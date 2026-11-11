@@ -17,7 +17,6 @@ UNREADABLE_FILE = "This file could not be opened. It may be damaged or password-
 UNREADABLE_ENCODING = "The text in this file could not be read (unknown character encoding)."
 BINARY_CONTENT = "This file contains data that is not text."
 TOO_LARGE = "This file is too large to check."
-SCANNED_PAGE = "This page is a scan; scanned pages are not supported yet."
 
 
 class Inventory:
