@@ -213,8 +213,12 @@ class EngineService:
             if job.state is JobState.APPROVED:
                 self.jobs.transition(job, JobState.NEEDS_REVIEW)
             raise Problem("export_blocked", {"verifier": leftover})
+        try:
+            name = self.jobs.next_export_name(fmt)
+        except ValueError:                      # the daily numbering of download names is used up
+            raise Problem("export_not_available") from None
         self.jobs.transition(job, JobState.EXPORTED)
-        return data, self.jobs.next_export_name(fmt), MEDIA_TYPES[fmt]
+        return data, name, MEDIA_TYPES[fmt]
 
     def report(self, job_id: str, variant: str, log: dict) -> dict:
         job = self._job(job_id)
