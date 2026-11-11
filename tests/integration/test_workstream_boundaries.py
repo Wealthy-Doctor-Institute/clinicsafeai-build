@@ -1,16 +1,17 @@
 """Integration tests across workstream boundaries. Synthetic data only.
 
-The engine side is the real deid PrivacyEngine (M1). The document side is still a reference
-adapter in this file; replace it with documents.TxtAdapter in M2 and keep the assertions.
+The engine side is the real deid PrivacyEngine (M1); the document side is the real adapters and
+writers from documents/ (M2). Only this folder and app/engine may use both.
 """
 
-import hashlib
+import pytest
 
-from contracts import (
-    CATEGORIES, CanonicalDocument, ContentUnit, DocumentResult, GateState, Locator, PrivacyEngine, TokenVault,
-)
+from contracts import CATEGORIES, CanonicalDocument, DocumentResult, GateState, PrivacyEngine, TokenVault
 from deid.engine import ClinicPrivacyEngine
 from deid.vault import InMemoryTokenVault
+from deid.vault.tokens import TOKEN_RE
+from documents import CsvAdapter, DocumentWriter, DocxAdapter, TxtAdapter, collect_hidden
+from tests.fixtures.synthetic import generate
 
 SYNTHETIC = [
     "Patient: Maria Gonzalez  MRN: 4482913",
@@ -21,9 +22,7 @@ SEEDED = ["4482913", "03/14/1961", "(419) 555-0182"]
 
 
 def reference_txt_adapter(text: str, job_id: str) -> CanonicalDocument:
-    """Stand-in for documents.TxtAdapter until M2: one unit per line."""
-    units = [ContentUnit(f"u{i:04d}", line, Locator("text", paragraph=i)) for i, line in enumerate(text.splitlines())]
-    return CanonicalDocument(job_id, "txt", hashlib.sha256(text.encode()).hexdigest(), units)
+    return TxtAdapter().read(text.encode("utf-8"), job_id)
 
 
 def reference_engine(doc: CanonicalDocument, vault: TokenVault | None = None) -> DocumentResult:
@@ -67,3 +66,55 @@ def test_m1_tokens_restore_through_the_vault():
     restored, count, unknown = vault.restore("\n".join(result.redacted_units.values()))
     assert "Maria Gonzalez" in restored and "4482913" in restored and "(419) 555-0182" in restored
     assert count >= 3 and unknown == []
+
+
+# -- M2: every synthetic fixture through the real adapter, engine and writer -------------------------
+FIXTURES = [
+    (generate.txt_note, TxtAdapter, ("md", "txt")),
+    (generate.txt_cp1252, TxtAdapter, ("md", "txt")),
+    (generate.csv_table, CsvAdapter, ("csv",)),
+    (generate.docx_note, DocxAdapter, ("md", "txt")),
+]
+
+
+@pytest.mark.parametrize("make, adapter, formats", FIXTURES, ids=lambda value: getattr(value, "__name__", None))
+def test_m2_seeded_identifiers_are_read_detected_and_absent_from_every_export(make, adapter, formats):
+    fixture = make()
+    doc = adapter().read(fixture.data, "job-m2")
+    assert doc.validate() == [] and doc.unsupported == []
+    for value in fixture.values():
+        assert any(value in u.text for u in doc.units)
+    result = reference_engine(doc)
+    assert result.gate == GateState.PASS.value, result.gate_reasons
+    redacted = TOKEN_RE.sub("", "\n".join(result.redacted_units.values()))     # hidden units included
+    for value in fixture.values():
+        assert value not in redacted
+    for fmt in formats:
+        exported = DocumentWriter().write(doc, result, fmt)
+        text = TOKEN_RE.sub("", exported.decode("utf-8"))
+        for value in fixture.values():
+            assert value not in text
+        engine = ClinicPrivacyEngine(vault=InMemoryTokenVault(), engines=("rules",), verify_engines=())
+        assert engine.rescan_export(exported) == []                             # R5.4: export is clean as written
+
+
+def test_m2_hidden_word_content_is_detected_but_not_exported():
+    fixture = generate.docx_note()
+    doc = DocxAdapter().read(fixture.data, "job-m2-hidden")
+    result = reference_engine(doc)
+    hidden_ids = {u.unit_id for u in collect_hidden(doc)}
+    assert {f.unit_id for f in result.findings} & hidden_ids
+    exported = DocumentWriter().write(doc, result, "md").decode("utf-8")
+    for unit_id in hidden_ids:
+        for token in TOKEN_RE.finditer(result.redacted_units[unit_id]):
+            visible = any(token.group(0) in result.redacted_units[u.unit_id] for u in doc.units if not u.hidden)
+            assert visible or token.group(0) not in exported
+    assert "methotrexate 15 mg weekly" in exported
+
+
+def test_m2_unreadable_content_blocks_release():
+    doc = DocxAdapter().read(generate.docx_with_embedded_object().data, "job-m2-block")
+    result = reference_engine(doc)
+    assert result.gate == GateState.BLOCK.value and result.gate_reasons.get("unsupported_content") == 1
+    result = reference_engine(DocxAdapter().read(b"not a word file", "job-m2-block-2"))
+    assert result.gate == GateState.BLOCK.value
