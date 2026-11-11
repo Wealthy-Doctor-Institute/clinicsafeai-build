@@ -12,6 +12,11 @@ Faker==40.44.0
 streamlit==1.66.1
 pandas==3.0.5
 pytest==9.1.1
+# Engine service (app/engine): Starlette on Uvicorn. FastAPI is not used: release 0.162 ships a
+# telemetry module and depends on opentelemetry-api (CLAUDE.md invariant 1).
+starlette==1.10.0
+uvicorn==0.54.0
+python-multipart==0.0.33
 # Optional: Azure Health Data Services engine
 azure-health-deidentification==1.0.0
 azure-identity==1.27.0

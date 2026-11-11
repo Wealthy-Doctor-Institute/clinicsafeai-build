@@ -34,7 +34,10 @@ _VERSION = re.compile(r"\d+\.\d+\.\d+(?:[.+-][0-9A-Za-z.]+)?")
 _MODEL_TEXT = re.compile(r"[A-Za-z0-9._/-]{1,120}")
 
 EVENTS = {"session_start", "access_denied", "deidentify", "batch", "raw_view", "evaluation",
-          "idle_timeout", "config_error", "processing_error", "download"}
+          "idle_timeout", "config_error", "processing_error", "download",
+          # engine service calls (spec section 10: one event per call)
+          "health", "job_status", "job_deleted", "view", "decision", "finding_added", "approve",
+          "report", "restore", "api_error"}
 
 class _StdoutHandler(logging.StreamHandler):
     """Writes to the current sys.stdout (resolved per record, so redirection is honored)."""

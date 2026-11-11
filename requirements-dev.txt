@@ -3,5 +3,6 @@
 jsonschema==4.26.0
 PyYAML==6.0.3
 ruff==0.17.4
+httpx==0.28.1            # test client for the engine service
 # spaCy model needed even by the rules-only tests; version and URL match model_pins.json
 en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl
