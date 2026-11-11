@@ -6,7 +6,7 @@ import json
 import pytest
 
 from deid import audit
-from deid.security import (ConfigError, Settings, authorize, can_view_raw, load_settings,
+from deid.security import (ConfigError, authorize, can_view_raw, load_settings,
                            principal_from_headers)
 
 GOOD_SECRET = "a" * 16 + "b" * 16 + "c" * 8

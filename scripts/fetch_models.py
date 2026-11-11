@@ -53,16 +53,31 @@ def write_openmed_integrity(entry: dict) -> None:
     Path(entry["path"], ".openmed-integrity.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
+PINS_FILE = Path(__file__).resolve().parent.parent / "model_pins.json"
+
+
+def load_pins(path: Path = PINS_FILE) -> dict:
+    """Pinned repos and revisions from model_pins.json; empty when the file is absent
+    (the Docker build copies only this script and passes revisions as arguments)."""
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
 def main() -> None:
+    pins = load_pins()
+
+    def pin(model: str, key: str, fallback: str = "") -> str:
+        return pins.get(model, {}).get(key, fallback)
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
-    ap.add_argument("--gliner2-repo", default="fastino/gliner2-privacy-filter-PII-multi")
-    ap.add_argument("--gliner2-rev", required=True)
+    ap.add_argument("--gliner2-repo", default=pin("gliner2", "repo", "fastino/gliner2-privacy-filter-PII-multi"))
+    ap.add_argument("--gliner2-rev", default=pin("gliner2", "revision"), required=not pin("gliner2", "revision"))
     ap.add_argument("--nvidia", action="store_true")
-    ap.add_argument("--nvidia-repo", default="nvidia/gliner-PII")
-    ap.add_argument("--nvidia-rev", default="")
-    ap.add_argument("--openmed-repo", default="OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1")
-    ap.add_argument("--openmed-rev", default="", help="commit to pin; empty skips OpenMed")
+    ap.add_argument("--nvidia-repo", default=pin("nvidia", "repo", "nvidia/gliner-PII"))
+    ap.add_argument("--nvidia-rev", default=pin("nvidia", "revision"))
+    ap.add_argument("--openmed-repo", default=pin("openmed", "repo", "OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1"))
+    ap.add_argument("--openmed-rev", default=pin("openmed", "revision"),
+                    help="commit to pin; empty skips OpenMed")
     a = ap.parse_args()
     out = Path(a.out)
     manifest = [fetch(a.gliner2_repo, a.gliner2_rev, out / "gliner2")]

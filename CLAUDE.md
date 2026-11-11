@@ -55,7 +55,9 @@ Every pull request must keep all of these true. If a task seems to require break
 ## Commands
 
 ```bash
-pip install -r requirements-dev.txt      # engine dependencies plus test tools
+uv venv --python 3.12 .venv && source .venv/bin/activate   # Python 3.12 is required (pyproject.toml)
+pip install -r requirements-dev.txt      # engine dependencies, test tools, spaCy model (uv: uv pip install -r ...)
+python -m ruff check .                   # lint
 python -m pytest -q                      # all tests (rules engine only, no model download)
 python -m pytest -q tests/contracts tests/integration   # shared contract and integration tests
 python -m deid.cli evaluate --n 40       # synthetic benchmark (needs models)
@@ -66,6 +68,7 @@ Commands for the engine service, UI and desktop build are added as those parts a
 ## Current state (2026-11-09)
 
 - `deid/` v1.1.0: 7-stage pipeline, release gate, OpenMed verifier, PHI-free audit, model integrity check.
-- `contracts/` v0.1.0 (milestone M0): shared types, protocols, report schema, API definition; 84 tests passing in total (65 engine, 16 contract, 3 integration).
+- `contracts/` v0.1.0 (milestone M0): shared types, protocols, report schema, API definition; 90 tests passing in total (65 engine, 16 contract, 9 integration) plus 1 expected failure that tracks removal of the remote `ahds` engine in M1.
+- Tooling: `pyproject.toml` (Python 3.12, ruff, pytest markers), `model_pins.json` (single source for model revisions), `.github/workflows/tests.yml` (lint and tests on Windows and macOS), repository guard tests in `tests/integration/test_repo_guards.py` (import boundaries, SEC-1 network libraries, pinned requirements).
 - `documents/` and `app/` hold READMEs and guidance only; implementation starts with M1 (Dev 1 and Dev 3) and M2 (Dev 2) in parallel.
 - `streamlit_app.py`, `Dockerfile` and `infra/` (Azure) belong to the earlier cloud prototype, kept pending decision D-6; they are not part of phase 1.
