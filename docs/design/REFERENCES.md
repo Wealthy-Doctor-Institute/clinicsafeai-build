@@ -15,7 +15,9 @@ Checked 2026-11-08 by opening each project page or its package or index page. St
 | Tauri 2 sidecar | [v2.tauri.app/develop/sidecar](https://v2.tauri.app/develop/sidecar) | MIT or Apache-2.0 (Tauri) | Bundles an external binary via `externalBin` with target-triple file names and a shell permission | Desktop shell running the frozen Python engine |
 | Tauri + Python sidecar example | [github.com/dieharders/example-tauri-python-server-sidecar](https://github.com/dieharders/example-tauri-python-server-sidecar) ([index](https://awesome.ecosyste.ms/projects/github.com%2Fdieharders%2Fexample-tauri-python-server-sidecar)) | Not stated on the index page | Tauri app bundling a Next.js frontend with a FastAPI sidecar | Starting template for M5 packaging; check licence before copying code |
 
-Candidates not yet verified (select and check in M2-M3): python-docx (DOCX adapter), a maintained SQLCipher Python binding (vault), `keyring` (OS key store), Argon2 binding (PIN).
+The DOCX adapter (M2) reads the package with the Python standard library (`zipfile`, `xml.etree.ElementTree`); python-docx is not used, because it does not expose comments, tracked changes or unknown parts and would add a dependency. The PDF library is not chosen yet: PyMuPDF is AGPL-3.0 or commercial, so bundling it needs a licence decision first; pypdf (BSD-3-Clause) and pdfminer.six (MIT) are the permissive candidates.
+
+Candidates not yet verified (select and check in M2-M3): a maintained SQLCipher Python binding (vault), `keyring` (OS key store), Argon2 binding (PIN).
 
 Engine service libraries, selected and checked in M1 (2026-11-10, licence read from the installed package metadata): Starlette 1.10.0 (BSD-3-Clause), Uvicorn 0.54.0 (BSD-3-Clause), python-multipart 0.0.33 (Apache-2.0); test only: httpx 0.28.1 (BSD-3-Clause). FastAPI 0.162.4 (MIT) was checked and not used: it ships a telemetry module and requires `opentelemetry-api`, which can export request traces when an exporter and an `OTEL_*` endpoint variable are present (CLAUDE.md invariant 1). The service is written directly on Starlette, which FastAPI itself builds on.
 

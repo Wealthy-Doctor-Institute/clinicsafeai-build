@@ -83,8 +83,8 @@ flowchart TB
 | 2 | Create job | Engine service (Dev 3) | `create_job()` route `POST /jobs` | `app/engine/main.py` | Existing (M1) | bytes -> `Job` (DRAFT) | `jobs.py`, `registry.py`, `deid/audit.py` |
 | 3 | Track job state | Engine service (Dev 3) | `JobStore.create/get/transition()` | `app/engine/jobs.py` | Existing (M1) | job id -> state | `contracts.jobs.can_transition` |
 | 4 | Choose adapter | Engine service (Dev 3) | `adapter_for(source_type)` | `app/engine/registry.py` | Existing (M1) | extension -> `DocumentAdapter` | `documents/*_adapter.py` |
-| 5 | Parse file | Documents (Dev 2) | `TxtAdapter.read`, `CsvAdapter.read`, `DocxAdapter.read`, `PdfAdapter.read` | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Planned M2 | bytes -> `CanonicalDocument` | `contracts.document`; python-docx, PyMuPDF |
-| 6 | Inventory hidden content | Documents (Dev 2) | `collect_hidden()`, `unsupported_parts()` | `documents/inventory.py` | Planned M2 | parsed file -> hidden units, `unsupported` list | adapters |
+| 5 | Parse file | Documents (Dev 2) | `TxtAdapter.read`, `CsvAdapter.read`, `DocxAdapter.read`, `PdfAdapter.read` | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | TXT, CSV, DOCX existing (M2); PDF planned (library not chosen) | bytes -> `CanonicalDocument` | `contracts.document`; `documents/_text.py` `decode()`; standard library (`zipfile`, `xml.etree`) for DOCX |
+| 6 | Inventory hidden content | Documents (Dev 2) | `Inventory`, `collect_hidden()`, `unsupported_parts()`, `classify_docx_part()` | `documents/inventory.py` | Existing (M2) | parsed file -> hidden units, `unsupported` list | adapters |
 | 7 | Validate document | Shared | `CanonicalDocument.validate()` | `contracts/document.py` | Existing | document -> problems list | none |
 | 8 | Process document | Privacy engine (Dev 1) | `ClinicPrivacyEngine.process_document()` | `deid/engine.py` | Existing (M1) | `CanonicalDocument` -> `DocumentResult` | `pipeline.py`, `transform.py`, `vault/`, `contracts.findings` |
 | 9 | Normalize text | Privacy engine (Dev 1) | `normalize_text()` | `deid/pipeline.py` | Existing | unit text -> normalized text + index map | none |
@@ -102,7 +102,7 @@ flowchart TB
 | 21 | Build report | Privacy engine (Dev 1) | `build_report(doc, result, release, variant)` | `deid/report.py` | Planned M4 | result -> report dict (summary or detailed) | `report.schema.json`, `benchmark/<version>.json` |
 | 22 | Render report | UI (Dev 3) | `ReportPanel`; summary PDF/HTML | `app/ui/src/components/ReportPanel.tsx`; `app/engine/report_render.py` | Planned M4 | report dict -> screen, PDF, HTML | report schema |
 | 23 | Approve | Engine service (Dev 3) | `approve()` route | `app/engine/main.py` | Existing (M1) | attestation -> APPROVED or 409 | `jobs.py`, gate |
-| 24 | Write download | Documents (Dev 2) | `MarkdownWriter.write`, `TextWriter.write`, `CsvWriter.write`; `neutral_name()` | `documents/export.py` | Planned M2 | `DocumentResult.redacted_units` -> bytes, file name | `contracts.interfaces.ExportWriter` |
+| 24 | Write download | Documents (Dev 2) | `DocumentWriter.write` (chooses `MarkdownWriter`, `TextWriter` or `CsvWriter`); `neutral_name()` | `documents/export.py` | Existing (M2) | `DocumentResult.redacted_units` -> bytes, file name | `contracts.interfaces.ExportWriter` |
 | 25 | Re-scan download | Privacy engine (Dev 1) | `PrivacyEngine.rescan_export()` | `deid/engine.py` | Existing (M1) | bytes -> findings (must be empty) | `pipeline.py` `residual()` |
 | 26 | Return file | Engine service (Dev 3) | `export()` route | `app/engine/main.py` | Existing (M1) | bytes -> HTTP download, job EXPORTED | `jobs.py`, `audit.py` |
 | 27 | Restore names | UI + engine (Dev 3) -> vault (Dev 1) | `RestoreScreen`; `restore()` route -> `TokenVault.restore()` | `app/ui/src/screens/Restore.tsx`; `app/engine/main.py`; `deid/vault/*` | Planned M3 / M4 | text with tokens -> text with names | PIN or role check in `app/engine/auth.py` |
@@ -157,7 +157,6 @@ flowchart TB
   end
 
     FAST["FastAPI"]:::ext
-    DOCX["python-docx"]:::ext
     PDF["PyMuPDF"]:::ext
     PRES["Presidio"]:::ext
     GL2["GLiNER2-PII"]:::ext
@@ -272,9 +271,9 @@ sequenceDiagram
 | `deid/models.py` | Dev 1 | Existing (M1) | `enforce_offline`, `model_path`, `verify_model_dir`, `verify_spacy`, `records`, `all_verified` | `deid/__init__.py`, `deid/recognizers.py`, `deid/pipeline.py`, `deid/engine.py` |
 | `deid/vault/` (`memory.py`, `store.py`, `tokens.py`, `keys.py`, `retention.py`) | Dev 1 | `memory.py`, `tokens.py` existing (M1); rest planned M3 | `token_for`, `restore`, `new_token` | `deid/engine.py`, `app/engine` (restore) |
 | `deid/report.py` | Dev 1 | Planned M4 | `build_report` | `app/engine` |
-| `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Dev 2 | Planned M2 | `<Format>Adapter.read` | `app/engine/registry.py` |
-| `documents/inventory.py` | Dev 2 | Planned M2 | `collect_hidden`, `unsupported_parts` | adapters |
-| `documents/export.py` | Dev 2 | Planned M2 | `MarkdownWriter`, `TextWriter`, `CsvWriter`, `neutral_name` | `app/engine/main.py` |
+| `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Dev 2 | TXT, CSV, DOCX existing (M2); PDF planned | `<Format>Adapter.read` | `app/engine/registry.py` |
+| `documents/inventory.py` | Dev 2 | Existing (M2) | `Inventory`, `collect_hidden`, `unsupported_parts` | adapters |
+| `documents/export.py` | Dev 2 | Existing (M2) | `DocumentWriter`, `MarkdownWriter`, `TextWriter`, `CsvWriter`, `neutral_name` | `app/engine/main.py` |
 | `app/engine/main.py` | Dev 3 | Existing (M1) | `create_app`, `serve`, `run`; routes in `openapi.yaml` (Starlette) | UI, desktop shell |
 | `app/engine/service.py` | Dev 3 | Existing (M1) | `EngineService` (upload, view, review, approve, export, restore), `Problem`, `PROBLEMS` | `main.py` |
 | `app/engine/jobs.py` | Dev 3 | Existing (M1) | `JobStore`, `Job`, `next_export_name` | `main.py` |

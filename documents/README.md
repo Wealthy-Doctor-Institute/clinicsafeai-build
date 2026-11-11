@@ -14,17 +14,26 @@ Turns files into `contracts.CanonicalDocument` and turns approved results into A
 | Export writers: `.md` (documents), `.txt`, `.csv` (CSV input); neutral file names | R5.2, R5.3 | `ExportWriter` |
 | Synthetic fixture generator for all four formats, with a gold file of seeded identifiers | Spec 13 | `tests/fixtures/synthetic/` |
 
-## Planned layout
+## Layout
 
 ```
 documents/
-  txt_adapter.py
-  csv_adapter.py
-  docx_adapter.py
-  pdf_adapter.py
-  inventory.py      # hidden content and unsupported parts
-  export.py         # ExportWriter implementations and neutral naming
+  _text.py          # decoding shared by the TXT and CSV adapters
+  txt_adapter.py    # TxtAdapter: one unit per paragraph
+  csv_adapter.py    # CsvAdapter: one unit per cell, column categories from known headers
+  docx_adapter.py   # DocxAdapter: standard library only (zipfile, ElementTree)
+  pdf_adapter.py    # planned; the PDF library is not chosen yet (see docs/design/REFERENCES.md)
+  inventory.py      # Inventory (builds the CanonicalDocument), hidden content, unsupported parts
+  export.py         # DocumentWriter, MarkdownWriter, TextWriter, CsvWriter, neutral_name()
 ```
+
+## Rules the code follows
+
+- A unit is hidden when the reader of the file would not see its text: properties, comments, text removed by tracked changes, author names, field codes, picture descriptions, links to outside files, any other XML part. Hidden units go through detection like any other unit and are shown in review, but are not written to the download.
+- A unit whose whole text is one known identifier (a CSV cell in a known column, an author name in the properties) carries `column_category`, so the privacy engine replaces the whole text.
+- Descriptions in `unsupported` and `warnings` are fixed sentences; they never quote file content or part names.
+- Word parts are classified in `inventory.classify_docx_part()`: read, no text, picture (warning), swept for text, or unsupported (blocks release). A part that is not recognised is unsupported.
+- XML with a document type declaration, packages over the size limits, and files that are not Word packages are unsupported.
 
 ## Acceptance (milestone M2)
 
