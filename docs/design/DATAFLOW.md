@@ -93,7 +93,7 @@ flowchart TB
 | 12 | Adjudicate spans | Privacy engine (Dev 1) | `merge_spans()`, `join_name_parts()` | `deid/pipeline.py` | Existing | raw spans -> final spans | `taxonomy.py` |
 | 13 | Map labels | Privacy engine (Dev 1) | `to_canonical()`, `SAFE_HARBOR_CATEGORY` | `deid/taxonomy.py` | Existing | engine label -> category | `contracts.findings.CATEGORIES` (test-enforced match) |
 | 14 | Replace identifiers | Privacy engine (Dev 1) | `Transformer.replace()` with new `tokenize` mode | `deid/transform.py` | Existing (`tokenize` added in M1) | span -> token, year, ZIP3 or tag | `vault/` (`token_for`) |
-| 15 | Issue or reuse token | Privacy engine (Dev 1) | `InMemoryTokenVault.token_for()` (M1), `SqlCipherVault.token_for()` (M3), `new_token()` | `deid/vault/memory.py`, `deid/vault/store.py`, `deid/vault/tokens.py` | Existing (M1, in memory) / Planned M3 | (category, value) -> random token | `secrets`; SQLCipher, keyring (M3) |
+| 15 | Issue or reuse token | Privacy engine (Dev 1) | `InMemoryTokenVault.token_for()` (M1), `SqlCipherVault.token_for()` (M3), `new_token()` | `deid/vault/memory.py`, `deid/vault/store.py`, `deid/vault/tokens.py` | Existing (M1 in memory, M3 encrypted) | (category, value) -> random token | `secrets`; SQLCipher, keyring (M3) |
 | 16 | Verify output | Privacy engine (Dev 1) | `Deidentifier.residual()` | `deid/pipeline.py` | Existing | redacted text -> residual findings | `recognizers.py` (rules + OpenMed) |
 | 17 | Release gate | Privacy engine (Dev 1) | `Deidentifier.release_gate()` (+ BLOCK reasons) | `deid/pipeline.py` | Existing (BLOCK added in M1) | findings + review + unsupported -> `GateState` | `contracts.jobs.GateState` |
 | 18 | Audit event | Privacy engine (Dev 1) | `audit.event()`, `audit.from_result()` | `deid/audit.py` | Existing | action + counts -> PHI-free log line | allow-listed fields |
@@ -269,7 +269,7 @@ sequenceDiagram
 | `deid/evaluate.py`, `synth.py`, `cli.py` | Dev 1 | Existing | `run_benchmark`, `evaluate`, `SyntheticCorpus.generate`, `main` | benchmark job, tests |
 | `deid/engine.py` | Dev 1 | Existing (M1) | `ClinicPrivacyEngine.process_document/apply_decision/add_finding/rescan_export/forget` (implements `contracts.PrivacyEngine`) | `app/engine/main.py` |
 | `deid/models.py` | Dev 1 | Existing (M1) | `enforce_offline`, `model_path`, `verify_model_dir`, `verify_spacy`, `records`, `all_verified` | `deid/__init__.py`, `deid/recognizers.py`, `deid/pipeline.py`, `deid/engine.py` |
-| `deid/vault/` (`memory.py`, `store.py`, `tokens.py`, `keys.py`, `retention.py`) | Dev 1 | `memory.py`, `tokens.py` existing (M1); rest planned M3 | `token_for`, `restore`, `new_token` | `deid/engine.py`, `app/engine` (restore) |
+| `deid/vault/` (`memory.py`, `store.py`, `tokens.py`, `keys.py`, `retention.py`) | Dev 1 | `memory.py`, `tokens.py` existing (M1); `store.py`, `keys.py`, `retention.py` existing (M3), not yet used by `app/engine` | `token_for`, `restore`, `new_token`; `SqlCipherVault` (`store_document`, `record_decision`, `purge`, `delete_patient`), `create_vault`, `open_vault`, `recover_vault`, `VaultKeys`, `KeyringKeyStore`, `purge_if_due` | `deid/engine.py`, `app/engine` (restore) |
 | `deid/report.py` | Dev 1 | Planned M4 | `build_report` | `app/engine` |
 | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Dev 2 | Existing (M2) | `<Format>Adapter.read` | `app/engine/registry.py` |
 | `documents/inventory.py` | Dev 2 | Existing (M2) | `Inventory`, `collect_hidden`, `unsupported_parts` | adapters |
