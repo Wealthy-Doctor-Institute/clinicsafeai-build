@@ -1,0 +1,123 @@
+"""Repository guard tests: import boundaries and network clients. No document content involved.
+
+- WORKSTREAMS.md rule 2: workstream folders never import each other; only app/engine wires them.
+- contracts/README.md: contracts is standard-library only.
+- SEC-1 (CLAUDE.md invariants 1 and 2): no network client library outside app/engine/updates.py.
+"""
+
+import ast
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Which top-level project packages each folder may import.
+ALLOWED_PROJECT_IMPORTS = {
+    "contracts": {"contracts"},
+    "deid": {"deid", "contracts"},
+    "documents": {"documents", "contracts"},
+    "app": {"app", "contracts"},
+}
+PROJECT_PACKAGES = set(ALLOWED_PROJECT_IMPORTS)
+WIRING = ROOT / "app" / "engine"                 # may import deid and documents
+
+NETWORK_MODULES = {
+    "socket", "ssl", "ftplib", "smtplib", "poplib", "imaplib", "telnetlib", "xmlrpc",
+    "http.client", "urllib.request", "urllib3", "requests", "httpx", "aiohttp", "websocket",
+    "websockets", "grpc", "boto3", "botocore", "azure", "google.cloud", "huggingface_hub",
+}
+UPDATES = ROOT / "app" / "engine" / "updates.py"  # the only permitted network client (SEC-1)
+
+
+def _imports(path: Path) -> list[tuple[str, int]]:
+    """Absolute module names imported anywhere in the file, including inside functions."""
+    found = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+        if isinstance(node, ast.Import):
+            found += [(alias.name, node.lineno) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            found.append((node.module, node.lineno))
+            found += [(f"{node.module}.{alias.name}", node.lineno) for alias in node.names]
+    return found
+
+
+def _files(package: str) -> list[Path]:
+    return sorted((ROOT / package).rglob("*.py"))
+
+
+def _is_network(module: str) -> bool:
+    return any(module == m or module.startswith(m + ".") for m in NETWORK_MODULES)
+
+
+def test_workstream_folders_do_not_import_each_other():
+    problems = []
+    for package, allowed in ALLOWED_PROJECT_IMPORTS.items():
+        for path in _files(package):
+            permitted = PROJECT_PACKAGES if WIRING in path.parents else allowed
+            for module, line in _imports(path):
+                top = module.split(".")[0]
+                if top in PROJECT_PACKAGES and top not in permitted:
+                    problems.append(f"{path.relative_to(ROOT)}:{line} imports {module}")
+    assert not problems, "\n".join(problems)
+
+
+def test_contracts_is_standard_library_only():
+    problems = []
+    for path in _files("contracts"):
+        for module, line in _imports(path):
+            top = module.split(".")[0]
+            if top != "contracts" and top not in sys.stdlib_module_names:
+                problems.append(f"{path.relative_to(ROOT)}:{line} imports {module}")
+    assert not problems, "\n".join(problems)
+
+
+def test_sec1_no_network_library_outside_updates():
+    problems = []
+    for package in PROJECT_PACKAGES:
+        for path in _files(package):
+            if path == UPDATES:
+                continue
+            for module, line in _imports(path):
+                if _is_network(module):
+                    problems.append(f"{path.relative_to(ROOT)}:{line} imports {module}")
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.xfail(strict=True, reason="deid/recognizers.py still offers the remote 'ahds' engine; "
+                                       "removed from the phase 1 engine in M1 (invariant 1)")
+def test_sec1_no_remote_detection_engine():
+    """The Azure Health Data Services recognizer sends text to a remote API."""
+    hits = [f"{p.relative_to(ROOT)}:{line}" for p in _files("deid") for module, line in _imports(p)
+            if "ahds" in module.lower()]
+    assert not hits, "\n".join(hits)
+
+
+def test_every_requirement_is_pinned():
+    problems = []
+    for path in sorted(ROOT.glob("requirements*.txt")):
+        for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            line = raw.split("#")[0].strip()
+            if line and not line.startswith("-r ") and "==" not in line and " @ " not in line:
+                problems.append(f"{path.name}:{n} {line}")
+    assert not problems, "\n".join(problems)
+
+
+def test_model_pins_match_dockerfile():
+    pins = json.loads((ROOT / "model_pins.json").read_text(encoding="utf-8"))
+    args = dict(re.findall(r"^ARG (\w+)=(\S+)$", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M))
+    for model, prefix in (("gliner2", "GLINER2"), ("openmed", "OPENMED"), ("nvidia", "NVIDIA")):
+        assert re.fullmatch(r"[0-9a-f]{40}", pins[model]["revision"]), model
+        assert args[f"{prefix}_REPO"] == pins[model]["repo"]
+        assert args[f"{prefix}_REVISION"] == pins[model]["revision"]
+    assert args["SPACY_MODEL_VERSION"] == pins["spacy"]["version"]
+    assert args["SPACY_WHEEL_URL"] == pins["spacy"]["wheel_url"]
+    assert pins["spacy"]["wheel_url"] in (ROOT / "requirements-dev.txt").read_text(encoding="utf-8")
+
+
+def test_network_matcher_catches_submodules():
+    assert _is_network("urllib.request") and _is_network("azure.identity") and _is_network("requests")
+    assert not _is_network("urllib.parse") and not _is_network("http") and not _is_network("requests_like")
