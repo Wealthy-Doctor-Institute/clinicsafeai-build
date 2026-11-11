@@ -212,7 +212,8 @@ class ContentUnit:
     text: str
     locator: Locator
     hidden: bool                     # True for metadata, comments, tracked changes, annotations
-    column_category: str | None = None   # CSV schema rule result
+    column_category: str | None = None   # whole unit is one identifier of this category: a CSV cell in a
+                                         # known column (R3.3), an author name, a properties date, a link target
 
 @dataclass
 class CanonicalDocument:
@@ -237,7 +238,7 @@ class Finding:
     replacement: str                 # token, generalized value or tag
 ```
 
-**Job states:** `DRAFT -> DETECTED -> NEEDS_REVIEW -> APPROVED -> EXPORTED`, any state `-> BLOCKED`. UI wording in section 7.3.
+**Job states:** `DRAFT -> DETECTED -> NEEDS_REVIEW -> APPROVED -> EXPORTED`, any state `-> BLOCKED`. UI wording in section 7.3. When the re-scan of a download finds something (R5.4), an `APPROVED` or `EXPORTED` job returns to `NEEDS_REVIEW` with gate `REVIEW` and the reason `export_rescan`; it can be approved again only after the reviewer removes, keeps or adds an item and the gate is `PASS`.
 
 ## 7. User experience
 
@@ -340,20 +341,28 @@ All endpoints are under `/v1`, JSON unless noted, and require `Authorization: Be
 
 | Method and path | Request | Response |
 |---|---|---|
-| `GET /v1/health` | none | `{status, engine_version, models_verified}` |
-| `POST /v1/jobs` | multipart file | `{job_id, state}` |
+| `GET /v1/health` | none | `{status, engine_version, contract_version, models_verified}` |
+| `POST /v1/jobs` | multipart file | `{job_id, state}`; 423 if the vault is not set up or not unlocked |
 | `GET /v1/jobs/{id}` | none | `{state, gate, source_type, unit_count, unsupported[], warnings[]}` |
 | `GET /v1/jobs/{id}/view` | none | PHI: `{units:[{unit_id, locator, hidden, original, redacted, highlights_original[], highlights_redacted[]}]}` |
 | `POST /v1/jobs/{id}/findings/{fid}` | `{action: "remove" or "keep"}` | updated finding, gate |
 | `POST /v1/jobs/{id}/findings` | `{unit_id, start, end, category}` | new finding, gate |
 | `POST /v1/jobs/{id}/approve` | `{attestation: true}` | `{state: "APPROVED"}` or 409 with reasons |
-| `POST /v1/jobs/{id}/export` | `{format: "md", "txt" or "csv", header: bool}` | file bytes, `Content-Disposition` neutral name; 409 if re-scan fails |
+| `POST /v1/jobs/{id}/export` | `{format: "md", "txt" or "csv", header: bool}` (header with md and txt only) | file bytes, `Content-Disposition` neutral name; 409 if re-scan fails, and the job returns to review |
 | `GET /v1/jobs/{id}/report?variant=summary` | none | report JSON; `variant=detailed` is PHI |
-| `GET /v1/jobs/{id}/report.pdf` | none | summary PDF |
+| `GET /v1/jobs/{id}/report.pdf` | none | summary PDF, neutral name `report_YYYY-MM-DD_NNNN.pdf` |
 | `POST /v1/restore` | `{text}` plus PIN or role | PHI: `{text, restored: n, unknown_tokens: [..]}` |
 | `DELETE /v1/jobs/{id}` | none | 204 |
+| `GET /v1/vault` | none | `{state: "not_set_up", "locked" or "unlocked", retention_days}` |
+| `POST /v1/vault/setup` | `{pin, retention_days}` (no default period) | 201 `{recovery_passphrase, vault}`; the passphrase is returned once |
+| `POST /v1/vault/unlock` | `{pin}` | vault status; 403 wrong PIN; 423 after five wrong PINs, with `retry_after_seconds` |
+| `POST /v1/vault/lock` | none | vault status |
+| `POST /v1/vault/pin` | `{current_pin, new_pin}` | vault status |
+| `POST /v1/vault/recover` | `{recovery_passphrase, new_pin}` | vault status; 403 if the passphrase does not open the vault |
+| `PUT /v1/vault/retention` | `{retention_days}` | vault status |
+| `POST /v1/vault/patients/delete` | `{token, pin}` (patient code in the body, never in the URL) | counts `{documents, tokens, decisions}` |
 
-Every call writes one audit event (allow-listed fields only).
+Every call writes one audit event (allow-listed fields only). A PIN, a recovery passphrase or a patient code is never logged, cached or echoed in an error. The `/v1/vault` paths are for desktop mode; server mode uses roles in place of the PIN [D-2].
 
 ## 11. Security and HIPAA controls
 

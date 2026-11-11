@@ -6,6 +6,7 @@ writers only through `DocumentResult.redacted_units`.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
@@ -89,3 +90,17 @@ class DocumentResult:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_VERSION = re.compile(r"[0-9A-Za-z.+-]{1,32}")
+
+
+def export_header_text(on_date: str, engine_version: str) -> str:
+    """Text of the optional first line of a download (R5.5, D-7). Names no clinic, reviewer or
+    patient: only the fixed label, the date of the download (YYYY-MM-DD) and the engine version."""
+    if not _ISO_DATE.fullmatch(on_date or ""):
+        raise ValueError("on_date must be YYYY-MM-DD")
+    if not _VERSION.fullmatch(engine_version or ""):
+        raise ValueError("engine_version must be a plain version string")
+    return f"Safe Harbor candidate, {on_date}, engine {engine_version}"

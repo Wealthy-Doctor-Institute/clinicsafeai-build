@@ -29,11 +29,19 @@ ALLOWED_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
     JobState.DETECTED: frozenset({JobState.NEEDS_REVIEW, JobState.BLOCKED}),
     # A reviewer may resolve items (stay), approve, or hit a blocking condition.
     JobState.NEEDS_REVIEW: frozenset({JobState.NEEDS_REVIEW, JobState.APPROVED, JobState.BLOCKED}),
-    # A failed export re-scan (R5.4) sends the job back to review.
+    # A failed export re-scan (R5.4) sends the job back to review, on the first download
+    # (APPROVED) and on a repeat download (EXPORTED) alike.
     JobState.APPROVED: frozenset({JobState.EXPORTED, JobState.NEEDS_REVIEW, JobState.BLOCKED}),
-    JobState.EXPORTED: frozenset({JobState.EXPORTED}),   # repeat downloads of the same approved output
+    JobState.EXPORTED: frozenset({JobState.EXPORTED, JobState.NEEDS_REVIEW}),
     JobState.BLOCKED: frozenset(),                         # fail closed: a blocked job is never released
 }
+
+
+# Gate reason set by the engine service when the re-scan of a written download finds something
+# (R5.4). The job goes to NEEDS_REVIEW with gate REVIEW and gate_reasons {EXPORT_RESCAN_REASON: n},
+# so it cannot be approved again as it stands. The reason is cleared the next time the reviewer
+# removes, keeps or adds an item, when the engine works the gate out afresh.
+EXPORT_RESCAN_REASON = "export_rescan"
 
 
 def can_transition(current: JobState, new: JobState) -> bool:

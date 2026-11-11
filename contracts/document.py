@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
+from .findings import CATEGORIES
+
 SourceType = Literal["txt", "csv", "docx", "pdf"]
 LocatorKind = Literal["text", "page_block", "docx_part", "csv_cell", "metadata"]
 
@@ -35,7 +37,11 @@ class ContentUnit:
     text: str
     locator: Locator
     hidden: bool = False         # True for metadata, comments, tracked changes, annotations
-    column_category: str | None = None   # CSV schema rule result (R3.3), a value from CATEGORIES
+    # The whole text of this unit is one identifier of this category (a value from CATEGORIES),
+    # so the engine replaces all of it. Set by an adapter rule: a CSV cell in a known column
+    # (R3.3), and equally any other whole-unit identifier such as an author name, a date in the
+    # file properties or a link target. The name is kept from its first use for CSV columns.
+    column_category: str | None = None
 
 
 @dataclass
@@ -79,6 +85,8 @@ class CanonicalDocument:
                 problems.append(f"{u.unit_id}: page_block locator needs page")
             if u.locator.kind == "metadata" and u.locator.field is None:
                 problems.append(f"{u.unit_id}: metadata locator needs field")
+            if u.column_category is not None and u.column_category not in CATEGORIES:
+                problems.append(f"{u.unit_id}: column_category must be a contract category")
             if u.locator.kind in ("metadata",) and not u.hidden:
                 problems.append(f"{u.unit_id}: metadata units must be hidden=True")
         return problems
