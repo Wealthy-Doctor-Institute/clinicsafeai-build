@@ -9,11 +9,12 @@ Stages
   4 adjudicate  union of overlapping spans (recall-first); adjacent name parts joined;
                 candidates scored between the review floor and the threshold that no accepted
                 span covers become review items ("near misses").
-  5 transform   Safe Harbor tags and generalizations, keyed surrogates, or type tags.
+  5 transform   vault tokens with Safe Harbor generalizations (product default), Safe Harbor
+                tags, or type tags.
   6 verify      the OUTPUT is re-scanned by the deterministic rules and, optionally, by a
                 verifier model from a different family than the primary detectors.
-  7 gate        PASS only when verification finds nothing and there are no near misses;
-                otherwise REVIEW, with reason counts. Only PASS output should leave the clinic
+  7 gate        BLOCK on a detector error or unsupported content; PASS only when verification
+                finds nothing and there are no near misses; otherwise REVIEW, with reason counts. Only PASS output should leave the clinic
                 without a human review.
 """
 
@@ -30,13 +31,14 @@ from functools import lru_cache
 from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
+from .models import verify_spacy
 from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer
 from .taxonomy import SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, to_canonical
 from .transform import Replacement, Transformer
 
 log = logging.getLogger(__name__)
 
-ENGINES = ("rules", "spacy", "gliner2", "nvidia", "openmed", "ahds")
+ENGINES = ("rules", "spacy", "gliner2", "nvidia", "openmed")      # local engines only (SEC-1)
 DEFAULT_ENGINES = ("rules", "gliner2")
 
 # Presidio predefined recognizers that add noise without PHI value in clinical text.
@@ -67,6 +69,7 @@ _NAME_TYPES = {"PATIENT", "DOCTOR", "PERSON"}
 HIGH_RISK = {"PATIENT", "DOCTOR", "PERSON", "SSN", "MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE",
              "DEVICE", "VEHICLE", "ID", "EMAIL", "URL", "IP", "PHONE", "FAX", "DATE", "STREET",
              "CITY", "ZIP", "LOCATION", "HOSPITAL", "USERNAME", "BIOMETRIC"}
+BLOCK_REASONS = ("unsupported_content", "scanned_page", "detector_error", "timeout")   # R4.5
 _VARIATION = set(range(0xFE00, 0xFE10)) | {0x034F}
 _KEEP_TYPES = {"STATE", "COUNTRY", "PROFESSION"}
 # A field label in front of a value ("MRN: ", "Member ID: "). Never a URL scheme ("https:").
@@ -103,6 +106,7 @@ class DeidConfig:
     review_floor: float = 0.15       # model candidates in [review_floor, threshold) become review items
     verify_engines: tuple[str, ...] = ()   # model rescan of the output, e.g. ("openmed",)
     normalize: bool = True
+    vault: object | None = None      # contracts.TokenVault, required by mode="tokenize"
 
 
 @dataclass
@@ -114,7 +118,8 @@ class DeidResult:
     audit: dict
     source: str = ""                 # the normalized input that offsets refer to
     review: list[dict] = field(default_factory=list)
-    gate: dict = field(default_factory=lambda: {"status": "PASS", "reasons": {}})
+    # Fail closed: a result is never "ready" unless release_gate() says so (invariant 7).
+    gate: dict = field(default_factory=lambda: {"status": "BLOCK", "reasons": {"not_evaluated": 1}})
     index_map: list[int] | None = None   # normalized offset -> original offset
 
     def to_original(self, start: int, end: int) -> tuple[int, int]:
@@ -136,9 +141,11 @@ class DeidResult:
 
 @lru_cache(maxsize=1)
 def _nlp_engine():
+    model_name = os.getenv("DEID_SPACY_MODEL", "en_core_web_lg")
+    verify_spacy(model_name)                 # SHA-256 manifest check before load (SEC-2)
     provider = NlpEngineProvider(nlp_configuration={
         "nlp_engine_name": "spacy",
-        "models": [{"lang_code": "en", "model_name": os.getenv("DEID_SPACY_MODEL", "en_core_web_lg")}],
+        "models": [{"lang_code": "en", "model_name": model_name}],
     })
     return provider.create_engine()
 
@@ -324,7 +331,7 @@ class Deidentifier:
         floor = min(c.review_floor, c.threshold)
         # Models run at the review floor so that below-threshold candidates can be reviewed.
         self.analyzer = _analyzer(tuple(sorted(c.engines)), floor)
-        self.transformer = Transformer(c.mode, c.secret)
+        self.transformer = Transformer(c.mode, c.secret, vault=c.vault)
         self._residual_analyzer = _analyzer(("rules",), 0.5) if c.residual_scan else None
         unknown = set(c.verify_engines) - set(ENGINES)
         if unknown:
@@ -387,7 +394,8 @@ class Deidentifier:
         return self.detect_with_review(text)[0]
 
     # -- transformation --------------------------------------------------------
-    def transform(self, text: str, spans: list[Span], group_id: str) -> tuple[str, list[Replacement], list[tuple[int, int]]]:
+    def transform(self, text: str, spans: list[Span], group_id: str,
+                  doc_id: str | None = None) -> tuple[str, list[Replacement], list[tuple[int, int]]]:
         age_over_89 = any(
             s.entity == "AGE" and (m := re.search(r"\d{1,3}", text[s.start:s.end])) and int(m.group()) > 89
             for s in spans)
@@ -396,7 +404,7 @@ class Deidentifier:
         for s in spans:
             out.append(text[cursor:s.start])
             pos += s.start - cursor
-            rep = self.transformer.replace(s.entity, text[s.start:s.end], group_id, age_over_89)
+            rep = self.transformer.replace(s.entity, text[s.start:s.end], group_id, age_over_89, doc_id)
             rep.start, rep.end = s.start, s.end
             reps.append(rep)
             out.append(rep.new_text)
@@ -430,7 +438,7 @@ class Deidentifier:
                 continue
             if ent == "AGE" and (m := re.search(r"\d+", frag)) and int(m.group()) <= 89:
                 continue
-            if self.config.mode == "safe_harbor" and ent == "ZIP" and frag.endswith("**"):
+            if self.config.mode in ("safe_harbor", "tokenize") and ent == "ZIP" and frag.endswith("**"):
                 continue
             hits.append({"entity": ent, "start": s, "end": e, "text": frag, "score": round(float(r.score), 2),
                          "verifier": verifier, "engine": _engine_of(r)})
@@ -449,13 +457,19 @@ class Deidentifier:
         return sorted(hits, key=lambda h: h["start"])
 
     @staticmethod
-    def release_gate(residual: list[dict], review: list[dict]) -> dict:
+    def release_gate(residual: list[dict], review: list[dict], blocks: dict[str, int] | None = None) -> dict:
+        """BLOCK on any blocking reason (R4.5: unsupported_content, scanned_page, detector_error,
+        timeout); REVIEW while verification findings or review items are outstanding; else PASS."""
         reasons: dict[str, int] = {}
         for h in residual:
             key = f"residual_{h['verifier']}"
             reasons[key] = reasons.get(key, 0) + 1
         for r in review:
             reasons[r["kind"]] = reasons.get(r["kind"], 0) + 1
+        for key, count in (blocks or {}).items():
+            reasons[key] = reasons.get(key, 0) + count
+        if blocks or any(key in BLOCK_REASONS for key in reasons):
+            return {"status": "BLOCK", "reasons": reasons}
         return {"status": "REVIEW" if reasons else "PASS", "reasons": reasons}
 
     # -- orchestration -----------------------------------------------------------
@@ -466,7 +480,7 @@ class Deidentifier:
             text, removed, index_map = normalize_text(text)
         spans, review = self.detect_with_review(text)
         t1 = time.perf_counter()
-        output, reps, protected = self.transform(text, spans, group_id)
+        output, reps, protected = self.transform(text, spans, group_id, doc_id)
         residual = self.residual(output, protected)
         gate = self.release_gate(residual, review)
         t2 = time.perf_counter()

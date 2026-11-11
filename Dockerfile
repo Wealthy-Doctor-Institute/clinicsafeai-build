@@ -66,7 +66,8 @@ RUN --mount=type=secret,id=build_ca,required=false \
     if [ "${INCLUDE_NVIDIA}" = "true" ]; then NV="--nvidia --nvidia-repo ${NVIDIA_REPO} --nvidia-rev ${NVIDIA_REVISION}"; else NV=""; fi && \
     python /tmp/fetch_models.py --out /opt/models \
         --gliner2-repo "${GLINER2_REPO}" --gliner2-rev "${GLINER2_REVISION}" \
-        --openmed-repo "${OPENMED_REPO}" --openmed-rev "${OPENMED_REVISION}" ${NV} && \
+        --openmed-repo "${OPENMED_REPO}" --openmed-rev "${OPENMED_REVISION}" \
+        --spacy-package en_core_web_lg ${NV} && \
     rm -rf /opt/models/*/.cache
 
 # Presidio's URL and email recognizers use tldextract, which otherwise tries to download the
@@ -97,6 +98,7 @@ COPY --from=build --chown=10001:10001 /opt/models/tldextract /home/deid/.cache/t
 
 WORKDIR /app
 COPY --chown=root:root .streamlit/ /app/.streamlit/
+COPY --chown=root:root contracts/ /app/contracts/
 COPY --chown=root:root deid/ /app/deid/
 COPY --chown=root:root streamlit_app.py /app/streamlit_app.py
 COPY --chown=root:root samples/ /app/samples/
@@ -114,6 +116,7 @@ ENV PATH=/opt/venv/bin:$PATH \
     TOKENIZERS_PARALLELISM=false \
     OMP_NUM_THREADS=2 \
     DEID_ENV=production \
+    DEID_MODELS_DIR=/opt/models \
     DEID_GLINER2_MODEL=/opt/models/gliner2 \
     DEID_NVIDIA_MODEL=/opt/models/nvidia \
     DEID_OPENMED_MODEL=/opt/models/openmed \

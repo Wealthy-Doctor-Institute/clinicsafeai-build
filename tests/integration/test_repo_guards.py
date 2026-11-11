@@ -11,8 +11,6 @@ import re
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[2]
 
 # Which top-level project packages each folder may import.
@@ -87,13 +85,15 @@ def test_sec1_no_network_library_outside_updates():
     assert not problems, "\n".join(problems)
 
 
-@pytest.mark.xfail(strict=True, reason="deid/recognizers.py still offers the remote 'ahds' engine; "
-                                       "removed from the phase 1 engine in M1 (invariant 1)")
 def test_sec1_no_remote_detection_engine():
-    """The Azure Health Data Services recognizer sends text to a remote API."""
+    """The Azure Health Data Services recognizer sends text to a remote API; it was removed in M1."""
+    from deid.pipeline import ENGINES
+    from deid.recognizers import ENGINE_BUILDERS
+
     hits = [f"{p.relative_to(ROOT)}:{line}" for p in _files("deid") for module, line in _imports(p)
             if "ahds" in module.lower()]
     assert not hits, "\n".join(hits)
+    assert "ahds" not in ENGINES and "ahds" not in ENGINE_BUILDERS
 
 
 def test_every_requirement_is_pinned():

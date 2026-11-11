@@ -1,0 +1,322 @@
+"""Privacy engine over canonical documents: implements contracts.PrivacyEngine (R4, spec section 5).
+
+Reuses the v1.1.0 pipeline (`Deidentifier`) for detection, replacement and verification, and adds:
+
+- unit-aware processing with offsets that refer to each unit's original text (R4.3, R4.4);
+- `tokenize` replacements from the token vault, with one age-over-89 decision per document (R4.2, SEC-6);
+- review items that stay hidden behind a category tag until the reviewer decides (R2.6), and
+  reviewer-added findings (R2.7);
+- CSV schema rules: a cell in a known identifier column is one finding (R3.3);
+- the BLOCK gate state for unsupported content, detector errors and timeouts (R3.7, R4.5, R4.6);
+- the final scan of exported bytes (R5.4).
+
+The engine keeps the normalized unit text of each job in memory only, until `forget(job_id)`.
+"""
+
+from __future__ import annotations
+
+import bisect
+import copy
+import re
+import time
+from dataclasses import dataclass, field
+
+from contracts import CATEGORIES, CanonicalDocument, DocumentResult, Finding, GateState
+
+from . import __version__
+from .models import records as model_records
+from .pipeline import DeidConfig, Deidentifier, _trim, normalize_text
+from .taxonomy import SAFE_HARBOR_PERMITTED
+from .vault import InMemoryTokenVault
+
+_REVIEW_REASON = {"near_miss": "low_confidence", "lowercase_name": "lowercase_name"}
+_DECIDABLE = ("review", "removed_by_user", "kept_by_user")
+_PLACEHOLDER = re.compile(r"\[[A-Z_]+(?:-[0-9A-HJKMNP-TV-Z]{6})?\]")     # tag or token
+_VERIFY_ROUNDS = 3
+_AGE = re.compile(r"\d{1,3}")
+
+
+@dataclass
+class _Unit:
+    text: str                    # normalized text; internal offsets refer to it
+    index_map: list[int]         # normalized offset -> offset in the original unit text
+    failed: bool = False         # detector error or timeout: nothing from this unit is released
+
+
+@dataclass
+class _Job:
+    units: dict[str, _Unit]
+    spans: dict[str, tuple[int, int]] = field(default_factory=dict)   # finding_id -> normalized offsets
+    blocks: dict[str, int] = field(default_factory=dict)
+    counter: int = 0
+
+
+def _subtract(span: tuple[int, int], taken: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Parts of `span` not covered by the sorted ranges in `taken`."""
+    start, end = span
+    parts = []
+    for a, b in taken:
+        if b <= start or a >= end:
+            continue
+        if a > start:
+            parts.append((start, a))
+        start = max(start, b)
+    if start < end:
+        parts.append((start, end))
+    return parts
+
+
+class ClinicPrivacyEngine:
+    """Detection, transformation, verification and gate for one CanonicalDocument per job."""
+
+    def __init__(self, vault=None, engines: tuple[str, ...] = ("rules", "gliner2"),
+                 verify_engines: tuple[str, ...] = ("openmed",), threshold: float = 0.30,
+                 timeout_s: float | None = 120.0, models: list[dict] | None = None):
+        # timeout_s: per-document limit (R4.6). 120 s is provisional until the spec sets a value.
+        self.vault = vault if vault is not None else InMemoryTokenVault()
+        self.timeout_s = timeout_s
+        self.models = models             # None: report the models verified and loaded in this process
+        self._deid = Deidentifier(DeidConfig(
+            engines=tuple(engines), mode="tokenize", threshold=threshold, secret="not-used-by-tokenize",
+            verify_engines=tuple(verify_engines), vault=self.vault))
+        self._jobs: dict[str, _Job] = {}
+
+    # -- contracts.PrivacyEngine -------------------------------------------------------------
+    def process_document(self, doc: CanonicalDocument) -> DocumentResult:
+        job = _Job({})
+        for unit in doc.units:
+            text, _, index_map = normalize_text(unit.text)
+            job.units[unit.unit_id] = _Unit(text, index_map)
+        self._jobs[doc.job_id] = job
+        unreadable = len(doc.unsupported) + len(doc.validate())
+        if unreadable:
+            job.blocks["unsupported_content"] = unreadable
+
+        findings: list[Finding] = []
+        deadline = None if self.timeout_s is None else time.monotonic() + self.timeout_s
+        for unit in doc.units:
+            u = job.units[unit.unit_id]
+            if deadline is not None and time.monotonic() >= deadline:
+                job.blocks["timeout"] = 1
+                u.failed = True
+                continue
+            category = unit.column_category
+            if category in CATEGORIES and category not in SAFE_HARBOR_PERMITTED:
+                # Schema rule: the whole cell of a known identifier column is one finding.
+                start, end = len(u.text) - len(u.text.lstrip()), len(u.text.rstrip())
+                if end > start:
+                    findings.append(self._finding(job, unit.unit_id, start, end, category, 1.0, ["schema"], "auto"))
+                continue
+            try:
+                spans, review = self._deid.detect_with_review(u.text)
+            except Exception:                       # fail closed; the message may quote document text
+                self._fail(job, u)
+                continue
+            if any(item["kind"] == "detector_error" for item in review):
+                self._fail(job, u)
+                continue
+            for s in spans:
+                findings.append(self._finding(job, unit.unit_id, s.start, s.end, s.entity, s.score,
+                                              sorted(s.sources), "auto"))
+            for item in review:
+                findings.append(self._finding(job, unit.unit_id, item["start"], item["end"], item["entity"],
+                                              item["score"], list(item["sources"]), "review",
+                                              _REVIEW_REASON.get(item["kind"], "low_confidence")))
+        redacted: dict[str, str] = {}
+        self._refresh(job, doc.job_id, findings, list(job.units), redacted)
+        return self._result(job, doc.job_id, findings, redacted)
+
+    def apply_decision(self, result: DocumentResult, finding_id: str, action: str) -> DocumentResult:
+        job = self._job(result.job_id)
+        if action not in ("remove", "keep"):
+            raise ValueError("action must be 'remove' or 'keep'")
+        findings = copy.deepcopy(result.findings)
+        finding = next((f for f in findings if f.finding_id == finding_id), None)
+        if finding is None or finding_id not in job.spans:
+            raise ValueError(f"unknown finding {finding_id!r}")
+        if finding.status not in _DECIDABLE:
+            raise ValueError("only review items can be removed or kept")
+        finding.status = "removed_by_user" if action == "remove" else "kept_by_user"
+        redacted = dict(result.redacted_units)
+        self._refresh(job, result.job_id, findings, [finding.unit_id], redacted)
+        return self._result(job, result.job_id, findings, redacted)
+
+    def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
+                    start: int, end: int, category: str) -> DocumentResult:
+        job = self._job(result.job_id)
+        if category not in CATEGORIES:
+            raise ValueError(f"unknown category {category!r}")
+        u = job.units.get(unit_id)
+        if u is None or u.failed:
+            raise ValueError(f"unknown unit {unit_id!r}")
+        if not 0 <= start < end <= u.index_map[-1]:
+            raise ValueError("selection is outside the unit text")
+        kept = u.index_map[:-1]
+        ns, ne = bisect.bisect_left(kept, start), bisect.bisect_left(kept, end)
+        if ne <= ns or not any(ch.isalnum() for ch in u.text[ns:ne]):
+            raise ValueError("selection contains no text")
+        findings = copy.deepcopy(result.findings)
+        age_before = self._age_over_89(job, findings)
+        findings.append(self._finding(job, unit_id, ns, ne, category, 1.0, ["reviewer"], "added_by_user"))
+        redacted = dict(result.redacted_units)
+        changed = [unit_id] if self._age_over_89(job, findings) == age_before else list(job.units)
+        self._refresh(job, result.job_id, findings, changed, redacted)
+        return self._result(job, result.job_id, findings, redacted)
+
+    def rescan_export(self, data: bytes) -> list[Finding]:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("export is not valid UTF-8") from exc
+        text, _, index_map = normalize_text(text)
+        protected = [m.span() for m in _PLACEHOLDER.finditer(text)]
+        findings: list[Finding] = []
+        taken: list[tuple[int, int]] = []
+        for hit in self._deid.residual(text, protected):
+            span = (hit["start"], hit["end"])
+            if _subtract(span, taken) != [span]:
+                continue                            # same text reported by a second recognizer
+            taken = sorted(taken + [span])
+            findings.append(Finding(f"export-f{len(findings):03d}", "export", index_map[span[0]],
+                                    index_map[span[1] - 1] + 1, hit["entity"], float(hit["score"]),
+                                    [hit["engine"]], "review", f"[{hit['entity']}]", review_reason="verifier"))
+        return findings
+
+    # -- job state ---------------------------------------------------------------------------
+    def forget(self, job_id: str) -> None:
+        """Drop the in-memory text of a job (job deleted or engine closing)."""
+        self._jobs.pop(job_id, None)
+
+    def _job(self, job_id: str) -> _Job:
+        job = self._jobs.get(job_id)
+        if job is None:
+            raise ValueError(f"unknown job {job_id!r}")
+        return job
+
+    @staticmethod
+    def _fail(job: _Job, unit: _Unit) -> None:
+        job.blocks["detector_error"] = job.blocks.get("detector_error", 0) + 1
+        unit.failed = True
+
+    @staticmethod
+    def _finding(job: _Job, unit_id: str, start: int, end: int, category: str, score: float,
+                 detectors: list[str], status: str, reason: str | None = None) -> Finding:
+        """New finding from normalized offsets; the public offsets refer to the original unit text."""
+        finding_id = f"{unit_id}-f{job.counter:03d}"
+        job.counter += 1
+        job.spans[finding_id] = (start, end)
+        index_map = job.units[unit_id].index_map
+        return Finding(finding_id, unit_id, index_map[start], index_map[end - 1] + 1, category,
+                       round(float(score), 3), detectors, status, "", review_reason=reason)
+
+    # -- replacement and verification ----------------------------------------------------------
+    @staticmethod
+    def _age_over_89(job: _Job, findings: list[Finding]) -> bool:
+        for f in findings:
+            if f.category == "AGE":
+                start, end = job.spans[f.finding_id]
+                match = _AGE.search(job.units[f.unit_id].text[start:end])
+                if match and int(match.group()) > 89:
+                    return True
+        return False
+
+    def _refresh(self, job: _Job, job_id: str, findings: list[Finding], unit_ids: list[str],
+                 redacted: dict[str, str]) -> None:
+        age = self._age_over_89(job, findings)
+        for unit_id in unit_ids:
+            redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age)
+        if self._age_over_89(job, findings) != age:      # verification found an age over 89
+            for unit_id in job.units:
+                redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, True)
+
+    def _refresh_unit(self, job: _Job, job_id: str, unit_id: str, findings: list[Finding], age: bool) -> str:
+        """Replace, verify the output, hide anything verification finds, and repeat."""
+        for round_no in range(_VERIFY_ROUNDS + 1):
+            output, segments, protected = self._render(job, job_id, unit_id, findings, age)
+            if round_no == _VERIFY_ROUNDS:
+                break
+            new = self._verify(job, unit_id, output, segments, protected, findings)
+            if not new:
+                break
+            findings.extend(new)
+        return output
+
+    def _render(self, job: _Job, job_id: str, unit_id: str, findings: list[Finding], age: bool):
+        """Redacted text of one unit. Review items are shown as a category tag until decided, so a
+        suspected identifier never appears in redacted text; kept items show the original text."""
+        u = job.units[unit_id]
+        if u.failed:
+            return "", [], []
+        items = sorted((f for f in findings if f.unit_id == unit_id), key=lambda f: job.spans[f.finding_id])
+        out, segments, protected = [], [], []
+        cursor = pos = 0
+        for f in items:
+            start, end = job.spans[f.finding_id]
+            start = max(start, cursor)
+            if end <= start:
+                f.replacement = ""              # inside an earlier finding
+                continue
+            out.append(u.text[cursor:start])
+            pos += start - cursor
+            value = u.text[start:end]
+            if f.status == "kept_by_user":
+                new, shield, f.replacement = value, False, ""
+            else:
+                new, shield = f"[{f.category}]", True
+                if f.status != "review":
+                    try:
+                        rep = self._deid.transformer.replace(f.category, value, job_id, age, job_id)
+                        new, shield = rep.new_text, rep.action != "keep"
+                    except ValueError:
+                        pass                    # no usable value for a token: keep the tag
+                f.replacement = new
+            out.append(new)
+            segments.append((pos, pos + len(new), start, end))
+            if shield:
+                protected.append((pos, pos + len(new)))
+            pos += len(new)
+            cursor = end
+        out.append(u.text[cursor:])
+        return "".join(out), segments, protected
+
+    def _verify(self, job: _Job, unit_id: str, output: str, segments, protected, findings: list[Finding]):
+        """Scan the redacted text; anything found outside existing findings becomes a review item."""
+        u = job.units[unit_id]
+        if u.failed:
+            return []
+
+        def source(pos: int, is_end: bool) -> int:
+            shift = 0
+            for out_start, out_end, start, end in segments:
+                if out_start <= pos < out_end and not (is_end and pos == out_start):
+                    return end if is_end else start
+                if out_end <= pos:
+                    shift += (out_end - out_start) - (end - start)
+            return pos - shift
+
+        taken = sorted(job.spans[f.finding_id] for f in findings if f.unit_id == unit_id)
+        new = []
+        for hit in self._deid.residual(output, protected):
+            span = (source(hit["start"], False), source(hit["end"], True))
+            for start, end in _subtract(span, taken):
+                start, end = _trim(u.text, start, end)
+                if end <= start or not any(ch.isalnum() for ch in u.text[start:end]):
+                    continue
+                new.append(self._finding(job, unit_id, start, end, hit["entity"], hit["score"],
+                                         [hit["engine"]], "review", "verifier"))
+                taken = sorted(taken + [(start, end)])
+        return new
+
+    # -- result ------------------------------------------------------------------------------
+    def _result(self, job: _Job, job_id: str, findings: list[Finding], redacted: dict[str, str]) -> DocumentResult:
+        order = {unit_id: n for n, unit_id in enumerate(job.units)}
+        findings.sort(key=lambda f: (order[f.unit_id], f.start, f.end))
+        reasons: dict[str, int] = {}
+        for f in findings:
+            if f.status == "review":
+                key = f.review_reason or "low_confidence"
+                reasons[key] = reasons.get(key, 0) + 1
+        reasons.update(job.blocks)
+        gate = GateState.BLOCK if job.blocks else GateState.REVIEW if reasons else GateState.PASS
+        models = model_records() if self.models is None else list(self.models)
+        return DocumentResult(job_id, findings, redacted, gate.value, reasons, __version__, models)
