@@ -3,10 +3,13 @@
 Modes
 -----
 tag          Replace every identifier with its entity label, e.g. "[PATIENT]".
+tokenize     Product default (R4.2). Linkable identifiers become random vault tokens, e.g.
+             "[PATIENT-7K3Q9F]"; dates, ages and ZIP codes get the Safe Harbor generalizations.
 safe_harbor  Tag identifiers and apply the Safe Harbor generalizations that the rule
              permits: dates -> year only, ZIP -> first three digits (000 for restricted
              ZIP3 areas), ages over 89 -> "90+", ages 89 and under and states retained.
-surrogate    Replace identifiers with realistic, consistent surrogates. Dates are shifted
+surrogate    Research builds only (set DEID_RESEARCH_BUILD=1; decision D-3). Replace
+             identifiers with realistic, consistent surrogates. Dates are shifted
              by one offset per patient group so intervals are preserved. Shifted dates
              are NOT Safe Harbor compliant (Safe Harbor removes all date elements except
              year); this mode requires an Expert Determination before external release.
@@ -19,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import random
 import re
 from dataclasses import dataclass
@@ -26,9 +30,16 @@ from datetime import date, datetime, timedelta
 
 from faker import Faker
 
+from contracts import TOKENIZED_CATEGORIES
+
 from .taxonomy import RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
 
-MODES = ("safe_harbor", "surrogate", "tag")
+MODES = ("safe_harbor", "tokenize", "tag")
+RESEARCH_MODES = ("surrogate",)      # excluded from product builds (R4.2, decision D-3)
+
+
+def research_build() -> bool:
+    return os.getenv("DEID_RESEARCH_BUILD") == "1"
 
 # strptime format, has_year flag. Order matters: more specific first.
 _DATE_FORMATS: list[tuple[str, bool]] = [
@@ -48,14 +59,17 @@ class Replacement:
     end: int
     entity: str
     new_text: str
-    action: str         # "tag" | "generalize" | "surrogate" | "keep"
+    action: str         # "tag" | "generalize" | "token" | "surrogate" | "keep"
 
 
 class Transformer:
-    def __init__(self, mode: str, secret: str, date_shift_range: tuple[int, int] = (-365, -30)):
-        if mode not in MODES:
+    def __init__(self, mode: str, secret: str, date_shift_range: tuple[int, int] = (-365, -30), vault=None):
+        if mode not in MODES and not (mode in RESEARCH_MODES and research_build()):
             raise ValueError(f"mode must be one of {MODES}")
+        if mode == "tokenize" and vault is None:
+            raise ValueError("tokenize mode needs a token vault")
         self.mode = mode
+        self.vault = vault               # contracts.TokenVault; used by tokenize mode only
         self.secret = secret.encode()
         self.date_shift_range = date_shift_range
         self._fake = Faker("en_US")
@@ -103,13 +117,19 @@ class Transformer:
         return lo + self._digest("dateshift", group_id) % (hi - lo + 1)
 
     # -- public ----------------------------------------------------------------
-    def replace(self, entity: str, value: str, group_id: str, doc_has_age_over_89: bool) -> Replacement:
+    def replace(self, entity: str, value: str, group_id: str, doc_has_age_over_89: bool,
+                doc_id: str | None = None) -> Replacement:
         """Return the replacement for one span (offsets filled in by the caller)."""
         if entity == "AGE":
             return self._age(value)
         if self.mode == "tag":
             return Replacement(0, 0, entity, f"[{entity}]", "tag")
         if self.mode == "safe_harbor":
+            return self._safe_harbor(entity, value, doc_has_age_over_89)
+        if self.mode == "tokenize":
+            if entity in TOKENIZED_CATEGORIES:
+                # Random token from the vault; never computed from the value (SEC-5).
+                return Replacement(0, 0, entity, self.vault.token_for(entity, value, doc_id or group_id), "token")
             return self._safe_harbor(entity, value, doc_has_age_over_89)
         return self._surrogate(entity, value, group_id)
 

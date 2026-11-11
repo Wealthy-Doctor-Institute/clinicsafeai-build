@@ -146,3 +146,43 @@ def test_fingerprints_only_when_enabled():
     res = Deidentifier(DeidConfig(engines=("rules",), secret=GOOD_SECRET)).process("MRN: 4482913")
     assert "fingerprints" in audit.from_result(res.audit, True)
     assert "fingerprints" not in audit.from_result(res.audit, False)
+
+
+# ---------------------------------------------------------------- audit fields added in M1 (SEC-3)
+def test_sec3_document_audit_fields_carry_no_phi(capsys):
+    import hashlib
+
+    from contracts import CanonicalDocument, ContentUnit, Locator
+    from deid.engine import ClinicPrivacyEngine
+
+    lines = ["Patient: Maria Gonzalez  MRN: 4482913", "DOB: 03/14/1961  Phone: (419) 555-0182",
+             "Spoke with her daughter alicia who manages meds."]
+    units = [ContentUnit(f"u{i:04d}", line, Locator("text", paragraph=i)) for i, line in enumerate(lines)]
+    doc = CanonicalDocument("job-audit-1", "txt", hashlib.sha256(b"synthetic").hexdigest(), units)
+    engine = ClinicPrivacyEngine(engines=("rules",), verify_engines=(),
+                                 models=[{"name": "example/model", "revision": "a" * 40, "sha256": "b" * 64}])
+    result = engine.process_document(doc)
+    fields = audit.from_document_result(result, doc.source_type)
+    assert fields["file_type"] == "txt" and fields["gate"] == "REVIEW" and fields["review_items"] == 1
+    assert fields["by_entity"]["MRN"] == 1 and fields["entities_found"] == len(result.findings)
+    assert fields["models"] == [{"name": "example/model", "revision": "a" * 40}]
+    audit.event("deidentify", user_id="u1", **fields)
+    line = capsys.readouterr().out.strip().splitlines()[-1]
+    rec = json.loads(line)
+    assert rec["engine_version"] == result.engine_version and rec["file_type"] == "txt"
+    tokens = [f.replacement for f in result.findings]
+    for raw in ["Maria", "Gonzalez", "4482913", "03/14/1961", "555-0182", "alicia", "job-audit-1", *tokens]:
+        assert raw not in line
+
+
+@pytest.mark.parametrize("fields", [
+    {"file_type": "maria_gonzalez_note.txt"},                         # a file name is not a file type
+    {"file_type": "exe"},
+    {"engine_version": "Maria Gonzalez"},
+    {"models": [{"name": "m", "revision": "r", "note": "Maria Gonzalez"}]},
+    {"models": "Maria Gonzalez"},
+    {"models": [{"name": "Maria Gonzalez 4482913", "revision": "r"}]},
+])
+def test_sec3_new_audit_fields_reject_free_text(fields):
+    with pytest.raises(ValueError):
+        audit.event("deidentify", **fields)

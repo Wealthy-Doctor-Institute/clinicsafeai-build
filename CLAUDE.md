@@ -60,7 +60,8 @@ pip install -r requirements-dev.txt      # engine dependencies, test tools, spaC
 python -m ruff check .                   # lint
 python -m pytest -q                      # all tests (rules engine only, no model download)
 python -m pytest -q tests/contracts tests/integration   # shared contract and integration tests
-python -m deid.cli evaluate --n 40       # synthetic benchmark (needs models)
+python scripts/fetch_models.py --out models                        # pinned models plus MANIFEST.json (needs network, once)
+DEID_MODELS_DIR=models python -m deid.cli evaluate --n 40          # synthetic benchmark (needs models)
 ```
 
 Commands for the engine service, UI and desktop build are added as those parts are built (spec section 12).
@@ -68,7 +69,8 @@ Commands for the engine service, UI and desktop build are added as those parts a
 ## Current state (2026-11-09)
 
 - `deid/` v1.1.0: 7-stage pipeline, release gate, OpenMed verifier, PHI-free audit, model integrity check.
-- `contracts/` v0.1.0 (milestone M0): shared types, protocols, report schema, API definition; 90 tests passing in total (65 engine, 16 contract, 9 integration) plus 1 expected failure that tracks removal of the remote `ahds` engine in M1.
+- M1 engine side (in progress): `deid/engine.py` `ClinicPrivacyEngine` implements `contracts.PrivacyEngine`; `tokenize` mode with random vault tokens; in-memory `TokenVault` in `deid/vault/`; BLOCK gate state; `surrogate` mode only with `DEID_RESEARCH_BUILD=1`; remote `ahds` engine removed. `deid/models.py` verifies every model (GLiNER2, OpenMed, NVIDIA, spaCy) against `MANIFEST.json` in `DEID_MODELS_DIR` before load, loads from local directories only and sets the offline flags on import; outside tests, the engine refuses to start without a manifest (tests set `DEID_DEV_UNVERIFIED_MODELS=1` in `tests/conftest.py`). Audit has `file_type`, `engine_version` and `models` fields; `cli deidentify` writes neutral file names and a filtered audit file. Still open for M1: the engine service in `app/engine` (Dev 3).
+- `contracts/` v0.1.0 (milestone M0): shared types, protocols, report schema, API definition; 147 tests passing in total (120 engine, 16 contract, 11 integration).
 - Tooling: `pyproject.toml` (Python 3.12, ruff, pytest markers), `model_pins.json` (single source for model revisions), `.github/workflows/tests.yml` (lint and tests on Windows and macOS), repository guard tests in `tests/integration/test_repo_guards.py` (import boundaries, SEC-1 network libraries, pinned requirements).
 - `documents/` and `app/` hold READMEs and guidance only; implementation starts with M1 (Dev 1 and Dev 3) and M2 (Dev 2) in parallel.
 - `streamlit_app.py`, `Dockerfile` and `infra/` (Azure) belong to the earlier cloud prototype, kept pending decision D-6; they are not part of phase 1.

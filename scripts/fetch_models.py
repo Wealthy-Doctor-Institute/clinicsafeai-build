@@ -4,12 +4,17 @@ Models are fetched once, at a fixed commit, into local directories. At runtime t
 container sets HF_HUB_OFFLINE=1 and loads from those directories, so the service needs no
 outbound internet access and the model cannot change without a new image build.
 
-Usage (inside the Docker build):
+Usage:
+  python scripts/fetch_models.py --out models          # revisions from model_pins.json
   python scripts/fetch_models.py --out /opt/models --gliner2-rev <sha> --openmed-rev <sha> [--nvidia --nvidia-rev <sha>]
+
+The engine then runs with DEID_MODELS_DIR=<out> and verifies every model against MANIFEST.json.
 """
 
 import argparse
 import hashlib
+import importlib.metadata
+import importlib.util
 import json
 from pathlib import Path
 
@@ -31,6 +36,19 @@ def fetch(repo: str, revision: str, dest: Path) -> dict:
     files = {p.relative_to(path).as_posix(): _sha256(p) for p in sorted(path.rglob("*"))
              if p.is_file() and ".cache" not in p.relative_to(path).parts}
     return {"repo": repo, "revision": revision, "path": str(dest), "files": files}
+
+
+def spacy_entry(package: str) -> dict:
+    """Manifest entry for the installed spaCy model package, so the engine can verify it before
+    load (SEC-2). Compiled files are skipped: they are created at run time."""
+    spec = importlib.util.find_spec(package)
+    if spec is None or not spec.submodule_search_locations:
+        raise SystemExit(f"spaCy model package {package} is not installed")
+    root = Path(list(spec.submodule_search_locations)[0])
+    files = {p.relative_to(root).as_posix(): _sha256(p) for p in sorted(root.rglob("*"))
+             if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.relative_to(root).parts}
+    return {"repo": f"spacy/{package}", "package": package, "revision": importlib.metadata.version(package),
+            "path": str(root), "files": files}
 
 
 def write_openmed_integrity(entry: dict) -> None:
@@ -78,6 +96,8 @@ def main() -> None:
     ap.add_argument("--openmed-repo", default=pin("openmed", "repo", "OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1"))
     ap.add_argument("--openmed-rev", default=pin("openmed", "revision"),
                     help="commit to pin; empty skips OpenMed")
+    ap.add_argument("--spacy-package", default=pin("spacy", "package"),
+                    help="installed spaCy model package to add to the manifest; empty skips it")
     a = ap.parse_args()
     out = Path(a.out)
     manifest = [fetch(a.gliner2_repo, a.gliner2_rev, out / "gliner2")]
@@ -88,6 +108,8 @@ def main() -> None:
     if a.openmed_rev:
         manifest.append(fetch(a.openmed_repo, a.openmed_rev, out / "openmed"))
         write_openmed_integrity(manifest[-1])
+    if a.spacy_package:
+        manifest.append(spacy_entry(a.spacy_package))
     (out / "MANIFEST.json").write_text(json.dumps(manifest, indent=2))
     print(json.dumps(manifest, indent=2))
 
