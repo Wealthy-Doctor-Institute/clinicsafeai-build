@@ -8,7 +8,7 @@ import pytest
 
 from contracts import CATEGORIES, CanonicalDocument, DocumentResult, GateState, PrivacyEngine, TokenVault
 from deid.engine import ClinicPrivacyEngine
-from deid.vault import InMemoryTokenVault
+from deid.vault import InMemoryTokenVault, SqlCipherVault
 from deid.vault.tokens import TOKEN_RE
 from documents import CsvAdapter, DocumentWriter, DocxAdapter, PdfAdapter, TxtAdapter, collect_hidden
 from tests.fixtures.synthetic import generate
@@ -126,3 +126,26 @@ def test_m2_unreadable_content_blocks_release():
 def test_m2_scanned_pdf_pages_block_release(make):
     result = reference_engine(PdfAdapter().read(make().data, "job-m2-scan"))
     assert result.gate == GateState.BLOCK.value and result.gate_reasons.get("unsupported_content") == 1
+
+
+# -- M3: the encrypted vault behind the real engine ---------------------------------------------------
+def test_m3_tokens_issued_by_the_engine_restore_from_the_encrypted_vault_after_reopening(tmp_path):
+    import secrets
+
+    key, path = secrets.token_bytes(32), tmp_path / "clinic.vault"
+    fixture = generate.docx_note()
+    with SqlCipherVault.create(path, key, retention_days=30) as vault:
+        doc = DocxAdapter().read(fixture.data, "job-m3")
+        result = reference_engine(doc, vault)
+        assert result.gate == GateState.PASS.value
+        exported = DocumentWriter().write(doc, result, "md").decode("utf-8")
+        again = reference_engine(DocxAdapter().read(fixture.data, "job-m3-b"), vault)
+        assert TOKEN_RE.findall(again.redacted_units["u000002"]) == TOKEN_RE.findall(result.redacted_units["u000002"])
+    raw = path.read_bytes()
+    for value in fixture.values():
+        assert value.encode() not in raw                                    # SEC-4: nothing readable on disk
+    with SqlCipherVault.open(path, key) as vault:
+        restored, count, unknown = vault.restore(exported)
+        assert unknown == [] and count == len(TOKEN_RE.findall(exported))
+        for value in ("Maria Gonzalez", "4482913", "(419) 555-0182", "m.gonzalez@example.org"):
+            assert value in restored
