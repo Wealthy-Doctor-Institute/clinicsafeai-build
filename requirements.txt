@@ -19,6 +19,12 @@ uvicorn==0.54.0
 python-multipart==0.0.33
 # PDF adapter (documents/pdf_adapter.py): MIT licence. PyMuPDF is not used (AGPL-3.0 or commercial).
 pdfminer.six==20260107
+# Encrypted vault (deid/vault): SQLCipher binding, OS key store, Argon2id for the PIN and the
+# recovery key, AES key wrap for the recovery key.
+sqlcipher3==0.6.5
+keyring==25.7.0
+argon2-cffi==25.1.0
+cryptography==50.0.2
 # Optional: Azure Health Data Services engine
 azure-health-deidentification==1.0.0
 azure-identity==1.27.0
