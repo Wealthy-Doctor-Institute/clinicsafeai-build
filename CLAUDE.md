@@ -64,13 +64,18 @@ python scripts/fetch_models.py --out models                        # pinned mode
 DEID_MODELS_DIR=models python -m deid.cli evaluate --n 40          # synthetic benchmark (needs models)
 ```
 
-Commands for the engine service, UI and desktop build are added as those parts are built (spec section 12).
+```bash
+DEID_MODELS_DIR=models python -m app.engine   # engine service, desktop mode: prints one start-up line with port and token
+```
+
+Commands for the UI and desktop build are added as those parts are built (spec section 12).
 
 ## Current state (2026-11-09)
 
 - `deid/` v1.1.0: 7-stage pipeline, release gate, OpenMed verifier, PHI-free audit, model integrity check.
-- M1 engine side (in progress): `deid/engine.py` `ClinicPrivacyEngine` implements `contracts.PrivacyEngine`; `tokenize` mode with random vault tokens; in-memory `TokenVault` in `deid/vault/`; BLOCK gate state; `surrogate` mode only with `DEID_RESEARCH_BUILD=1`; remote `ahds` engine removed. `deid/models.py` verifies every model (GLiNER2, OpenMed, NVIDIA, spaCy) against `MANIFEST.json` in `DEID_MODELS_DIR` before load, loads from local directories only and sets the offline flags on import; outside tests, the engine refuses to start without a manifest (tests set `DEID_DEV_UNVERIFIED_MODELS=1` in `tests/conftest.py`). Audit has `file_type`, `engine_version` and `models` fields; `cli deidentify` writes neutral file names and a filtered audit file. Still open for M1: the engine service in `app/engine` (Dev 3).
-- `contracts/` v0.1.0 (milestone M0): shared types, protocols, report schema, API definition; 147 tests passing in total (120 engine, 16 contract, 11 integration).
+- M1 engine side (in progress): `deid/engine.py` `ClinicPrivacyEngine` implements `contracts.PrivacyEngine`; `tokenize` mode with random vault tokens; in-memory `TokenVault` in `deid/vault/`; BLOCK gate state; `surrogate` mode only with `DEID_RESEARCH_BUILD=1`; remote `ahds` engine removed. `deid/models.py` verifies every model (GLiNER2, OpenMed, NVIDIA, spaCy) against `MANIFEST.json` in `DEID_MODELS_DIR` before load, loads from local directories only and sets the offline flags on import; outside tests, the engine refuses to start without a manifest (tests set `DEID_DEV_UNVERIFIED_MODELS=1` in `tests/conftest.py`). Audit has `file_type`, `engine_version` and `models` fields; `cli deidentify` writes neutral file names and a filtered audit file. 
+- M1 engine service: `app/engine` serves every route of `contracts/api/openapi.yaml` on Starlette, bound to 127.0.0.1 with a per-launch token, in-memory jobs and one PHI-free audit event per call. Not yet available: report data (M4), restore PIN (M3), format adapters and export writers (M2, so real uploads are refused until then), server mode (M5).
+- `contracts/` v0.1.0 (milestone M0): shared types, protocols, report schema, API definition; 185 tests passing in total (120 engine, 38 service, 16 contract, 11 integration).
 - Tooling: `pyproject.toml` (Python 3.12, ruff, pytest markers), `model_pins.json` (single source for model revisions), `.github/workflows/tests.yml` (lint and tests on Windows and macOS), repository guard tests in `tests/integration/test_repo_guards.py` (import boundaries, SEC-1 network libraries, pinned requirements).
 - `documents/` and `app/` hold READMEs and guidance only; implementation starts with M1 (Dev 1 and Dev 3) and M2 (Dev 2) in parallel.
 - `streamlit_app.py`, `Dockerfile` and `infra/` (Azure) belong to the earlier cloud prototype, kept pending decision D-6; they are not part of phase 1.
