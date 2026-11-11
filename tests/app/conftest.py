@@ -1,7 +1,8 @@
 """Fixtures for the engine service tests. Synthetic data only.
 
-The document side is a reference adapter and writer (documents/ lands in M2); the privacy engine
-and the token vault are the real ones, running the rules detector so no model files are needed.
+Most tests use a small reference adapter and writer so they can inject faults; the tests in
+test_real_documents.py use the real documents/ registry. The privacy engine and the token vault
+are the real ones, running the rules detector so no model files are needed.
 """
 
 import hashlib
@@ -59,10 +60,11 @@ def vault():
 
 @pytest.fixture()
 def make_client(vault):
-    def build(adapter=None, writer=None, pin_check=lambda pin: pin == PIN, **kw):
-        registry = Registry()
-        registry.register(adapter or ReferenceTxtAdapter())
-        registry.writer = writer or ReferenceWriter()
+    def build(adapter=None, writer=None, pin_check=lambda pin: pin == PIN, registry=None, **kw):
+        if registry is None:
+            registry = Registry()
+            registry.register(adapter or ReferenceTxtAdapter())
+            registry.writer = writer or ReferenceWriter()
         engine = ClinicPrivacyEngine(vault=vault, engines=("rules",), verify_engines=())
         app = create_app(engine=engine, vault=vault, registry=registry, token=TOKEN, pin_check=pin_check, **kw)
         return TestClient(app, base_url="http://127.0.0.1", headers={"Authorization": f"Bearer {TOKEN}"})
