@@ -6,7 +6,7 @@ Everything the physician touches and everything that ties the workstreams togeth
 
 ```
 app/
-  engine/       FastAPI service implementing contracts/api/openapi.yaml: jobs, state machine,
+  engine/       Starlette service implementing contracts/api/openapi.yaml: jobs, state machine,
                 calls documents/ (adapters, export) and deid/ (PrivacyEngine, TokenVault), audit
   ui/           React + TypeScript (Vite): Home, Review (two panes + report), Restore names, Help
   desktop/      Tauri 2 shell; starts the frozen engine as a sidecar on 127.0.0.1 with a per-launch token

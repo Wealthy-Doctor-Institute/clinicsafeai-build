@@ -80,9 +80,9 @@ flowchart TB
 | # | Step | Component (owner) | Function | File | Status | Input -> Output | Depends on |
 |---|---|---|---|---|---|---|---|
 | 1 | Drop or pick a file | UI (Dev 3) | `HomeScreen` upload | `app/ui/src/screens/Home.tsx` | Planned M4 | file -> multipart request | `openapi.yaml` client |
-| 2 | Create job | Engine service (Dev 3) | `create_job()` route `POST /jobs` | `app/engine/main.py` | Planned M1 | bytes -> `Job` (DRAFT) | `jobs.py`, `registry.py`, `deid/audit.py` |
-| 3 | Track job state | Engine service (Dev 3) | `JobStore.create/get/transition()` | `app/engine/jobs.py` | Planned M1 | job id -> state | `contracts.jobs.can_transition` |
-| 4 | Choose adapter | Engine service (Dev 3) | `adapter_for(source_type)` | `app/engine/registry.py` | Planned M1 | extension -> `DocumentAdapter` | `documents/*_adapter.py` |
+| 2 | Create job | Engine service (Dev 3) | `create_job()` route `POST /jobs` | `app/engine/main.py` | Existing (M1) | bytes -> `Job` (DRAFT) | `jobs.py`, `registry.py`, `deid/audit.py` |
+| 3 | Track job state | Engine service (Dev 3) | `JobStore.create/get/transition()` | `app/engine/jobs.py` | Existing (M1) | job id -> state | `contracts.jobs.can_transition` |
+| 4 | Choose adapter | Engine service (Dev 3) | `adapter_for(source_type)` | `app/engine/registry.py` | Existing (M1) | extension -> `DocumentAdapter` | `documents/*_adapter.py` |
 | 5 | Parse file | Documents (Dev 2) | `TxtAdapter.read`, `CsvAdapter.read`, `DocxAdapter.read`, `PdfAdapter.read` | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Planned M2 | bytes -> `CanonicalDocument` | `contracts.document`; python-docx, PyMuPDF |
 | 6 | Inventory hidden content | Documents (Dev 2) | `collect_hidden()`, `unsupported_parts()` | `documents/inventory.py` | Planned M2 | parsed file -> hidden units, `unsupported` list | adapters |
 | 7 | Validate document | Shared | `CanonicalDocument.validate()` | `contracts/document.py` | Existing | document -> problems list | none |
@@ -97,16 +97,16 @@ flowchart TB
 | 16 | Verify output | Privacy engine (Dev 1) | `Deidentifier.residual()` | `deid/pipeline.py` | Existing | redacted text -> residual findings | `recognizers.py` (rules + OpenMed) |
 | 17 | Release gate | Privacy engine (Dev 1) | `Deidentifier.release_gate()` (+ BLOCK reasons) | `deid/pipeline.py` | Existing (BLOCK added in M1) | findings + review + unsupported -> `GateState` | `contracts.jobs.GateState` |
 | 18 | Audit event | Privacy engine (Dev 1) | `audit.event()`, `audit.from_result()` | `deid/audit.py` | Existing | action + counts -> PHI-free log line | allow-listed fields |
-| 19 | Show panes | Engine service + UI (Dev 3) | `get_view()` route; `ReviewScreen` | `app/engine/main.py`; `app/ui/src/screens/Review.tsx` | Planned M1 / M4 | `DocumentResult` + units -> highlighted panes | `openapi.yaml` `UnitView` |
-| 20 | Resolve or add items | Engine service (Dev 3) -> engine (Dev 1) | `resolve_finding()`, `add_finding()` routes -> `PrivacyEngine.apply_decision()`, `add_finding()` | `app/engine/main.py`; `deid/engine.py` | Engine side existing (M1); routes planned M1 | decision -> updated `DocumentResult`, gate | `jobs.py` |
+| 19 | Show panes | Engine service + UI (Dev 3) | `get_view()` route; `ReviewScreen` | `app/engine/main.py`; `app/ui/src/screens/Review.tsx` | Route existing (M1); screen planned M4 | `DocumentResult` + units -> highlighted panes | `openapi.yaml` `UnitView` |
+| 20 | Resolve or add items | Engine service (Dev 3) -> engine (Dev 1) | `resolve_finding()`, `add_finding()` routes -> `PrivacyEngine.apply_decision()`, `add_finding()` | `app/engine/main.py`; `deid/engine.py` | Existing (M1) | decision -> updated `DocumentResult`, gate | `jobs.py` |
 | 21 | Build report | Privacy engine (Dev 1) | `build_report(doc, result, release, variant)` | `deid/report.py` | Planned M4 | result -> report dict (summary or detailed) | `report.schema.json`, `benchmark/<version>.json` |
 | 22 | Render report | UI (Dev 3) | `ReportPanel`; summary PDF/HTML | `app/ui/src/components/ReportPanel.tsx`; `app/engine/report_render.py` | Planned M4 | report dict -> screen, PDF, HTML | report schema |
-| 23 | Approve | Engine service (Dev 3) | `approve()` route | `app/engine/main.py` | Planned M1 | attestation -> APPROVED or 409 | `jobs.py`, gate |
+| 23 | Approve | Engine service (Dev 3) | `approve()` route | `app/engine/main.py` | Existing (M1) | attestation -> APPROVED or 409 | `jobs.py`, gate |
 | 24 | Write download | Documents (Dev 2) | `MarkdownWriter.write`, `TextWriter.write`, `CsvWriter.write`; `neutral_name()` | `documents/export.py` | Planned M2 | `DocumentResult.redacted_units` -> bytes, file name | `contracts.interfaces.ExportWriter` |
 | 25 | Re-scan download | Privacy engine (Dev 1) | `PrivacyEngine.rescan_export()` | `deid/engine.py` | Existing (M1) | bytes -> findings (must be empty) | `pipeline.py` `residual()` |
-| 26 | Return file | Engine service (Dev 3) | `export()` route | `app/engine/main.py` | Planned M1 | bytes -> HTTP download, job EXPORTED | `jobs.py`, `audit.py` |
+| 26 | Return file | Engine service (Dev 3) | `export()` route | `app/engine/main.py` | Existing (M1) | bytes -> HTTP download, job EXPORTED | `jobs.py`, `audit.py` |
 | 27 | Restore names | UI + engine (Dev 3) -> vault (Dev 1) | `RestoreScreen`; `restore()` route -> `TokenVault.restore()` | `app/ui/src/screens/Restore.tsx`; `app/engine/main.py`; `deid/vault/*` | Planned M3 / M4 | text with tokens -> text with names | PIN or role check in `app/engine/auth.py` |
-| 28 | Authenticate | Engine service (Dev 3) | `require_token()` (desktop), `require_session()` (server) | `app/engine/auth.py` | Planned M1 / M5 | request -> user or 401 | `deid/security.py` (`Principal`, `authorize`) |
+| 28 | Authenticate | Engine service (Dev 3) | `authorized()`, `new_token()` (desktop), `require_session()` (server) | `app/engine/auth.py` | Desktop token existing (M1); sessions planned M5 | request -> user or 401 | `deid/security.py` (`Principal`, `authorize`) |
 | 29 | Settings and model integrity | Privacy engine (Dev 1) | `load_settings()`, `validate()`; OpenMed manifest check | `deid/security.py`; `deid/recognizers.py`; `scripts/fetch_models.py` | Existing | environment -> `Settings`; model files -> verified or refused | bundled models |
 | 30 | Benchmark | Privacy engine (Dev 1) | `run_benchmark()`, `evaluate()` | `deid/evaluate.py`, `deid/synth.py`, `deid/cli.py` | Existing | synthetic corpus -> `benchmark/<version>.json` | detectors |
 | 31 | Desktop shell | Desktop (Dev 3) | Tauri sidecar launch, port and token handshake | `app/desktop/src-tauri/` | Planned M5 | app start -> engine on 127.0.0.1 | frozen engine (`app/packaging/`) |
@@ -275,10 +275,11 @@ sequenceDiagram
 | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Dev 2 | Planned M2 | `<Format>Adapter.read` | `app/engine/registry.py` |
 | `documents/inventory.py` | Dev 2 | Planned M2 | `collect_hidden`, `unsupported_parts` | adapters |
 | `documents/export.py` | Dev 2 | Planned M2 | `MarkdownWriter`, `TextWriter`, `CsvWriter`, `neutral_name` | `app/engine/main.py` |
-| `app/engine/main.py` | Dev 3 | Planned M1 | routes in `openapi.yaml` | UI, desktop shell |
-| `app/engine/jobs.py` | Dev 3 | Planned M1 | `JobStore` | `main.py` |
-| `app/engine/registry.py` | Dev 3 | Planned M1 | `adapter_for` | `main.py` |
-| `app/engine/auth.py` | Dev 3 | Planned M1 / M5 | `require_token`, `require_session` | `main.py` |
+| `app/engine/main.py` | Dev 3 | Existing (M1) | `create_app`, `serve`, `run`; routes in `openapi.yaml` (Starlette) | UI, desktop shell |
+| `app/engine/service.py` | Dev 3 | Existing (M1) | `EngineService` (upload, view, review, approve, export, restore), `Problem`, `PROBLEMS` | `main.py` |
+| `app/engine/jobs.py` | Dev 3 | Existing (M1) | `JobStore`, `Job`, `next_export_name` | `main.py` |
+| `app/engine/registry.py` | Dev 3 | Existing (M1) | `Registry.register/adapter_for`, `EXPORT_FORMATS` | `main.py` |
+| `app/engine/auth.py` | Dev 3 | Desktop existing (M1); sessions planned M5 | `authorized`, `new_token`; `require_session` (M5) | `main.py` |
 | `app/engine/report_render.py` | Dev 3 | Planned M4 | summary PDF and HTML | `main.py` |
 | `app/ui/` | Dev 3 | Planned M4 | `Home`, `Review`, `Restore`, `Help`, `ReportPanel` | physician |
 | `app/desktop/src-tauri/` | Dev 3 | Planned M5 | sidecar launch | installer |

@@ -27,6 +27,7 @@ NETWORK_MODULES = {
     "socket", "ssl", "ftplib", "smtplib", "poplib", "imaplib", "telnetlib", "xmlrpc",
     "http.client", "urllib.request", "urllib3", "requests", "httpx", "aiohttp", "websocket",
     "websockets", "grpc", "boto3", "botocore", "azure", "google.cloud", "huggingface_hub",
+    "opentelemetry", "sentry_sdk", "fastapi",        # telemetry, or a framework that bundles it
 }
 UPDATES = ROOT / "app" / "engine" / "updates.py"  # the only permitted network client (SEC-1)
 
