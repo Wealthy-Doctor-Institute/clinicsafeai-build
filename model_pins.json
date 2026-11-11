@@ -1,0 +1,21 @@
+{
+  "_comment": "Single source for model revisions (CLAUDE.md invariant 2, SEC-2). Read by scripts/fetch_models.py; the Dockerfile ARGs must match.",
+  "gliner2": {
+    "repo": "fastino/gliner2-privacy-filter-PII-multi",
+    "revision": "1cb4166094dc58fa8d836429f060d6c95f62b495"
+  },
+  "openmed": {
+    "repo": "OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1",
+    "revision": "a2360d3f42526fc660ac3b2b2301e1c2d94eba61"
+  },
+  "nvidia": {
+    "repo": "nvidia/gliner-PII",
+    "revision": "bd23e8ef4425fd04e34c5204ab49ffaa706eae79",
+    "optional": true
+  },
+  "spacy": {
+    "package": "en_core_web_lg",
+    "version": "3.8.0",
+    "wheel_url": "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl"
+  }
+}
