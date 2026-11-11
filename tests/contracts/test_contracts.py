@@ -126,3 +126,93 @@ def test_protocols_are_runtime_checkable():
     assert not isinstance(object(), PrivacyEngine)
     assert not isinstance(object(), ExportWriter)
     assert not isinstance(object(), TokenVault)
+
+
+# -- contract 0.2.0: vault access, report.pdf, export re-scan path, export header, whole-unit category --
+def _api():
+    return yaml.safe_load((ROOT / "contracts/api/openapi.yaml").read_text())
+
+
+def test_r5_4_failed_export_rescan_returns_any_released_job_to_review():
+    assert can_transition(JobState.APPROVED, JobState.NEEDS_REVIEW)
+    assert can_transition(JobState.EXPORTED, JobState.NEEDS_REVIEW)        # repeat download that fails the re-scan
+    assert not can_transition(JobState.EXPORTED, JobState.APPROVED)        # never straight back to approved
+    assert contracts.EXPORT_RESCAN_REASON == "export_rescan"
+    export = _api()["paths"]["/jobs/{job_id}/export"]["post"]
+    assert "export_rescan" in export["responses"]["409"]["description"]
+
+
+def test_r5_5_export_writer_takes_an_optional_header_line():
+    import inspect
+    header = inspect.signature(ExportWriter.write).parameters["header"]
+    assert header.default is None
+    line = contracts.export_header_text("2026-11-11", "1.2.0")
+    assert line == "Safe Harbor candidate, 2026-11-11, engine 1.2.0"
+    assert "compliant" not in line.lower() and "de-identified" not in line.lower()
+    with pytest.raises(ValueError):
+        contracts.export_header_text("11/11/2026", "1.2.0")
+    with pytest.raises(ValueError):
+        contracts.export_header_text("2026-11-11", "1.2.0\nMaria Gonzalez")
+
+
+def test_r3_3_whole_unit_category_is_allowed_on_any_unit_and_checked():
+    ok = ContentUnit("u1", "Dana Whitfield", Locator("metadata", field="author"), hidden=True, column_category="PERSON")
+    assert CanonicalDocument("j", "docx", SHA, [ok]).validate() == []
+    bad = ContentUnit("u1", "x", Locator("text"), column_category="NOT_A_CATEGORY")
+    assert any("column_category" in p for p in CanonicalDocument("j", "txt", SHA, [bad]).validate())
+
+
+def test_r7_vault_states_errors_and_protocol():
+    from contracts import VAULT_ERROR_CODES, VaultAccess, VaultError, VaultState
+    assert {s.value for s in VaultState} == {"not_set_up", "locked", "unlocked"}
+    err = VaultError("pin_locked", retry_after_seconds=300)
+    assert err.code == "pin_locked" and err.retry_after_seconds == 300
+    assert str(err) == "pin_locked"                       # never carries a PIN, passphrase or value
+    with pytest.raises(ValueError):
+        VaultError("something_else")
+    assert VAULT_ERROR_CODES == {"vault_not_set_up", "vault_exists", "vault_locked", "wrong_pin", "pin_locked",
+                                 "recovery_failed", "invalid_pin", "invalid_retention", "invalid_token"}
+    assert not isinstance(object(), VaultAccess)
+    names = {"state", "setup", "unlock", "lock", "check_pin", "change_pin", "recover", "retention_days",
+             "set_retention_days", "delete_patient", "purge_if_due"}
+    assert names <= set(dir(VaultAccess))
+
+
+def test_r7_openapi_vault_endpoints_and_secret_marks():
+    from contracts import VAULT_ERROR_CODES, VaultState
+    spec = _api()
+    paths = spec["paths"]
+    expected = {"/vault", "/vault/setup", "/vault/unlock", "/vault/lock", "/vault/pin", "/vault/recover",
+                "/vault/retention", "/vault/patients/delete"}
+    assert expected <= set(paths)
+    schemas = spec["components"]["schemas"]
+    assert set(schemas["VaultState"]["enum"]) == {s.value for s in VaultState}
+    assert VAULT_ERROR_CODES <= set(schemas["Problem"]["properties"]["code"]["x-vault-codes"])
+    assert "retry_after_seconds" in schemas["Problem"]["properties"]
+    # every call that carries a PIN, a recovery passphrase or a token in its body or response is marked
+    for path in ("/vault/setup", "/vault/unlock", "/vault/pin", "/vault/recover", "/vault/patients/delete", "/restore"):
+        assert paths[path]["post"]["x-contains-secret"] is True, path
+    # the retention period has no default (D-8) and setup returns the recovery passphrase once (R7.5)
+    setup = paths["/vault/setup"]["post"]
+    body = setup["requestBody"]["content"]["application/json"]["schema"]
+    assert set(body["required"]) == {"pin", "retention_days"} and "default" not in body["properties"]["retention_days"]
+    assert "recovery_passphrase" in setup["responses"]["201"]["content"]["application/json"]["schema"]["required"]
+    # a patient token never travels in a URL
+    assert not any("{token}" in p for p in paths)
+    # without an unlocked vault there are no tokens, so uploads and restore are refused
+    assert "423" in paths["/jobs"]["post"]["responses"] and "423" in paths["/restore"]["post"]["responses"]
+
+
+def test_r6_openapi_report_json_and_pdf():
+    paths = _api()["paths"]
+    report = paths["/jobs/{job_id}/report"]["get"]
+    assert report["responses"]["200"]["content"]["application/json"]["schema"]["$ref"] == "../schemas/report.schema.json"
+    assert report["x-contains-phi-when"] == "variant=detailed"
+    pdf = paths["/jobs/{job_id}/report.pdf"]["get"]
+    assert "application/pdf" in pdf["responses"]["200"]["content"]
+    assert not pdf.get("parameters")                                   # summary only: no variant choice (R6.2)
+    assert "x-contains-phi" not in pdf
+
+
+def test_openapi_version_matches_contract_version():
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.2.0"
