@@ -8,8 +8,9 @@ spacy    Presidio's SpacyRecognizer (en_core_web_lg NER: PERSON, GPE, ORG, FAC, 
 gliner2  Fastino GLiNER2-PII (fastino/gliner2-privacy-filter-PII-multi, Apache-2.0, CPU).
 nvidia   NVIDIA GLiNER-PII (nvidia/gliner-PII, NVIDIA Open Model License).
 openmed  OpenMed clinical PII model (OpenMed-PII-SuperClinical-Small-44M-v1, Apache-2.0, CPU).
-ahds     Azure Health Data Services de-identification (TAG operation), remote API.
-         Requires AHDS_ENDPOINT and Azure credentials.
+
+Every engine runs locally. The remote Azure Health Data Services engine of the cloud prototype
+was removed: no document content may leave the machine (CLAUDE.md invariant 1, SEC-1).
 
 All recognizers emit canonical entity names from deid.taxonomy.
 """
@@ -24,13 +25,13 @@ from typing import Callable, Iterable, Iterator
 
 from presidio_analyzer import AnalysisExplanation, EntityRecognizer, RecognizerResult
 
+from .models import model_path, verify_model_dir
 from .taxonomy import CANONICAL, GLINER_LABELS, OPENMED_MAP, to_canonical
 
 log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Text chunking (GLiNER-family models have a bounded context window, AHDS has a 50 KB
-# synchronous request limit). Chunks break on newlines or sentence ends so entities are
+# Text chunking (GLiNER-family models have a bounded context window). Chunks break on newlines or sentence ends so entities are
 # not split.
 # ---------------------------------------------------------------------------
 
@@ -293,11 +294,11 @@ class Gliner2Recognizer(_ChunkedModelRecognizer):
     engine = "gliner2"
 
     def __init__(self, model_id: str | None = None, threshold: float = 0.3, **kw):
-        # DEID_GLINER2_MODEL may point at a local directory baked into the container image.
-        model_id = model_id or os.getenv("DEID_GLINER2_MODEL", "fastino/gliner2-privacy-filter-PII-multi")
-        super().__init__(model_id, threshold, **kw)
+        # A local directory only: DEID_GLINER2_MODEL, or gliner2/ in DEID_MODELS_DIR (SEC-2).
+        super().__init__(model_id or model_path("gliner2"), threshold, **kw)
 
     def load(self) -> None:
+        verify_model_dir(self.model_id)
         self.model = _load_gliner2(self.model_id)
 
     def _predict(self, chunk):
@@ -315,10 +316,10 @@ class NvidiaGlinerRecognizer(_ChunkedModelRecognizer):
     engine = "nvidia"
 
     def __init__(self, model_id: str | None = None, threshold: float = 0.3, **kw):
-        model_id = model_id or os.getenv("DEID_NVIDIA_MODEL", "nvidia/gliner-PII")
-        super().__init__(model_id, threshold, **kw)
+        super().__init__(model_id or model_path("nvidia"), threshold, **kw)
 
     def load(self) -> None:
+        verify_model_dir(self.model_id)
         self.model = _load_gliner(self.model_id)
 
     def _predict(self, chunk):
@@ -329,8 +330,8 @@ class NvidiaGlinerRecognizer(_ChunkedModelRecognizer):
 class OpenMedRecognizer(_ChunkedModelRecognizer):
     """OpenMed clinical PII model (OpenMed-PII-SuperClinical family), Apache-2.0.
 
-    Runs fully locally. DEID_OPENMED_MODEL may point at a directory baked into the image;
-    with OPENMED_OFFLINE=1 the SDK refuses network access. Each returned span is checked
+    Runs fully locally from DEID_OPENMED_MODEL or openmed/ in DEID_MODELS_DIR; OPENMED_OFFLINE=1
+    is always set, so the SDK refuses network access. Each returned span is checked
     against the chunk text, and spans whose offsets do not match their text are dropped
     (and counted) rather than trusted.
     """
@@ -338,7 +339,7 @@ class OpenMedRecognizer(_ChunkedModelRecognizer):
     engine = "openmed"
 
     def __init__(self, model_id: str | None = None, threshold: float = 0.3, **kw):
-        model_id = model_id or os.getenv("DEID_OPENMED_MODEL", "OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1")
+        model_id = model_id or model_path("openmed")
         kw.setdefault("labels", {k: v for k, v in OPENMED_MAP.items() if v is not None})
         self.offset_mismatches = 0
         super().__init__(model_id, threshold, **kw)
@@ -348,16 +349,15 @@ class OpenMedRecognizer(_ChunkedModelRecognizer):
         if getattr(self, "_extract", None) is not None:
             return
         import functools
+        verify_model_dir(self.model_id)          # local directory with matching SHA-256 manifest (SEC-2)
         from openmed import ModelLoader, extract_pii
-        if os.path.isdir(self.model_id):
-            # A baked-in model directory must carry its integrity sidecar (written by
-            # scripts/fetch_models.py). OpenMed itself only warns when it is missing; refuse
-            # instead, and verify every file hash before the model is used.
-            from openmed.core.model_integrity import verify_artifact_manifest
-            sidecar = os.path.join(self.model_id, ".openmed-integrity.json")
-            if not os.path.isfile(sidecar):
-                raise RuntimeError(f"OpenMed model at {self.model_id} has no integrity manifest; refusing to load")
-            verify_artifact_manifest(sidecar)
+        # The model directory must also carry OpenMed's own integrity sidecar (written by
+        # scripts/fetch_models.py). OpenMed itself only warns when it is missing; refuse instead.
+        from openmed.core.model_integrity import verify_artifact_manifest
+        sidecar = os.path.join(self.model_id, ".openmed-integrity.json")
+        if not os.path.isfile(sidecar):
+            raise RuntimeError(f"OpenMed model at {self.model_id} has no integrity manifest; refusing to load")
+        verify_artifact_manifest(sidecar)
         # One shared loader keeps the warmed pipeline; without it OpenMed rebuilds the model
         # on every call (observed in the container: weights reloaded per note).
         self._loader = ModelLoader()
@@ -390,42 +390,8 @@ class OpenMedRecognizer(_ChunkedModelRecognizer):
             yield s, s + len(want), e.label, e.confidence
 
 
-# ---------------------------------------------------------------------------
-# Azure Health Data Services (remote)
-# ---------------------------------------------------------------------------
-
-
-def build_ahds_recognizer(max_chars: int = 40_000) -> EntityRecognizer:
-    """Wrap Presidio's AzureHealthDeidRecognizer with chunking (AHDS caps synchronous
-    requests at 50 KB) and canonical label mapping. Requires AHDS_ENDPOINT and an Azure
-    credential resolvable by azure-identity (e.g., az login or a managed identity)."""
-    if not os.getenv("AHDS_ENDPOINT"):
-        raise RuntimeError("AHDS engine selected but AHDS_ENDPOINT is not set.")
-    from presidio_analyzer.predefined_recognizers.third_party.ahds_recognizer import (
-        AzureHealthDeidRecognizer,
-    )
-
-    class ChunkedAHDS(AzureHealthDeidRecognizer):
-        def analyze(self, text, entities=None, nlp_artifacts=None):
-            out = []
-            for offset, chunk in chunk_text(text, max_chars):
-                for r in super().analyze(chunk, None, nlp_artifacts):
-                    ent = to_canonical(r.entity_type)
-                    if ent is None:
-                        continue
-                    r.entity_type, r.start, r.end = ent, r.start + offset, r.end + offset
-                    r.recognition_metadata = {"recognizer_name": "AHDS", "engine": "ahds"}
-                    out.append(r)
-            return out
-
-    rec = ChunkedAHDS()
-    rec.supported_entities = list(CANONICAL)
-    return rec
-
-
 ENGINE_BUILDERS: dict[str, Callable[..., EntityRecognizer]] = {
     "gliner2": lambda threshold: Gliner2Recognizer(threshold=threshold),
     "nvidia": lambda threshold: NvidiaGlinerRecognizer(threshold=threshold),
     "openmed": lambda threshold: OpenMedRecognizer(threshold=threshold),
-    "ahds": lambda threshold: build_ahds_recognizer(),
 }

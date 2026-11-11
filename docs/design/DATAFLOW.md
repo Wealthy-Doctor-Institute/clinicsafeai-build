@@ -86,24 +86,24 @@ flowchart TB
 | 5 | Parse file | Documents (Dev 2) | `TxtAdapter.read`, `CsvAdapter.read`, `DocxAdapter.read`, `PdfAdapter.read` | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Planned M2 | bytes -> `CanonicalDocument` | `contracts.document`; python-docx, PyMuPDF |
 | 6 | Inventory hidden content | Documents (Dev 2) | `collect_hidden()`, `unsupported_parts()` | `documents/inventory.py` | Planned M2 | parsed file -> hidden units, `unsupported` list | adapters |
 | 7 | Validate document | Shared | `CanonicalDocument.validate()` | `contracts/document.py` | Existing | document -> problems list | none |
-| 8 | Process document | Privacy engine (Dev 1) | `ClinicPrivacyEngine.process_document()` | `deid/engine.py` | Planned M1 | `CanonicalDocument` -> `DocumentResult` | `pipeline.py`, `transform.py`, `vault/`, `contracts.findings` |
+| 8 | Process document | Privacy engine (Dev 1) | `ClinicPrivacyEngine.process_document()` | `deid/engine.py` | Existing (M1) | `CanonicalDocument` -> `DocumentResult` | `pipeline.py`, `transform.py`, `vault/`, `contracts.findings` |
 | 9 | Normalize text | Privacy engine (Dev 1) | `normalize_text()` | `deid/pipeline.py` | Existing | unit text -> normalized text + index map | none |
 | 10 | Detect candidates | Privacy engine (Dev 1) | `Deidentifier.detect_with_review()`, `raw_results()` | `deid/pipeline.py` | Existing | text -> spans + review items | `recognizers.py` |
 | 11 | Run detectors | Privacy engine (Dev 1) | `ClinicalRegexRecognizer.analyze`, `Gliner2Recognizer`, `OpenMedRecognizer` | `deid/recognizers.py` | Existing | text -> recognizer results | Presidio, GLiNER2, OpenMed, bundled models |
 | 12 | Adjudicate spans | Privacy engine (Dev 1) | `merge_spans()`, `join_name_parts()` | `deid/pipeline.py` | Existing | raw spans -> final spans | `taxonomy.py` |
 | 13 | Map labels | Privacy engine (Dev 1) | `to_canonical()`, `SAFE_HARBOR_CATEGORY` | `deid/taxonomy.py` | Existing | engine label -> category | `contracts.findings.CATEGORIES` (test-enforced match) |
-| 14 | Replace identifiers | Privacy engine (Dev 1) | `Transformer.replace()` with new `tokenize` mode | `deid/transform.py` | Existing; `tokenize` planned M1 | span -> token, year, ZIP3 or tag | `vault/` (`token_for`) |
-| 15 | Issue or reuse token | Privacy engine (Dev 1) | `InMemoryTokenVault.token_for()` (M1), `SqlCipherVault.token_for()` (M3), `new_token()` | `deid/vault/memory.py`, `deid/vault/store.py`, `deid/vault/tokens.py` | Planned M1 / M3 | (category, value) -> random token | `secrets`; SQLCipher, keyring (M3) |
+| 14 | Replace identifiers | Privacy engine (Dev 1) | `Transformer.replace()` with new `tokenize` mode | `deid/transform.py` | Existing (`tokenize` added in M1) | span -> token, year, ZIP3 or tag | `vault/` (`token_for`) |
+| 15 | Issue or reuse token | Privacy engine (Dev 1) | `InMemoryTokenVault.token_for()` (M1), `SqlCipherVault.token_for()` (M3), `new_token()` | `deid/vault/memory.py`, `deid/vault/store.py`, `deid/vault/tokens.py` | Existing (M1, in memory) / Planned M3 | (category, value) -> random token | `secrets`; SQLCipher, keyring (M3) |
 | 16 | Verify output | Privacy engine (Dev 1) | `Deidentifier.residual()` | `deid/pipeline.py` | Existing | redacted text -> residual findings | `recognizers.py` (rules + OpenMed) |
-| 17 | Release gate | Privacy engine (Dev 1) | `Deidentifier.release_gate()` (+ BLOCK reasons) | `deid/pipeline.py` | Existing; BLOCK planned M1 | findings + review + unsupported -> `GateState` | `contracts.jobs.GateState` |
+| 17 | Release gate | Privacy engine (Dev 1) | `Deidentifier.release_gate()` (+ BLOCK reasons) | `deid/pipeline.py` | Existing (BLOCK added in M1) | findings + review + unsupported -> `GateState` | `contracts.jobs.GateState` |
 | 18 | Audit event | Privacy engine (Dev 1) | `audit.event()`, `audit.from_result()` | `deid/audit.py` | Existing | action + counts -> PHI-free log line | allow-listed fields |
 | 19 | Show panes | Engine service + UI (Dev 3) | `get_view()` route; `ReviewScreen` | `app/engine/main.py`; `app/ui/src/screens/Review.tsx` | Planned M1 / M4 | `DocumentResult` + units -> highlighted panes | `openapi.yaml` `UnitView` |
-| 20 | Resolve or add items | Engine service (Dev 3) -> engine (Dev 1) | `resolve_finding()`, `add_finding()` routes -> `PrivacyEngine.apply_decision()`, `add_finding()` | `app/engine/main.py`; `deid/engine.py` | Planned M1 | decision -> updated `DocumentResult`, gate | `jobs.py` |
+| 20 | Resolve or add items | Engine service (Dev 3) -> engine (Dev 1) | `resolve_finding()`, `add_finding()` routes -> `PrivacyEngine.apply_decision()`, `add_finding()` | `app/engine/main.py`; `deid/engine.py` | Engine side existing (M1); routes planned M1 | decision -> updated `DocumentResult`, gate | `jobs.py` |
 | 21 | Build report | Privacy engine (Dev 1) | `build_report(doc, result, release, variant)` | `deid/report.py` | Planned M4 | result -> report dict (summary or detailed) | `report.schema.json`, `benchmark/<version>.json` |
 | 22 | Render report | UI (Dev 3) | `ReportPanel`; summary PDF/HTML | `app/ui/src/components/ReportPanel.tsx`; `app/engine/report_render.py` | Planned M4 | report dict -> screen, PDF, HTML | report schema |
 | 23 | Approve | Engine service (Dev 3) | `approve()` route | `app/engine/main.py` | Planned M1 | attestation -> APPROVED or 409 | `jobs.py`, gate |
 | 24 | Write download | Documents (Dev 2) | `MarkdownWriter.write`, `TextWriter.write`, `CsvWriter.write`; `neutral_name()` | `documents/export.py` | Planned M2 | `DocumentResult.redacted_units` -> bytes, file name | `contracts.interfaces.ExportWriter` |
-| 25 | Re-scan download | Privacy engine (Dev 1) | `PrivacyEngine.rescan_export()` | `deid/engine.py` | Planned M1 | bytes -> findings (must be empty) | `pipeline.py` `residual()` |
+| 25 | Re-scan download | Privacy engine (Dev 1) | `PrivacyEngine.rescan_export()` | `deid/engine.py` | Existing (M1) | bytes -> findings (must be empty) | `pipeline.py` `residual()` |
 | 26 | Return file | Engine service (Dev 3) | `export()` route | `app/engine/main.py` | Planned M1 | bytes -> HTTP download, job EXPORTED | `jobs.py`, `audit.py` |
 | 27 | Restore names | UI + engine (Dev 3) -> vault (Dev 1) | `RestoreScreen`; `restore()` route -> `TokenVault.restore()` | `app/ui/src/screens/Restore.tsx`; `app/engine/main.py`; `deid/vault/*` | Planned M3 / M4 | text with tokens -> text with names | PIN or role check in `app/engine/auth.py` |
 | 28 | Authenticate | Engine service (Dev 3) | `require_token()` (desktop), `require_session()` (server) | `app/engine/auth.py` | Planned M1 / M5 | request -> user or 401 | `deid/security.py` (`Principal`, `authorize`) |
@@ -261,15 +261,16 @@ sequenceDiagram
 | `contracts/findings.py` | Shared | Existing | `Finding`, `DocumentResult`, `CATEGORIES` | all |
 | `contracts/jobs.py` | Shared | Existing | `can_transition()` | `app/engine/jobs.py` |
 | `contracts/interfaces.py` | Shared | Existing | protocols | `app/engine`, implementers |
-| `deid/pipeline.py` | Dev 1 | Existing | `normalize_text`, `merge_spans`, `join_name_parts`, `Deidentifier.detect_with_review/transform/residual/release_gate/process` | `deid/engine.py` (planned), `deid/cli.py`, `streamlit_app.py` |
+| `deid/pipeline.py` | Dev 1 | Existing | `normalize_text`, `merge_spans`, `join_name_parts`, `Deidentifier.detect_with_review/transform/residual/release_gate/process` | `deid/engine.py`, `deid/cli.py`, `streamlit_app.py` |
 | `deid/recognizers.py` | Dev 1 | Existing | `ClinicalRegexRecognizer`, `Gliner2Recognizer`, `NvidiaGlinerRecognizer`, `OpenMedRecognizer`, `chunk_text` | `pipeline.py` |
 | `deid/transform.py` | Dev 1 | Existing | `Transformer.replace` (+ `tokenize` M1) | `pipeline.py` |
 | `deid/taxonomy.py` | Dev 1 | Existing | `to_canonical`, category maps, `RESTRICTED_ZIP3` | `pipeline.py`, `transform.py` |
 | `deid/audit.py` | Dev 1 | Existing | `event`, `from_result`, `new_id` | `pipeline.py`, `app/engine` |
 | `deid/security.py` | Dev 1 | Existing | `load_settings`, `validate`, `Principal`, `authorize` | `app/engine/auth.py`, `cli.py` |
 | `deid/evaluate.py`, `synth.py`, `cli.py` | Dev 1 | Existing | `run_benchmark`, `evaluate`, `SyntheticCorpus.generate`, `main` | benchmark job, tests |
-| `deid/engine.py` | Dev 1 | Planned M1 | `ClinicPrivacyEngine.process_document/apply_decision/add_finding/rescan_export` | `app/engine/main.py` |
-| `deid/vault/` (`memory.py`, `store.py`, `tokens.py`, `keys.py`, `retention.py`) | Dev 1 | Planned M1 / M3 | `token_for`, `restore`, `new_token` | `deid/engine.py`, `app/engine` (restore) |
+| `deid/engine.py` | Dev 1 | Existing (M1) | `ClinicPrivacyEngine.process_document/apply_decision/add_finding/rescan_export/forget` (implements `contracts.PrivacyEngine`) | `app/engine/main.py` |
+| `deid/models.py` | Dev 1 | Existing (M1) | `enforce_offline`, `model_path`, `verify_model_dir`, `verify_spacy`, `records`, `all_verified` | `deid/__init__.py`, `deid/recognizers.py`, `deid/pipeline.py`, `deid/engine.py` |
+| `deid/vault/` (`memory.py`, `store.py`, `tokens.py`, `keys.py`, `retention.py`) | Dev 1 | `memory.py`, `tokens.py` existing (M1); rest planned M3 | `token_for`, `restore`, `new_token` | `deid/engine.py`, `app/engine` (restore) |
 | `deid/report.py` | Dev 1 | Planned M4 | `build_report` | `app/engine` |
 | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Dev 2 | Planned M2 | `<Format>Adapter.read` | `app/engine/registry.py` |
 | `documents/inventory.py` | Dev 2 | Planned M2 | `collect_hidden`, `unsupported_parts` | adapters |
