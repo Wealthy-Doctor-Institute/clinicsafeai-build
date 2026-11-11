@@ -273,10 +273,10 @@ sequenceDiagram
 | `deid/report.py` | Dev 1 | Planned M4 | `build_report` | `app/engine` |
 | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Dev 2 | Existing (M2) | `<Format>Adapter.read` | `app/engine/registry.py` |
 | `documents/inventory.py` | Dev 2 | Existing (M2) | `Inventory`, `collect_hidden`, `unsupported_parts` | adapters |
-| `documents/export.py` | Dev 2 | Existing (M2) | `DocumentWriter`, `MarkdownWriter`, `TextWriter`, `CsvWriter`, `neutral_name` | `app/engine/main.py` |
+| `documents/export.py` | Dev 2 | Existing (M2) | `DocumentWriter`, `MarkdownWriter`, `TextWriter`, `CsvWriter`, `neutral_name` | `app/engine/main.py` `default_registry()`, `app/engine/jobs.py` |
 | `app/engine/main.py` | Dev 3 | Existing (M1) | `create_app`, `serve`, `run`; routes in `openapi.yaml` (Starlette) | UI, desktop shell |
 | `app/engine/service.py` | Dev 3 | Existing (M1) | `EngineService` (upload, view, review, approve, export, restore), `Problem`, `PROBLEMS` | `main.py` |
-| `app/engine/jobs.py` | Dev 3 | Existing (M1) | `JobStore`, `Job`, `next_export_name` | `main.py` |
+| `app/engine/jobs.py` | Dev 3 | Existing (M1) | `JobStore`, `Job`, `next_export_name` (numbers the day's downloads, name from `documents.export.neutral_name`) | `main.py` |
 | `app/engine/registry.py` | Dev 3 | Existing (M1) | `Registry.register/adapter_for`, `EXPORT_FORMATS` | `main.py` |
 | `app/engine/auth.py` | Dev 3 | Desktop existing (M1); sessions planned M5 | `authorized`, `new_token`; `require_session` (M5) | `main.py` |
 | `app/engine/report_render.py` | Dev 3 | Planned M4 | summary PDF and HTML | `main.py` |
