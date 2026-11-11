@@ -1,17 +1,18 @@
 # Code owners by workstream (docs/design/WORKSTREAMS.md).
-# Replace each placeholder with the owner's GitHub handle (for example @octocat) and remove the
-# leading "# " to activate the line. Lines stay commented until real handles are filled in.
+# For phase 1 one owner holds all three workstream roles (Dev 1, Dev 2, Dev 3).
+# When a workstream gets its own owner, replace the handle on that workstream's lines
+# and add it to the shared lines.
 #
-# Shared contracts need all three owners:
-# /contracts/            DEV1_HANDLE DEV2_HANDLE DEV3_HANDLE
-# /tests/contracts/      DEV1_HANDLE DEV2_HANDLE DEV3_HANDLE
-# /tests/integration/    DEV1_HANDLE DEV2_HANDLE DEV3_HANDLE
+# Shared contracts (all workstream owners):
+/contracts/            @WealthDoctor
+/tests/contracts/      @WealthDoctor
+/tests/integration/    @WealthDoctor
 #
 # Workstreams:
-# /deid/                 DEV1_HANDLE
-# /documents/            DEV2_HANDLE
-# /app/                  DEV3_HANDLE
+/deid/                 @WealthDoctor
+/documents/            @WealthDoctor
+/app/                  @WealthDoctor
 #
 # Rules and design documents:
-# /CLAUDE.md             DEV1_HANDLE DEV2_HANDLE DEV3_HANDLE
-# /docs/design/          DEV1_HANDLE DEV2_HANDLE DEV3_HANDLE
+/CLAUDE.md             @WealthDoctor
+/docs/design/          @WealthDoctor
