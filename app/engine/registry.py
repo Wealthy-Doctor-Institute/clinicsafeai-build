@@ -1,8 +1,8 @@
 """Format adapters and the export writer available to the engine service.
 
 This is the only place where `documents/` implementations are plugged in, always as the protocols
-from contracts/interfaces.py. Until M2 lands the adapters, the default registry is empty and every
-upload is refused as an unsupported file type.
+from contracts/interfaces.py. `default_registry()` in main.py registers the four adapters and the
+writer; a file type without an adapter is refused as unsupported.
 """
 
 from __future__ import annotations

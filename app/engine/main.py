@@ -269,8 +269,14 @@ def serve(app: Starlette, token: str, out=None, start: bool = True) -> _Server:
 
 
 def default_registry() -> Registry:
-    """Format adapters and export writers from documents/. Empty until milestone M2."""
-    return Registry()
+    """The format adapters and the export writer from documents/ (milestone M2)."""
+    from documents import CsvAdapter, DocumentWriter, DocxAdapter, PdfAdapter, TxtAdapter
+
+    registry = Registry()
+    for adapter in (TxtAdapter(), CsvAdapter(), DocxAdapter(), PdfAdapter()):
+        registry.register(adapter)
+    registry.writer = DocumentWriter()
+    return registry
 
 
 def run() -> None:

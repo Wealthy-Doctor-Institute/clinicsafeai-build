@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from contracts import CanonicalDocument, DocumentResult, JobState, can_transition
+from documents.export import neutral_name
 
 
 class InvalidTransition(Exception):
@@ -56,12 +57,13 @@ class JobStore:
         job.state = new
 
     def next_export_name(self, extension: str) -> str:
-        """Neutral download name `deidentified_YYYY-MM-DD_NNNN.<ext>` (R5.3, invariant 9). The
-        counter runs per day within one engine launch; documents.export.neutral_name replaces
-        this in M2."""
-        today = date.today().isoformat()
+        """Neutral download name from documents.export.neutral_name (R5.3, invariant 9). The
+        counter runs per day within one engine launch. Raises ValueError after 9999 downloads in
+        one day, the most the name format can number."""
+        today = date.today()
         with self._lock:
-            if today != self._export_day:
-                self._export_day, self._export_count = today, 0
+            if today.isoformat() != self._export_day:
+                self._export_day, self._export_count = today.isoformat(), 0
+            name = neutral_name(self._export_count + 1, extension, today)
             self._export_count += 1
-            return f"deidentified_{today}_{self._export_count:04d}.{extension}"
+            return name
