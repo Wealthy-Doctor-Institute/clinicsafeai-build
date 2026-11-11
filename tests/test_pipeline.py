@@ -23,8 +23,9 @@ def sh():
     return Deidentifier(DeidConfig(engines=("rules",), mode="safe_harbor", secret="k1"))
 
 
-@pytest.fixture(scope="module")
-def sur():
+@pytest.fixture()
+def sur(monkeypatch):
+    monkeypatch.setenv("DEID_RESEARCH_BUILD", "1")       # surrogate mode is research-only (D-3)
     return Deidentifier(DeidConfig(engines=("rules",), mode="surrogate", secret="k1"))
 
 

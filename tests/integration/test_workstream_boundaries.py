@@ -1,16 +1,16 @@
 """Integration tests across workstream boundaries. Synthetic data only.
 
-Today the engine side is the v1.1.0 pipeline wrapped by a thin reference adapter in this file.
-As workstreams land their implementations (documents/ adapters in M2, deid PrivacyEngine and
-app/engine in M1), replace the reference pieces with the real ones and keep the assertions.
+The engine side is the real deid PrivacyEngine (M1). The document side is still a reference
+adapter in this file; replace it with documents.TxtAdapter in M2 and keep the assertions.
 """
 
 import hashlib
 
 from contracts import (
-    CATEGORIES, CanonicalDocument, ContentUnit, DocumentResult, Finding, GateState, Locator,
+    CATEGORIES, CanonicalDocument, ContentUnit, DocumentResult, GateState, Locator, PrivacyEngine, TokenVault,
 )
-from deid.pipeline import DeidConfig, Deidentifier
+from deid.engine import ClinicPrivacyEngine
+from deid.vault import InMemoryTokenVault
 
 SYNTHETIC = [
     "Patient: Maria Gonzalez  MRN: 4482913",
@@ -26,21 +26,11 @@ def reference_txt_adapter(text: str, job_id: str) -> CanonicalDocument:
     return CanonicalDocument(job_id, "txt", hashlib.sha256(text.encode()).hexdigest(), units)
 
 
-def reference_engine(doc: CanonicalDocument) -> DocumentResult:
-    """Stand-in for deid PrivacyEngine.process_document until M1: v1.1.0 pipeline per unit."""
-    deid = Deidentifier(DeidConfig(engines=("rules",), mode="safe_harbor", secret="test-only"))
-    findings, redacted, worst = [], {}, GateState.PASS
-    for unit in doc.units:
-        res = deid.process(unit.text, group_id=doc.job_id, doc_id=unit.unit_id)
-        redacted[unit.unit_id] = res.text
-        for i, r in enumerate(res.replacements):
-            s, e = res.to_original(r.start, r.end)
-            findings.append(Finding(f"{unit.unit_id}-f{i}", unit.unit_id, s, e, r.entity, 1.0,
-                                    ["rules"], "auto", r.new_text))
-        status = GateState(res.gate["status"])
-        if status is GateState.REVIEW and worst is GateState.PASS:
-            worst = status
-    return DocumentResult(doc.job_id, findings, redacted, worst.value)
+def reference_engine(doc: CanonicalDocument, vault: TokenVault | None = None) -> DocumentResult:
+    """The real engine with the rules detector only, so no model files are needed."""
+    engine = ClinicPrivacyEngine(vault=vault or InMemoryTokenVault(), engines=("rules",), verify_engines=())
+    assert isinstance(engine, PrivacyEngine)
+    return engine.process_document(doc)
 
 
 def test_adapter_output_satisfies_contract():
@@ -67,3 +57,13 @@ def test_redacted_units_carry_no_seeded_identifier():
         assert value not in joined
     assert "methotrexate 15 mg weekly" in joined          # clinical content preserved
     assert result.gate in {g.value for g in GateState}
+
+
+def test_m1_tokens_restore_through_the_vault():
+    vault = InMemoryTokenVault()
+    doc = reference_txt_adapter("\n".join(SYNTHETIC), "job-int-4")
+    result = reference_engine(doc, vault)
+    assert result.gate == GateState.PASS.value
+    restored, count, unknown = vault.restore("\n".join(result.redacted_units.values()))
+    assert "Maria Gonzalez" in restored and "4482913" in restored and "(419) 555-0182" in restored
+    assert count >= 3 and unknown == []
