@@ -2,7 +2,7 @@
 
 Version 0.1, 2026-11-09. This maps every step of the phase 1 flow to its component, function, file and dependencies. **Existing** means the code is in the repository today; **planned** means the name is proposed here and in the contracts, to be created in the milestone shown. If an implementation needs a different name, update this file in the same pull request.
 
-Contracts referenced: `contracts/document.py`, `contracts/findings.py`, `contracts/jobs.py`, `contracts/interfaces.py`, `contracts/api/openapi.yaml`, `contracts/schemas/report.schema.json`.
+Contracts referenced: `contracts/document.py`, `contracts/findings.py`, `contracts/jobs.py`, `contracts/vault.py`, `contracts/interfaces.py`, `contracts/api/openapi.yaml`, `contracts/schemas/report.schema.json`.
 
 ## 1. End-to-end data flow
 

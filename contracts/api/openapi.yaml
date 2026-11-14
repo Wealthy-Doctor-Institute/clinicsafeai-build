@@ -1,12 +1,15 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.1.0
+  version: 0.2.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
     127.0.0.1 and requires a per-launch bearer token; server mode uses HTTPS and session sign-in.
     Responses marked x-contains-phi carry patient data and must never be logged or cached to disk.
+    Calls marked x-contains-secret carry a PIN, a recovery passphrase or a patient code in the
+    request or the response; these are never logged, cached or echoed in an error. The /vault
+    paths are for desktop mode; server mode uses roles in place of the PIN (decision D-2).
 servers:
   - url: http://127.0.0.1:{port}/v1
     variables:
@@ -52,13 +55,34 @@ components:
         redacted: {type: string}
         highlights_original: {type: array, items: {$ref: "#/components/schemas/Highlight"}}
         highlights_redacted: {type: array, items: {$ref: "#/components/schemas/Highlight"}}
+    VaultState: {type: string, enum: [not_set_up, locked, unlocked]}
+    VaultStatus:
+      type: object
+      required: [state, retention_days]
+      properties:
+        state: {$ref: "#/components/schemas/VaultState"}
+        retention_days: {type: [integer, "null"], description: "Null unless the vault is unlocked"}
+    Pin: {type: string, minLength: 6, maxLength: 64, description: "App PIN (desktop mode); never logged"}
+    RetentionDays: {type: integer, minimum: 1, description: "Chosen by the clinic at setup; there is no default (D-8)"}
     Problem:
       type: object
       required: [code, message]
       properties:
-        code: {type: string, description: "Stable error code, safe to log"}
+        code:
+          type: string
+          description: "Stable error code, safe to log"
+          x-vault-codes: [vault_not_set_up, vault_exists, vault_locked, wrong_pin, pin_locked,
+                          recovery_failed, invalid_pin, invalid_retention, invalid_token]
         message: {type: string, description: "Plain-language text for the physician; no PHI"}
         reasons: {type: object, additionalProperties: {type: integer}}
+        retry_after_seconds: {type: integer, description: "With pin_locked: how long until the PIN can be tried again"}
+  responses:
+    Problem:
+      description: Refused; the code says why
+      content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}
+    VaultStatus:
+      description: Current vault status
+      content: {application/json: {schema: {$ref: "#/components/schemas/VaultStatus"}}}
 paths:
   /health:
     get:
@@ -92,6 +116,7 @@ paths:
       responses:
         "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "415": {description: Unsupported file type, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "423": {description: "The vault is not set up or not unlocked, so no codes can be issued (vault_not_set_up, vault_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /jobs/{job_id}:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
     get:
@@ -181,7 +206,7 @@ paths:
               required: [format]
               properties:
                 format: {type: string, enum: [md, txt, csv]}
-                header: {type: boolean, default: false}
+                header: {type: boolean, default: false, description: "First line per R5.5; md and txt only (422 with csv)"}
       responses:
         "200":
           description: File bytes with a neutral Content-Disposition name (deidentified_YYYY-MM-DD_NNNN.ext)
@@ -189,19 +214,37 @@ paths:
             text/markdown: {schema: {type: string}}
             text/plain: {schema: {type: string}}
             text/csv: {schema: {type: string}}
-        "409": {description: Re-scan found an identifier; job returned to review, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "409":
+          description: >
+            Re-scan found an identifier (code export_blocked). No bytes are returned. The job, whether
+            APPROVED or already EXPORTED, returns to NEEDS_REVIEW with gate REVIEW and gate_reasons
+            {export_rescan: n}; it can be approved again only after the reviewer removes, keeps or
+            adds an item and the gate is PASS.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}
+        "422": {description: Format or header not available for this file, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /jobs/{job_id}/report:
     parameters:
       - {name: job_id, in: path, required: true, schema: {type: string}}
       - {name: variant, in: query, required: false, schema: {type: string, enum: [summary, detailed], default: summary}}
     get:
       summary: Report JSON (contracts/schemas/report.schema.json); detailed variant contains PHI
+      x-contains-phi-when: variant=detailed
       responses:
-        "200": {description: OK, content: {application/json: {schema: {type: object}}}}
+        "200": {description: OK, content: {application/json: {schema: {$ref: "../schemas/report.schema.json"}}}}
+  /jobs/{job_id}/report.pdf:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Summary report as a PDF (R6.2); never the detailed variant, so it carries no PHI
+      responses:
+        "200":
+          description: PDF bytes with a neutral Content-Disposition name (report_YYYY-MM-DD_NNNN.pdf)
+          content:
+            application/pdf: {schema: {type: string, format: binary}}
   /restore:
     post:
       summary: Restore names from tokens (R7.2); requires PIN (desktop) or Re-identifier role (server)
       x-contains-phi: true
+      x-contains-secret: true
       requestBody:
         required: true
         content:
@@ -224,4 +267,143 @@ paths:
                   text: {type: string}
                   restored: {type: integer}
                   unknown_tokens: {type: array, items: {type: string}}
-        "403": {description: Not permitted, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /vault:
+    get:
+      summary: Vault status (R7.3); no PHI
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+  /vault/setup:
+    post:
+      summary: First-run setup (R7.4, R7.5); creates the vault, leaves it unlocked and returns the recovery passphrase once
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin, retention_days]
+              properties:
+                pin: {$ref: "#/components/schemas/Pin"}
+                retention_days: {$ref: "#/components/schemas/RetentionDays"}
+      responses:
+        "201":
+          description: Created. The recovery passphrase is shown once and stored nowhere.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recovery_passphrase, vault]
+                properties:
+                  recovery_passphrase: {type: string}
+                  vault: {$ref: "#/components/schemas/VaultStatus"}
+        "409": {$ref: "#/components/responses/Problem"}   # vault_exists
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_pin, invalid_retention
+  /vault/unlock:
+    post:
+      summary: Enter the PIN to open the vault (R7.3); also runs the retention purge if one is due
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up
+        "423": {$ref: "#/components/responses/Problem"}   # pin_locked, with retry_after_seconds
+  /vault/lock:
+    post:
+      summary: Close the vault (also done on idle timeout, SEC-7)
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+  /vault/pin:
+    post:
+      summary: Change the PIN
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_pin, new_pin]
+              properties:
+                current_pin: {type: string}
+                new_pin: {$ref: "#/components/schemas/Pin"}
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_pin
+        "423": {$ref: "#/components/responses/Problem"}   # pin_locked
+  /vault/recover:
+    post:
+      summary: Regain access with the recovery passphrase and set a new PIN (R7.5)
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recovery_passphrase, new_pin]
+              properties:
+                recovery_passphrase: {type: string}
+                new_pin: {$ref: "#/components/schemas/Pin"}
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+        "403": {$ref: "#/components/responses/Problem"}   # recovery_failed
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_pin
+  /vault/retention:
+    put:
+      summary: Change the retention period (R7.4); desktop user or Administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [retention_days]
+              properties:
+                retention_days: {$ref: "#/components/schemas/RetentionDays"}
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_retention
+        "423": {$ref: "#/components/responses/Problem"}   # vault_locked
+  /vault/patients/delete:
+    post:
+      summary: Delete one patient from the vault (R7.4); the patient code travels in the body, never in the URL
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, pin]
+              properties:
+                token: {type: string, description: "Patient code, for example [PATIENT-7K3Q9F]"}
+                pin: {type: string, description: "Desktop mode only"}
+      responses:
+        "200":
+          description: Counts of what was deleted; no values
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [documents, tokens, decisions]
+                properties:
+                  documents: {type: integer}
+                  tokens: {type: integer}
+                  decisions: {type: integer}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_token
+        "423": {$ref: "#/components/responses/Problem"}   # vault_locked, pin_locked

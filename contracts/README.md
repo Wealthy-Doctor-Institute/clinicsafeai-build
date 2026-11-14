@@ -6,8 +6,9 @@ Owned jointly by all three workstreams. Everything that crosses a workstream bou
 |---|---|---|
 | `document.py` | `CanonicalDocument`, `ContentUnit`, `Locator` (Dev 2 produces, Dev 1 consumes) | Section 6, R3 |
 | `findings.py` | `Finding`, `DocumentResult`, categories, Safe Harbor identifiers (A)-(R), tokenized categories | Sections 6, 9.1 |
-| `jobs.py` | `JobState`, `GateState`, allowed transitions | R4.5, section 6 |
-| `interfaces.py` | `DocumentAdapter`, `ExportWriter` (Dev 2), `PrivacyEngine`, `TokenVault` (Dev 1) | Sections 3-5 |
+| `jobs.py` | `JobState`, `GateState`, allowed transitions, the `export_rescan` gate reason | R4.5, R5.4, section 6 |
+| `vault.py` | `VaultState`, `VaultError` and its stable codes | R7, section 9.4 |
+| `interfaces.py` | `DocumentAdapter`, `ExportWriter` (Dev 2), `PrivacyEngine`, `TokenVault`, `VaultAccess` (Dev 1) | Sections 3-5, 9 |
 | `schemas/report.schema.json` | Report JSON (JSON Schema 2020-12), usable from Python and TypeScript | Section 8, R6 |
 | `api/openapi.yaml` | Local engine HTTP API between the UI and the engine service | Section 10 |
 | `examples/` | Synthetic examples that must validate against the schemas | Tests |
@@ -17,7 +18,7 @@ Owned jointly by all three workstreams. Everything that crosses a workstream bou
 1. A contract change gets its own pull request; do not mix it with implementation.
 2. Bump `CONTRACT_VERSION` in `__init__.py` (semantic versioning: breaking change = minor bump while below 1.0).
 3. Update the schema, the example and `tests/contracts/` in the same pull request.
-4. All three workstream owners approve (enforced by CODEOWNERS once handles are filled in).
+4. Every workstream owner listed in `.github/CODEOWNERS` approves. For phase 1 one owner holds all three workstream roles.
 5. No PHI in examples or tests: synthetic values only.
 
 ## Dependencies
