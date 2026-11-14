@@ -1,0 +1,387 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { api, ApiError } from "../api.ts";
+import { Marked } from "../components/Marked.tsx";
+import {
+  ADDABLE, AI_REMINDER, ATTESTATION, categoryLabel, family, FAMILY_LABEL, GATE, locatorLabel, reasonWording,
+  reviewWording, STATUS_WORDING, type Family,
+} from "../labels.ts";
+import { sliceCodePoints, trimSelection, utf16ToCodePoints } from "../text.ts";
+import type { Highlight, Job, UnitView } from "../types.ts";
+
+interface Props {
+  jobId: string;
+  fileName: string;
+  session: { reminderSeen: boolean; clipboardNoteSeen: boolean };
+  onSession: (s: Partial<Props["session"]>) => void;
+  onJob: (job: Job) => void;
+  onClose: (discarded: boolean) => void;
+}
+
+interface Item extends Highlight {
+  unit_id: string;
+  original: string;
+  replacement: string;
+}
+
+interface Pending {
+  unitId: string;
+  start: number;
+  end: number;
+  text: string;
+}
+
+const FORMATS: Record<string, [string, string][]> = {
+  txt: [["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]],
+  docx: [["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]],
+  pdf: [["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]],
+  csv: [["csv", "Spreadsheet (.csv)"]],
+};
+
+/** Rows of the side-by-side view: one per text block, or one per spreadsheet row. */
+function groupUnits(units: UnitView[]): { key: string; label: string; units: UnitView[] }[] {
+  const rows: { key: string; label: string; units: UnitView[] }[] = [];
+  for (const u of units) {
+    const last = rows[rows.length - 1];
+    if (u.locator.kind === "csv_cell" && last?.units[0]?.locator.kind === "csv_cell" &&
+        last.units[0].locator.row === u.locator.row) {
+      last.units.push(u);
+    } else {
+      rows.push({ key: u.unit_id, label: locatorLabel(u.locator), units: [u] });
+    }
+  }
+  return rows;
+}
+
+function selectionInUnit(): Pending | null {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  const where = (node: Node, offset: number) => {
+    const el = (node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element))?.closest("[data-start]");
+    const unit = el?.closest("[data-unit]");
+    if (!el || !unit) return null;
+    const base = Number(el.getAttribute("data-start"));
+    const inside = node.nodeType === Node.TEXT_NODE ? utf16ToCodePoints(node.textContent ?? "", offset) : 0;
+    return { unit: unit.getAttribute("data-unit") ?? "", text: unit.getAttribute("data-text") ?? "", at: base + inside };
+  };
+  const a = where(range.startContainer, range.startOffset);
+  const b = where(range.endContainer, range.endOffset);
+  if (!a || !b || a.unit !== b.unit) return null;
+  const [start, end] = trimSelection(a.text, Math.min(a.at, b.at), Math.max(a.at, b.at));
+  if (end <= start) return null;
+  return { unitId: a.unit, start, end, text: sliceCodePoints(a.text, start, end) };
+}
+
+export function Review({ jobId, fileName, session, onSession, onJob, onClose }: Props) {
+  const [job, setJob] = useState<Job | null>(null);
+  const [units, setUnits] = useState<UnitView[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [addCategory, setAddCategory] = useState("PATIENT");
+  const [attest, setAttest] = useState(false);
+  const [format, setFormat] = useState("md");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [showHidden, setShowHidden] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+
+  const apply = useCallback((j: Job) => {
+    setJob(j);
+    onJob(j);
+  }, [onJob]);
+
+  const load = useCallback(async () => {
+    const [j, v] = await Promise.all([api.job(jobId), api.view(jobId)]);
+    apply(j);
+    setUnits(v);
+    setFormat((FORMATS[j.source_type] ?? FORMATS.txt)[0][0]);
+  }, [jobId, apply]);
+
+  useEffect(() => {
+    load().catch((e: unknown) => setError(e instanceof ApiError ? e.message : String(e)));
+    return () => setUnits([]); // patient data stays in memory only while this screen is open
+  }, [load]);
+
+  const items: Item[] = useMemo(() => units.flatMap((u) => u.highlights_original.map((h) => {
+    const r = u.highlights_redacted.find((x) => x.finding_id === h.finding_id);
+    return {
+      ...h, unit_id: u.unit_id, original: sliceCodePoints(u.original, h.start, h.end),
+      replacement: r ? sliceCodePoints(u.redacted, r.start, r.end) : "",
+    };
+  })), [units]);
+  const toCheck = items.filter((i) => i.status === "review");
+  const current = items.find((i) => i.finding_id === selected) ?? null;
+  const counts = useMemo(() => {
+    const c = new Map<Family, number>();
+    for (const i of items) if (i.status !== "review" && i.status !== "kept_by_user") c.set(family(i.category), (c.get(family(i.category)) ?? 0) + 1);
+    return [...c.entries()];
+  }, [items]);
+  const visibleRows = useMemo(() => groupUnits(units.filter((u) => !u.hidden)), [units]);
+  const hiddenRows = useMemo(() => groupUnits(units.filter((u) => u.hidden)), [units]);
+  const hiddenCount = units.filter((u) => u.hidden).length;
+
+  const pick = (id: string) => {
+    setSelected(id);
+    setPending(null);
+    requestAnimationFrame(() => {
+      scroller.current?.querySelector(`[data-finding="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+    });
+  };
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await work();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Something went wrong. Please try again.");
+      if (e instanceof ApiError && e.status === 409) await load().catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const decide = (action: "remove" | "keep") => current && run(async () => {
+    apply(await api.decide(jobId, current.finding_id, action));
+    const next = toCheck.find((i) => i.finding_id !== current.finding_id);
+    await load();
+    if (next) pick(next.finding_id);
+  });
+
+  const addMissed = () => pending && run(async () => {
+    apply(await api.add(jobId, pending.unitId, pending.start, pending.end, addCategory));
+    setPending(null);
+    window.getSelection()?.removeAllRanges();
+    await load();
+  });
+
+  const approve = () => run(async () => {
+    apply(await api.approve(jobId));
+  });
+
+  const download = () => run(async () => {
+    const { name, blob } = await api.export(jobId, format);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(url);
+    setNotice(`Saved as ${name}. Upload this file to your AI service.`);
+    apply(await api.job(jobId));
+  });
+
+  const copy = () => run(async () => {
+    const { blob } = await api.export(jobId, format === "csv" ? "csv" : "txt");
+    await navigator.clipboard.writeText(await blob.text());
+    setNotice(session.clipboardNoteSeen ? "Copied." :
+      "Copied. Your computer may keep a clipboard history or sync it to other devices; clear it when you are done.");
+    onSession({ clipboardNoteSeen: true });
+    apply(await api.job(jobId));
+  });
+
+  const discard = () => run(async () => {
+    await api.discard(jobId);
+    onClose(true);
+  });
+
+  if (!job) {
+    return <div className="page"><p className="muted">{error ?? "Opening the file…"}</p></div>;
+  }
+  const gate = job.state === "BLOCKED" ? GATE.BLOCK : GATE[job.gate];
+  const reviewing = job.state === "NEEDS_REVIEW";
+  const approved = job.state === "APPROVED" || job.state === "EXPORTED";
+  const reasons = Object.entries(job.gate_reasons ?? {});
+
+  const row = (r: { key: string; label: string; units: UnitView[] }) => (
+    <div className="row" key={r.key}>
+      <div className="cell orig">
+        {r.label && <div className="marker">{r.label}</div>}
+        {r.units.map((u) => (
+          <span key={u.unit_id} className={r.units.length > 1 ? "csvcell" : "block"} data-unit={u.unit_id} data-text={u.original}>
+            <Marked text={u.original} highlights={u.highlights_original} selected={selected} onPick={pick} />
+          </span>
+        ))}
+      </div>
+      <div className="cell red">
+        {r.label && <div className="marker">{r.label}</div>}
+        {r.units.map((u) => (
+          <span key={u.unit_id} className={r.units.length > 1 ? "csvcell" : "block"}>
+            <Marked text={u.redacted} highlights={u.highlights_redacted} selected={selected} onPick={pick} />
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="review">
+      <header className="topbar">
+        <button className="link" onClick={() => onClose(false)}>← All files</button>
+        <div className="title">
+          <strong title="Shown only on this computer">{fileName}</strong>
+          <span className="muted"> · {job.source_type.toUpperCase()}</span>
+        </div>
+        <span className={`badge ${gate.tone}`}>{approved ? (job.state === "EXPORTED" ? "Downloaded" : "Approved") : gate.label}</span>
+      </header>
+
+      {job.state === "BLOCKED" && (
+        <div className="banner stop" role="alert">
+          <strong>This file can't be shared yet.</strong>
+          <ul>
+            {reasons.map(([k, n]) => <li key={k}>{reasonWording(k, n)}</li>)}
+            {job.unsupported.map((u, i) => <li key={`u${i}`}>{u}</li>)}
+          </ul>
+          <p>Please remove those parts from the file, save it again and add it here.</p>
+        </div>
+      )}
+      {job.warnings.length > 0 && (
+        <div className="banner warn"><ul>{job.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>
+      )}
+
+      <div className="workspace">
+        <section className="panes" aria-label="Original and shared version side by side">
+          <div className="row head">
+            <div className="cell">Original <span className="muted">(stays on this computer)</span></div>
+            <div className="cell">Version to share</div>
+          </div>
+          <div
+            className="scroll"
+            ref={scroller}
+            onMouseUp={() => {
+              if (!reviewing) return;
+              const p = selectionInUnit();
+              if (p) {
+                setPending(p);
+                setSelected(null);
+              }
+            }}
+          >
+            {visibleRows.map(row)}
+            {hiddenCount > 0 && (
+              <div className="hidden-section">
+                <button className="link" onClick={() => setShowHidden(!showHidden)}>
+                  {showHidden ? "Hide" : "Show"} hidden content ({hiddenCount}): comments, tracked changes and document
+                  properties. Not included in the download.
+                </button>
+                {showHidden && hiddenRows.map(row)}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <aside className="side">
+          {error && <div className="banner stop" role="alert">{error}</div>}
+          {notice && <div className="banner ok" role="status">{notice}</div>}
+
+          <div className="card">
+            <h3>Summary</h3>
+            {counts.length === 0 ? <p className="muted">Nothing identifying was found.</p> : (
+              <ul className="counts">
+                {counts.map(([f, n]) => <li key={f}><span className={`dot f-${f}`} />{FAMILY_LABEL[f]}: {n} replaced</li>)}
+              </ul>
+            )}
+            {toCheck.length > 0 && <p><strong>{toCheck.length}</strong> {toCheck.length === 1 ? "item needs" : "items need"} your check.</p>}
+          </div>
+
+          {pending && reviewing && (
+            <div className="card">
+              <h3>Mark missed information</h3>
+              <p className="quote">“{pending.text}”</p>
+              <label>
+                Type
+                <select value={addCategory} onChange={(e) => setAddCategory(e.target.value)}>
+                  {ADDABLE.map((c) => <option key={c} value={c}>{categoryLabel(c)}</option>)}
+                </select>
+              </label>
+              <div className="actions">
+                <button className="primary" disabled={busy} onClick={addMissed}>Replace it</button>
+                <button disabled={busy} onClick={() => setPending(null)}>Cancel</button>
+              </div>
+            </div>
+          )}
+
+          {current && (
+            <div className="card">
+              <h3><span className={`dot f-${family(current.category)}`} />{categoryLabel(current.category)}</h3>
+              <p className="muted">{STATUS_WORDING[current.status]}</p>
+              {current.status === "review" && <p>{reviewWording(current)}</p>}
+              <dl>
+                <dt>Original</dt><dd className="quote">“{current.original}”</dd>
+                <dt>Shared as</dt><dd className="quote">{current.status === "review" ? "(hidden until you decide)" : current.replacement || "(kept as is)"}</dd>
+              </dl>
+              {reviewing && ["review", "removed_by_user", "kept_by_user"].includes(current.status) && (
+                <div className="actions">
+                  <button className="primary" disabled={busy} onClick={() => decide("remove")}>Remove</button>
+                  <button disabled={busy} onClick={() => decide("keep")}>Keep</button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {toCheck.length > 0 && reviewing && (
+            <div className="card">
+              <h3>Needs your check</h3>
+              <ol className="checklist">
+                {toCheck.map((i) => (
+                  <li key={i.finding_id}>
+                    <button className={`item${selected === i.finding_id ? " sel" : ""}`} onClick={() => pick(i.finding_id)}>
+                      <span className="dot f-review" />“{i.original}” <span className="muted">{categoryLabel(i.category)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+
+          {reviewing && (
+            <div className="card">
+              <h3>Approve</h3>
+              {job.gate !== "PASS" ? (
+                <ul className="muted">{reasons.map(([k, n]) => <li key={k}>{reasonWording(k, n)}</li>)}</ul>
+              ) : (
+                <p className="muted">Read the version to share. Select any text the check missed to replace it.</p>
+              )}
+              <label className="check">
+                <input type="checkbox" checked={attest} onChange={(e) => setAttest(e.target.checked)} disabled={job.gate !== "PASS"} />
+                {ATTESTATION}
+              </label>
+              <button className="primary wide" disabled={busy || job.gate !== "PASS" || !attest} onClick={approve}>Approve</button>
+            </div>
+          )}
+
+          {approved && (
+            <div className="card">
+              <h3>Share with your AI service</h3>
+              {!session.reminderSeen ? (
+                <>
+                  <p>{AI_REMINDER}</p>
+                  <button className="primary wide" onClick={() => onSession({ reminderSeen: true })}>I understand</button>
+                </>
+              ) : (
+                <>
+                  <label>
+                    Format
+                    <select value={format} onChange={(e) => setFormat(e.target.value)}>
+                      {(FORMATS[job.source_type] ?? FORMATS.txt).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    </select>
+                  </label>
+                  <div className="actions">
+                    <button className="primary" disabled={busy} onClick={download}>Download for AI</button>
+                    <button disabled={busy} onClick={copy}>Copy</button>
+                  </div>
+                  <p className="muted small">The file is checked again as it is written. Its name never contains the patient's name.</p>
+                </>
+              )}
+            </div>
+          )}
+
+          <button className="link danger" disabled={busy} onClick={discard}>Discard this file</button>
+        </aside>
+      </div>
+    </div>
+  );
+}

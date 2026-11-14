@@ -25,12 +25,14 @@ from contracts import CATEGORIES, CanonicalDocument, DocumentResult, Finding, Ga
 
 from . import __version__
 from .models import records as model_records
+from .names import NAME_TYPES, NameIndex, promotable, relative_context
 from .pipeline import DeidConfig, Deidentifier, _trim, normalize_text
 from .taxonomy import SAFE_HARBOR_PERMITTED
 from .vault import InMemoryTokenVault
 
 _REVIEW_REASON = {"near_miss": "low_confidence", "lowercase_name": "lowercase_name"}
 _DECIDABLE = ("review", "removed_by_user", "kept_by_user")
+_LINKABLE = ("auto", "added_by_user", "removed_by_user")     # findings whose text is replaced
 _PLACEHOLDER = re.compile(r"\[[A-Z_]+(?:-[0-9A-HJKMNP-TV-Z]{6})?\]")     # tag or token
 _VERIFY_ROUNDS = 3
 _AGE = re.compile(r"\d{1,3}")
@@ -47,6 +49,7 @@ class _Unit:
 class _Job:
     units: dict[str, _Unit]
     spans: dict[str, tuple[int, int]] = field(default_factory=dict)   # finding_id -> normalized offsets
+    canonical: dict[str, str] = field(default_factory=dict)  # finding_id -> full name looked up in the vault
     blocks: dict[str, int] = field(default_factory=dict)
     counter: int = 0
 
@@ -122,6 +125,7 @@ class ClinicPrivacyEngine:
                 findings.append(self._finding(job, unit.unit_id, item["start"], item["end"], item["entity"],
                                               item["score"], list(item["sources"]), "review",
                                               _REVIEW_REASON.get(item["kind"], "low_confidence")))
+        self._link_names(job, findings)
         redacted: dict[str, str] = {}
         self._refresh(job, doc.job_id, findings, list(job.units), redacted)
         return self._result(job, doc.job_id, findings, redacted)
@@ -138,7 +142,10 @@ class ClinicPrivacyEngine:
             raise ValueError("only review items can be removed or kept")
         finding.status = "removed_by_user" if action == "remove" else "kept_by_user"
         redacted = dict(result.redacted_units)
-        self._refresh(job, result.job_id, findings, [finding.unit_id], redacted)
+        changed = [finding.unit_id]
+        if finding.category in NAME_TYPES and self._link_names(job, findings):
+            changed = list(job.units)       # linked to a full name, or the name was propagated
+        self._refresh(job, result.job_id, findings, changed, redacted)
         return self._result(job, result.job_id, findings, redacted)
 
     def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
@@ -160,6 +167,8 @@ class ClinicPrivacyEngine:
         findings.append(self._finding(job, unit_id, ns, ne, category, 1.0, ["reviewer"], "added_by_user"))
         redacted = dict(result.redacted_units)
         changed = [unit_id] if self._age_over_89(job, findings) == age_before else list(job.units)
+        if category in NAME_TYPES and self._link_names(job, findings):
+            changed = list(job.units)       # the name was propagated to, or relinked in, other units
         self._refresh(job, result.job_id, findings, changed, redacted)
         return self._result(job, result.job_id, findings, redacted)
 
@@ -208,6 +217,65 @@ class ClinicPrivacyEngine:
         index_map = job.units[unit_id].index_map
         return Finding(finding_id, unit_id, index_map[start], index_map[end - 1] + 1, category,
                        round(float(score), 3), detectors, status, "", review_reason=reason)
+
+    # -- names (spec 9.2) ------------------------------------------------------------------------
+    def _link_names(self, job: _Job, findings: list[Finding]) -> bool:
+        """Link name variants across the whole document to one full name, and add findings for
+        capitalized mentions of known name parts that no detector reported (deid/names.py).
+        Returns True when anything changed."""
+        for f in findings:                   # a name after "daughter", "husband", ... is a relative
+            if f.category == "PATIENT":
+                start, _ = job.spans[f.finding_id]
+                if relative_context(job.units[f.unit_id].text, start):
+                    f.category = "PERSON"
+        index = NameIndex()
+        for f in findings:
+            if f.status in _LINKABLE:
+                start, end = job.spans[f.finding_id]
+                index.add(f.category, job.units[f.unit_id].text[start:end])
+        if not index:
+            return False
+        changed = False
+        for f in findings:
+            if f.category not in NAME_TYPES:
+                continue
+            start, end = job.spans[f.finding_id]
+            value = job.units[f.unit_id].text[start:end]
+            weak = (f.status == "review" and f.review_reason in ("low_confidence", "verifier")
+                    and promotable(value))
+            if not (weak or f.status in _LINKABLE):
+                continue
+            key = index.owner(f.category, value)
+            if key is None:
+                continue
+            if weak:                         # a detector's low-confidence guess on a known name part
+                f.status, f.review_reason = "auto", None
+                f.detectors = sorted(set(f.detectors) | {"propagation"})
+                changed = True
+            category, canonical = index.resolve(key)
+            if (f.category, job.canonical.get(f.finding_id)) != (category, canonical):
+                f.category, job.canonical[f.finding_id] = category, canonical
+                changed = True
+        taken: dict[str, list[tuple[int, int]]] = {}
+        for f in findings:
+            taken.setdefault(f.unit_id, []).append(job.spans[f.finding_id])
+        for unit_id, u in job.units.items():
+            if u.failed:
+                continue
+            for start, end, review_only in index.mentions(u.text):
+                if any(a < end and start < b for a, b in taken.get(unit_id, ())):
+                    continue
+                key = index.owner("PERSON", u.text[start:end])
+                category, canonical = index.resolve(key) if key else ("PERSON", None)
+                f = self._finding(job, unit_id, start, end, category, 0.25 if review_only else 0.8,
+                                  ["propagation"], "review" if review_only else "auto",
+                                  "low_confidence" if review_only else None)
+                if canonical:
+                    job.canonical[f.finding_id] = canonical
+                findings.append(f)
+                taken.setdefault(unit_id, []).append((start, end))
+                changed = True
+        return changed
 
     # -- replacement and verification ----------------------------------------------------------
     @staticmethod
@@ -265,7 +333,8 @@ class ClinicPrivacyEngine:
                 new, shield = f"[{f.category}]", True
                 if f.status != "review":
                     try:
-                        rep = self._deid.transformer.replace(f.category, value, job_id, age, job_id)
+                        rep = self._deid.transformer.replace(f.category, job.canonical.get(f.finding_id, value),
+                                                             job_id, age, job_id)
                         new, shield = rep.new_text, rep.action != "keep"
                     except ValueError:
                         pass                    # no usable value for a token: keep the tag

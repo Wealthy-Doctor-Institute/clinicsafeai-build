@@ -41,12 +41,15 @@ class EvalResult:
     review_rate: float = 0.0           # share of notes the release gate sent to review
     leaky_notes: int = 0               # notes with at least one leaked gold identifier
     leaky_notes_caught: int = 0        # of those, sent to review by the gate
+    leaks_held_for_review: int = 0     # leaks fully covered by review items, which the product shows
+                                       # as a category tag until the reviewer decides (R2.6)
 
     def row(self) -> dict:
         return {"engines": "+".join(self.engines), "verify": "+".join(self.verify_engines) or "rules",
                 "entity_recall": round(self.entity_recall, 4),
                 "char_recall": round(self.char_recall, 4), "char_precision": round(self.char_precision, 4),
                 "ms_per_note": round(self.ms_per_note, 1), "leaks": sum(self.leaks_by_type.values()),
+                "leaks_visible": sum(self.leaks_by_type.values()) - self.leaks_held_for_review,
                 "review_rate": round(self.review_rate, 3), "leaky_notes": self.leaky_notes,
                 "leaky_notes_caught": self.leaky_notes_caught}
 
@@ -65,7 +68,7 @@ def evaluate(notes: list[Note], engines: tuple[str, ...], verify_engines: tuple[
              threshold: float = 0.3, mode: str = "safe_harbor", max_examples: int = 15) -> EvalResult:
     deid = Deidentifier(DeidConfig(engines=engines, threshold=threshold, mode=mode, residual_scan=True,
                                    verify_engines=verify_engines))
-    reviewed = leaky = caught = 0
+    reviewed = leaky = caught = held = 0
     gold_total = gold_hit = 0
     gold_chars = gold_chars_hit = 0
     masked_chars = masked_in_gold = 0
@@ -84,6 +87,11 @@ def evaluate(notes: list[Note], engines: tuple[str, ...], verify_engines: tuple[
                 o_start, o_end = res.to_original(r.start, r.end)
                 for i in range(o_start, o_end):
                     masked[i] = True
+        held_back = list(masked)
+        for item in res.review:
+            o_start, o_end = res.to_original(item["start"], item["end"])
+            for i in range(o_start, o_end):
+                held_back[i] = True
         in_gold = [False] * len(note.text)
         ignored = [False] * len(note.text)
         for s, e in note.ignore:
@@ -102,6 +110,7 @@ def evaluate(notes: list[Note], engines: tuple[str, ...], verify_engines: tuple[
                 per_type_hit[ent] += 1
             else:
                 leaks[ent] += 1
+                held += all(held_back[s:e])
                 note_leaked = True
                 if len(examples) < max_examples:
                     examples.append({"note_id": note.note_id, "entity": ent, "gold": note.text[s:e],
@@ -123,7 +132,8 @@ def evaluate(notes: list[Note], engines: tuple[str, ...], verify_engines: tuple[
         ms_per_note=1000 * elapsed / max(len(notes), 1),
         recall_by_type={t: per_type_hit[t] / per_type_total[t] for t in sorted(per_type_total)},
         leaks_by_type=dict(leaks), leak_examples=examples, verify_engines=verify_engines,
-        review_rate=reviewed / max(len(notes), 1), leaky_notes=leaky, leaky_notes_caught=caught)
+        review_rate=reviewed / max(len(notes), 1), leaky_notes=leaky, leaky_notes_caught=caught,
+        leaks_held_for_review=held)
 
 
 DEFAULT_CONFIGS: list = [
@@ -171,11 +181,12 @@ def run_benchmark(n: int = 40, seed: int = 7, configs=None, jsonl: str | None = 
 
 def to_markdown(results: list[EvalResult]) -> str:
     lines = ["| Detection engines | Verifier | Entity recall (strict) | Char recall | Char precision | Leaks | "
-             "Notes with a leak | Of those, sent to review | Review rate | ms/note |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "Leaks visible in output | Notes with a leak | Of those, sent to review | Review rate | ms/note |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in results:
+        leaks = sum(r.leaks_by_type.values())
         lines.append(f"| {'+'.join(r.engines)} | {'+'.join(r.verify_engines) or 'rules'} | {r.entity_recall:.1%} | "
-                     f"{r.char_recall:.1%} | {r.char_precision:.1%} | {sum(r.leaks_by_type.values())} | "
+                     f"{r.char_recall:.1%} | {r.char_precision:.1%} | {leaks} | {leaks - r.leaks_held_for_review} | "
                      f"{r.leaky_notes} | {r.leaky_notes_caught} | {r.review_rate:.0%} | {r.ms_per_note:,.0f} |")
     types = sorted({t for r in results for t in r.recall_by_type})
     lines += ["", "Strict recall by entity type", "",
