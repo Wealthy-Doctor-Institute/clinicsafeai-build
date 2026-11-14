@@ -8,6 +8,7 @@ import pytest
 import yaml
 from starlette.routing import Route
 
+from contracts import CONTRACT_VERSION
 from deid import __version__
 from deid.vault.tokens import TOKEN_RE
 
@@ -36,9 +37,18 @@ def review_job(client):
 def test_m1_service_routes_are_exactly_the_contract_paths(client):
     spec = yaml.safe_load((ROOT / "contracts/api/openapi.yaml").read_text())
     contract = {("/v1" + path, method.upper()) for path, item in spec["paths"].items()
-                for method in item if method in ("get", "post", "delete")}
+                for method in item if method in ("get", "post", "put", "delete")}
     routed = {(r.path, m) for r in client.app.routes if isinstance(r, Route) for m in r.methods if m != "HEAD"}
-    assert routed == contract
+    assert routed == contract - NOT_YET_SERVED
+
+
+# In contract 0.2.0 but not served yet. Remove each entry in the pull request that adds the route.
+NOT_YET_SERVED = {
+    ("/v1/vault", "GET"), ("/v1/vault/setup", "POST"), ("/v1/vault/unlock", "POST"),          # M3 wiring
+    ("/v1/vault/lock", "POST"), ("/v1/vault/pin", "POST"), ("/v1/vault/recover", "POST"),
+    ("/v1/vault/retention", "PUT"), ("/v1/vault/patients/delete", "POST"),
+    ("/v1/jobs/{job_id}/report.pdf", "GET"),                                                  # M4 report
+}
 
 
 # ------------------------------------------------------------------ authentication (R1.2, invariant 10)
@@ -61,7 +71,7 @@ def test_requests_for_another_host_name_are_refused(client):
 
 def test_health_reports_versions_and_unverified_models(client, make_client):
     body = client.get("/v1/health")
-    assert body.json() == {"status": "degraded", "engine_version": __version__, "contract_version": "0.1.0",
+    assert body.json() == {"status": "degraded", "engine_version": __version__, "contract_version": CONTRACT_VERSION,
                            "models_verified": False}
     assert body.headers["cache-control"] == "no-store"
     ok = make_client(models_verified=lambda: True).get("/v1/health").json()
