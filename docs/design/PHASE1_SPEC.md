@@ -308,7 +308,7 @@ Every error message says what to do next. No technical terms on physician screen
 
 ### 9.2 Consistency
 
-Lookup key = `(category, normalized_value)`; normalization: Unicode NFC, casefold, collapse whitespace, strip surrounding punctuation; for IDs and phone numbers, digits only. If the key exists, reuse the token; otherwise issue a new one. Partial-name variants (surname only) get their own token in phase 1; the reviewer can merge two tokens in the review screen.
+Lookup key = `(category, normalized_value)`; normalization: Unicode NFC, casefold, collapse whitespace, strip surrounding punctuation; for IDs and phone numbers, digits only. If the key exists, reuse the token; otherwise issue a new one. Name variants within one document are linked to the full name before lookup (`deid/names.py`): "Johnson, Mary", "Ms. Johnson" and "Mary" after "Patient: Mary Johnson" all use the key of "Mary Johnson", so the AI sees one person and Restore names returns the full name. A part shared by two full names (two Johnsons) is still replaced but linked to neither; a doctor is never linked to a patient or relative; a part that is also a common word ("May", "Will") becomes a review item. Capitalized mentions of a known name part that no detector reported are added as findings with the detector `propagation`. Across documents, the same full name gets the same token (two patients with the same full name share one token; see D-17).
 
 ### 9.3 Schema (SQLCipher)
 
@@ -415,7 +415,7 @@ M1 (Dev 1 and Dev 3) and M2 (Dev 2) run in parallel against the contracts; the i
 
 - Accuracy measured on synthetic notes only (97.3% strict recall, 40 notes, 510 identifiers, engine v1.1.0); real-world accuracy unknown until M6.
 - Contextual identifiers (rare diagnoses, occupations, unique events) are not detected; reviewer attestation covers them.
-- Partial-name variants receive separate tokens unless merged by the reviewer.
+- Name variants are linked within a document only when they match a full name found in it; a bare surname shared by two people gets its own token. Two different patients with the same full name share a token across documents (D-17).
 - No OCR: scanned pages block release.
 
 ## 16. Glossary

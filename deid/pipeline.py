@@ -32,6 +32,7 @@ from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
 from .models import verify_spacy
+from .names import NameIndex, promotable, relative_context
 from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer
 from .taxonomy import SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, to_canonical
 from .transform import Replacement, Transformer
@@ -90,6 +91,7 @@ class Span:
     score: float
     sources: set[str] = field(default_factory=set)
     evidence: dict[str, float] = field(default_factory=dict)   # engine -> best score
+    canonical: str | None = None     # full name to look up in the vault for a linked name variant
 
     def length(self) -> int:
         return self.end - self.start
@@ -225,6 +227,16 @@ def _trim(text: str, s: int, e: int) -> tuple[int, int]:
             return s, e
 
 
+def _snap_to_words(text: str, s: int, e: int) -> tuple[int, int]:
+    """Widen a span that starts or stops inside a word to the whole word. A model span such as
+    "63387 Simon Burg" in "63387 Simon Burgs" would otherwise leave part of the identifier."""
+    while s > 0 and text[s - 1].isalnum() and text[s].isalnum():
+        s -= 1
+    while e < len(text) and text[e].isalnum() and text[e - 1].isalnum():
+        e += 1
+    return s, e
+
+
 def _plausible(entity: str, value: str, allow_lower: bool = False) -> bool:
     v = value.strip()
     if not v or not any(c.isalnum() for c in v):
@@ -357,6 +369,8 @@ class Deidentifier:
             if ent is None:
                 continue
             s, e = _trim(text, r.start, r.end)
+            if ent not in _STRUCTURED and e > s:
+                s, e = _snap_to_words(text, s, e)
             if (ent in _STRUCTURED and ent not in _NO_LABEL_TRIM
                     and (m := _FIELD_LABEL.match(text, s, e)) and m.end() < e):
                 s = m.end()               # keep a known field label ("MRN:") readable; transform the value
@@ -404,7 +418,10 @@ class Deidentifier:
         for s in spans:
             out.append(text[cursor:s.start])
             pos += s.start - cursor
-            rep = self.transformer.replace(s.entity, text[s.start:s.end], group_id, age_over_89, doc_id)
+            # Linked name variants share the full name's vault token; the research-only surrogate
+            # mode keeps its own part-wise name consistency.
+            value = s.canonical if s.canonical and self.config.mode == "tokenize" else text[s.start:s.end]
+            rep = self.transformer.replace(s.entity, value, group_id, age_over_89, doc_id)
             rep.start, rep.end = s.start, s.end
             reps.append(rep)
             out.append(rep.new_text)
@@ -478,7 +495,7 @@ class Deidentifier:
         removed, index_map = 0, None
         if self.config.normalize:
             text, removed, index_map = normalize_text(text)
-        spans, review = self.detect_with_review(text)
+        spans, review = link_names(text, *self.detect_with_review(text))
         t1 = time.perf_counter()
         output, reps, protected = self.transform(text, spans, group_id, doc_id)
         residual = self.residual(output, protected)
@@ -513,6 +530,51 @@ class Deidentifier:
         }
         return DeidResult(output, spans, reps, residual, audit, source=text, review=review, gate=gate,
                           index_map=index_map)
+
+
+def link_names(text: str, spans: list[Span], review: list[dict]) -> tuple[list[Span], list[dict]]:
+    """Single-text form of name propagation (deid/names.py): link detected name variants to the
+    full name, and replace further capitalized mentions of known name parts. A part that is also
+    a common word is added as a review item instead."""
+    for s in spans:                          # a name after "daughter", "husband", ... is a relative
+        if s.entity == "PATIENT" and relative_context(text, s.start):
+            s.entity = "PERSON"
+    for r in review:
+        if r["entity"] == "PATIENT" and relative_context(text, r["start"]):
+            r["entity"] = "PERSON"
+    index = NameIndex()
+    for s in spans:
+        index.add(s.entity, text[s.start:s.end])
+    if not index:
+        return spans, review
+    for s in spans:
+        if s.entity in _NAME_TYPES and (key := index.owner(s.entity, text[s.start:s.end])):
+            s.entity, s.canonical = index.resolve(key)
+    spans, kept_review = list(spans), []
+    for r in review:                         # a model's low-confidence guess on a known name part
+        value = text[r["start"]:r["end"]]
+        key = index.owner(r["entity"], value) if r["entity"] in _NAME_TYPES and promotable(value) else None
+        if key is None:
+            kept_review.append(r)
+            continue
+        entity, canonical = index.resolve(key)
+        sources = set(r["sources"]) | {"propagation"}
+        spans.append(Span(r["start"], r["end"], entity, 0.8, sources, {k: 0.8 for k in sources}, canonical))
+    review = kept_review
+    taken = [(s.start, s.end) for s in spans] + [(r["start"], r["end"]) for r in review]
+    for start, end, review_only in index.mentions(text):
+        if any(a < end and start < b for a, b in taken):
+            continue
+        key = index.owner("PERSON", text[start:end])
+        entity, canonical = index.resolve(key) if key else ("PERSON", None)
+        if review_only:
+            review.append({"kind": "near_miss", "entity": entity, "start": start, "end": end,
+                           "score": 0.25, "sources": ["propagation"]})
+        else:
+            spans.append(Span(start, end, entity, 0.8, {"propagation"}, {"propagation": 0.8}, canonical))
+        taken.append((start, end))
+    spans.sort(key=lambda s: s.start)
+    return spans, review
 
 
 def span_dicts(spans: list[Span]) -> list[dict]:

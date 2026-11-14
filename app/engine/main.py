@@ -9,14 +9,19 @@ Rules kept in this file:
 - request and response bodies are never logged, and invalid input is never echoed back;
 - uploads stay in memory, never in a temporary file (invariant 4);
 - every response is marked `Cache-Control: no-store`;
-- no route exists outside the contract (no documentation or schema pages).
+- no route exists outside the contract (no documentation or schema pages). The one exception is
+  the review screen itself (`--ui`): the built files of app/ui, served read-only (GET and HEAD) to
+  this computer with a strict content security policy. They hold no patient data, need no token
+  and write no audit event; every /v1 call still needs the token and is audited.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import threading
+from pathlib import Path
 
 import uvicorn
 from starlette.applications import Starlette
@@ -28,11 +33,12 @@ from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
-from contracts import CONTRACT_VERSION
 from deid import audit
 
+from . import launch
 from .auth import authorized, new_token
 from .registry import Registry
 from .service import MEDIA_TYPES, EngineService, Problem
@@ -44,7 +50,14 @@ _FORM_OVERHEAD = 64 * 1024                    # multipart boundaries and part he
 _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_status", "delete_job": "job_deleted",
            "get_view": "view", "resolve_finding": "decision", "add_finding": "finding_added",
            "approve": "approve", "export": "download", "report": "report", "restore": "restore"}
-_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+_HEADERS = {
+    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                                "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; "
+                                "form-action 'none'; frame-ancestors 'none'"),
+}
+UI_DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 
 
 def _problem_response(problem: Problem, request: Request) -> JSONResponse:
@@ -59,6 +72,12 @@ class _Gatekeeper(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         service: EngineService = request.app.state.service
         request.state.audit = {}
+        screen = (request.app.state.ui and request.method in ("GET", "HEAD")
+                  and not (request.url.path == "/v1" or request.url.path.startswith("/v1/")))
+        if screen and request.url.hostname in ALLOWED_HOSTS:
+            response = await call_next(request)       # review screen files: no PHI, no token, no audit
+            response.headers.update(_HEADERS)
+            return response
         try:
             if request.url.hostname not in ALLOWED_HOSTS:
                 response = _problem_response(Problem("bad_host"), request)
@@ -212,8 +231,10 @@ def _on_http_error(request: Request, exc: HTTPException) -> Response:
 
 
 def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None, models_verified=lambda: False,
-               max_upload_bytes: int = MAX_UPLOAD_BYTES, engine_version: str | None = None) -> Starlette:
-    """Build the API around a PrivacyEngine, a TokenVault and the registered format adapters."""
+               max_upload_bytes: int = MAX_UPLOAD_BYTES, engine_version: str | None = None,
+               ui_dir: Path | None = None) -> Starlette:
+    """Build the API around a PrivacyEngine, a TokenVault and the registered format adapters.
+    With `ui_dir`, the built review screen is also served at "/" (see the module docstring)."""
     if engine_version is None:
         from deid import __version__ as engine_version
     # Keep uploads in memory: Starlette moves larger parts to a temporary file on disk (invariant 4).
@@ -232,10 +253,13 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
         Route(f"{job}/report", report, methods=["GET"]),
         Route("/v1/restore", restore, methods=["POST"]),
     ]
+    if ui_dir is not None:
+        routes.append(Mount("/", app=StaticFiles(directory=ui_dir, html=True), name="ui"))
     app = Starlette(routes=routes, middleware=[Middleware(_Gatekeeper)],
                     exception_handlers={Problem: _on_problem, HTTPException: _on_http_error})
     app.state.service = EngineService(engine, vault, registry, token, pin_check, models_verified, engine_version)
     app.state.max_upload_bytes = max_upload_bytes
+    app.state.ui = ui_dir is not None
     return app
 
 
@@ -243,26 +267,25 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
 class _Server(uvicorn.Server):
     """Prints one handshake line once the loopback port is bound, for the desktop shell (spec 4.2)."""
 
-    def __init__(self, config: uvicorn.Config, token: str, out):
+    def __init__(self, config: uvicorn.Config, token: str, out, ui: bool = False, open_browser: bool = False):
         super().__init__(config)
-        self._token, self._out = token, out
+        self._token, self._out, self._ui, self._open = token, out, ui, open_browser
         self.ready = threading.Event()
 
     async def startup(self, sockets=None) -> None:
         await super().startup(sockets=sockets)
         port = self.servers[0].sockets[0].getsockname()[1]
-        hello = {"clinicsafeai_engine": {"host": HOST, "port": port, "token": self._token,
-                                         "contract_version": CONTRACT_VERSION}}
-        print(json.dumps(hello), file=self._out, flush=True)
+        launch.announce(port, self._token, out=self._out, ui=self._ui, open_browser=self._open)
         self.ready.set()
 
 
-def serve(app: Starlette, token: str, out=None, start: bool = True) -> _Server:
+def serve(app: Starlette, token: str, out=None, start: bool = True, ui: bool = False,
+          open_browser: bool = False) -> _Server:
     """Run the API on 127.0.0.1 with a random free port. Access logging is off: request lines are
     covered by audit events, and nothing else about a request may be written anywhere."""
     config = uvicorn.Config(app, host=HOST, port=0, access_log=False, log_level="error",
                             server_header=False, date_header=False)
-    server = _Server(config, token, out if out is not None else sys.stdout)
+    server = _Server(config, token, out if out is not None else sys.stdout, ui=ui, open_browser=open_browser)
     if start:
         server.run()
     return server
@@ -279,17 +302,62 @@ def default_registry() -> Registry:
     return registry
 
 
-def run() -> None:
-    """Desktop entry point: `python -m app.engine`. Loads and verifies the models, then serves."""
+def _arguments(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="python -m app.engine", description="ClinicSafeAI local engine")
+    parser.add_argument("command", nargs="?", choices=["serve", "setup"], default="serve",
+                        help="setup: create the encrypted vault once; serve (default): start the engine")
+    parser.add_argument("--ui", action="store_true", help="also serve the review screen to this computer's browser")
+    parser.add_argument("--no-browser", action="store_true", help="with --ui: print the address, do not open it")
+    parser.add_argument("--no-vault", action="store_true",
+                        help="development only: keep codes in memory; Restore names is not available")
+    return parser.parse_args(argv)
+
+
+def run(argv=None) -> None:
+    """Desktop entry point: `python -m app.engine [setup] [--ui]`. Verifies the models, unlocks the
+    vault with the PIN, then serves."""
     from deid import models
     from deid.engine import ClinicPrivacyEngine
+    from deid.vault import InMemoryTokenVault
+    from deid.vault.keys import KeyringKeyStore, KeyStoreUnavailable
 
+    args = _arguments(argv)
+    path = launch.vault_path()
+
+    def os_key_store():
+        try:
+            return KeyringKeyStore()
+        except KeyStoreUnavailable:
+            print("Engine not started: this computer's key store is not available.", file=sys.stderr)
+            raise SystemExit(3) from None
+
+    if args.command == "setup":
+        launch.setup(path, os_key_store())
+        return
+    if args.ui and not (UI_DIST / "index.html").is_file():
+        print("Engine not started: the review screen is not built. Run `npm ci && npm run build` in app/ui.",
+              file=sys.stderr)
+        raise SystemExit(3)
+    if args.no_vault:
+        vault, pin_check = InMemoryTokenVault(), None
+        print("Codes are kept in memory only; Restore names is not available.", file=sys.stderr)
+    elif path.exists():
+        vault, pin_check = launch.unlock(path, os_key_store())
+    else:
+        print("No vault on this computer yet. Run `python -m app.engine setup` first, or start with --no-vault.",
+              file=sys.stderr)
+        raise SystemExit(2)
     try:
-        engine = ClinicPrivacyEngine()           # refuses to start if a model cannot be verified
+        engine = ClinicPrivacyEngine(vault=vault)  # refuses to start if a model cannot be verified
     except models.ModelIntegrityError as exc:    # names model files only, never document content
         print(f"Engine not started: {exc}", file=sys.stderr)
         raise SystemExit(3) from None
     token = new_token()
-    app = create_app(engine=engine, vault=engine.vault, registry=default_registry(), token=token,
-                     models_verified=models.all_verified)
-    serve(app, token)
+    app = create_app(engine=engine, vault=vault, registry=default_registry(), token=token, pin_check=pin_check,
+                     models_verified=models.all_verified, ui_dir=UI_DIST if args.ui else None)
+    try:
+        serve(app, token, ui=args.ui, open_browser=args.ui and not args.no_browser)
+    finally:
+        close = getattr(vault, "close", None)
+        if close:
+            close()

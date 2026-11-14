@@ -70,9 +70,13 @@ _MONTH = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Ju
 _ID = r"(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]{3,19}"  # must contain a digit
 _LBL_SEP = r"(?i:\s*(?:id|no\.?|number|num|#)?\s*[:#]?\s*)"
 # A name token: capitalized word with at least one lowercase letter (excludes MRN, DOB).
-_NAME_TOK = r"(?:[A-Z][a-z][a-zA-Z'-]*|[A-Z]'[A-Z][a-z]+)"
+# Latin-1 and Latin Extended-A letters are included so "José Peña-Álvarez" and "Łukasz" match.
+_UP = "A-ZÀ-ÖØ-ÞĀ-ſ"
+_LO = "a-zß-öø-ÿĀ-ſ"
+_NAME_TOK = rf"(?:[{_UP}][{_LO}][{_UP}{_LO}'-]*|[{_UP}]'[{_UP}][{_LO}]+)"
 _STATE_ABBR = (r"(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|"
-               r"MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)")
+               r"MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|"
+               r"AS|GU|MP|PR|VI|FM|MH|PW|AA|AE|AP)")      # territories, freely associated states, military
 # Words that commonly follow a kinship word and are not names.
 _KIN_STOP = (r"(?:who|whom|whose|which|that|is|was|has|had|have|will|would|can|could|says|said|reports|"
              r"reported|states|stated|called|calls|lives|lived|and|or|but|with|at|in|on|of|for|to|from|"
@@ -89,6 +93,9 @@ _KIN_STOP = (r"(?:who|whom|whose|which|that|is|was|has|had|have|will|would|can|c
              r"kidney|renal|liver|heart|lung|breast|colon|prostate|leukemia|lymphoma|"
              r"smoker|smokes|smoked|drinks|etoh|nonsmoker|cardiac|vascular|autoimmune|"
              r"pmh|fhx|fh|ra|sle|oa|ibd|ckd|esrd|afib|dvt|pe)")
+_KIN_WORDS = (r"(?:wife|husband|spouse|daughter|son|mother|father|sister|brother|niece|nephew|aunt|uncle|"
+              r"partner|fianc[eé]e?|caregiver|grandson|granddaughter|grandmother|grandfather|guardian|"
+              r"stepson|stepdaughter|stepmother|stepfather|son-in-law|daughter-in-law|friend|neighbou?r)")
 _FAMILY_HISTORY_LINE = re.compile(r"(?i)\b(?:family history|family hx|fhx|fh\s*:)")
 _STREET_SUFFIX = (r"(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Court|Ct|"
                   r"Way|Place|Pl|Terrace|Ter|Parkway|Pkwy|Circle|Cir|Highway|Hwy|Trail|Trl|Square|Sq|"
@@ -104,7 +111,11 @@ _STREET_SUFFIX = (r"(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane
                   r"Dale|Dam|Divide|Drives|Expressway|Extension|Falls|Ferry|Field|Fields|Flat|Flats|"
                   r"Ford|Fords|Forest|Forge|Forges|Fort|Freeway|Gateway|Green|Greens|Harbors|Inlet|"
                   r"Island|Islands|Locks|Lock|Mall|Motorway|Mount|Mountain|Mountains|Radial|Ramp|"
-                  r"Rapid|Rapids|Rest|Route|Shore|Shores|Skyway|Spur|Spurs|Stream|Streets|Ville)")
+                  r"Rapid|Rapids|Rest|Route|Shore|Shores|Skyway|Spur|Spurs|Stream|Streets|Ville|"
+                  # Remaining USPS suffixes, plural forms first so "Burgs" is not cut to "Burg"
+                  r"Alley|Burgs|Circles|Extensions|Fall|Hollow|Junctions|Keys|Knolls|Land|Loaf|"
+                  r"Manors|Mews|Parks|Parkways|Passage|Pines|Pine|Plains|Plain|Ports|River|Roads|"
+                  r"Rue|Squares|Trafficway|Underpass|Viaduct|Ways)")
 
 # (canonical entity or None for classifier, regex, score). A named group "v" marks the
 # value span when the regex also matches a label such as "MRN:".
@@ -153,10 +164,24 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("PERSON", r"\b(?i:wife|husband|daughter|son|mother|father|sister|brother|niece|nephew|aunt|uncle|"
                r"partner|fianc[eé]e?|caregiver|grandson|granddaughter|grandmother|grandfather|friend|neighbou?r) "
                r"(?P<v>(?!" + _KIN_STOP + r"\b)[a-z][a-z'-]{2,})\b", 0.2),
-    ("CITY", r"\b(?P<v>[A-Z][a-z]+(?: [A-Z][a-z]+){0,2}),? (?:" + _STATE_ABBR + r"|Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming)\b(?=,|\.|;|\)|\s+\d{5}|[ \t]*\n|[ \t]*$)", 0.8),
+    # A capitalized name right after a kinship or caregiver word ("daughter Ana Ruiz",
+    # "son, Jacob", "Caregiver: Mateo Silva"). Conditions and verbs are excluded ("Mother Breast
+    # cancer", "Father Deceased"). Safe Harbor covers identifiers of relatives and household members.
+    ("PERSON", r"\b(?i:" + _KIN_WORDS + r")[ \t]*[,:]?[ \t]*(?P<v>(?!(?i:" + _KIN_STOP + r")\b)" + _NAME_TOK
+               + r"(?: (?!(?i:" + _KIN_STOP + r")\b)" + _NAME_TOK + r")?)", 0.85),
+    # The patient's employer ("works at Ely Lumber Co", "retired from Harlan County Schools"):
+    # Safe Harbor covers identifiers of employers.
+    ("ORGANIZATION", r"\b(?i:works|worked|working|employed|employee|retired|job)\s+(?i:at|for|by|from|with)\s+"
+                     r"(?:the\s+)?(?P<v>(?!(?i:home|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"
+                     r"[A-Z][\w&'-]*(?:\s(?:(?:of|and|&|the)\s)?[A-Z][\w&'-]*){0,4})", 0.8),
+    ("CITY", r"\b(?P<v>[" + _UP + "][" + _LO + "]+(?: [" + _UP + "][" + _LO + "]+){0,2}),? (?:" + _STATE_ABBR + r"|Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming)\b(?=,|\.|;|\)|\s+\d{5}|[ \t]*\n|[ \t]*$)", 0.8),
 ]
 
 _FAX_CTX = re.compile(r"(?i)fax\W{0,3}(?:no\.?|number|#)?\W{0,3}$")
+# A city followed by a state abbreviation with no comma and no ZIP ("Member ID", "Patient ID")
+# is usually a field label. "Boise, ID" and "Boise ID 83702" stay cities.
+_NOT_A_CITY = re.compile(r" " + _STATE_ABBR + r"$")
+_ZIP_AFTER = re.compile(r"\s+\d{5}")
 # Capitalized words that commonly precede a facility word without naming a facility
 # ("Return To Clinic", "Follow Up Rheumatology", "Bone Health").
 _FACILITY_COMMON = {
@@ -200,6 +225,8 @@ class ClinicalRegexRecognizer(EntityRecognizer):
                     else:
                         ent = "FAX" if _FAX_CTX.search(text[max(0, start - 20):start]) else "PHONE"
                 value = text[start:end]
+                if ent == "CITY" and _NOT_A_CITY.match(text, end, m.end()) and not _ZIP_AFTER.match(text, m.end()):
+                    continue                        # "Member ID": a label, not a city in Idaho
                 if ent == "HOSPITAL":
                     head = _FACILITY_SUFFIX.sub("", value).replace("St.", "").split()
                     if not head or all(w.lower() in _FACILITY_COMMON for w in head):

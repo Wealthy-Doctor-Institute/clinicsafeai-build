@@ -91,6 +91,7 @@ flowchart TB
 | 10 | Detect candidates | Privacy engine (Dev 1) | `Deidentifier.detect_with_review()`, `raw_results()` | `deid/pipeline.py` | Existing | text -> spans + review items | `recognizers.py` |
 | 11 | Run detectors | Privacy engine (Dev 1) | `ClinicalRegexRecognizer.analyze`, `Gliner2Recognizer`, `OpenMedRecognizer` | `deid/recognizers.py` | Existing | text -> recognizer results | Presidio, GLiNER2, OpenMed, bundled models |
 | 12 | Adjudicate spans | Privacy engine (Dev 1) | `merge_spans()`, `join_name_parts()` | `deid/pipeline.py` | Existing | raw spans -> final spans | `taxonomy.py` |
+| 12a | Link and propagate names | Privacy engine (Dev 1) | `NameIndex`, `name_key()`; `link_names()`; `ClinicPrivacyEngine._link_names()` | `deid/names.py`; `deid/pipeline.py`; `deid/engine.py` | Done | spans of a document -> linked spans (one full name per person) + added mentions | `pipeline.py` |
 | 13 | Map labels | Privacy engine (Dev 1) | `to_canonical()`, `SAFE_HARBOR_CATEGORY` | `deid/taxonomy.py` | Existing | engine label -> category | `contracts.findings.CATEGORIES` (test-enforced match) |
 | 14 | Replace identifiers | Privacy engine (Dev 1) | `Transformer.replace()` with new `tokenize` mode | `deid/transform.py` | Existing (`tokenize` added in M1) | span -> token, year, ZIP3 or tag | `vault/` (`token_for`) |
 | 15 | Issue or reuse token | Privacy engine (Dev 1) | `InMemoryTokenVault.token_for()` (M1), `SqlCipherVault.token_for()` (M3), `new_token()` | `deid/vault/memory.py`, `deid/vault/store.py`, `deid/vault/tokens.py` | Existing (M1 in memory, M3 encrypted) | (category, value) -> random token | `secrets`; SQLCipher, keyring (M3) |
@@ -261,6 +262,7 @@ sequenceDiagram
 | `contracts/jobs.py` | Shared | Existing | `can_transition()` | `app/engine/jobs.py` |
 | `contracts/interfaces.py` | Shared | Existing | protocols | `app/engine`, implementers |
 | `deid/pipeline.py` | Dev 1 | Existing | `normalize_text`, `merge_spans`, `join_name_parts`, `Deidentifier.detect_with_review/transform/residual/release_gate/process` | `deid/engine.py`, `deid/cli.py`, `streamlit_app.py` |
+| `deid/names.py` | Dev 1 | New | `name_key`, `NameIndex`, `promotable`, `COMMON_WORDS` | `deid/pipeline.py`, `deid/engine.py` |
 | `deid/recognizers.py` | Dev 1 | Existing | `ClinicalRegexRecognizer`, `Gliner2Recognizer`, `NvidiaGlinerRecognizer`, `OpenMedRecognizer`, `chunk_text` | `pipeline.py` |
 | `deid/transform.py` | Dev 1 | Existing | `Transformer.replace` (+ `tokenize` M1) | `pipeline.py` |
 | `deid/taxonomy.py` | Dev 1 | Existing | `to_canonical`, category maps, `RESTRICTED_ZIP3` | `pipeline.py`, `transform.py` |

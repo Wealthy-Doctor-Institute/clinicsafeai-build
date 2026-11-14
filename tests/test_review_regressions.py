@@ -112,3 +112,15 @@ def test_openmed_local_model_requires_integrity_manifest(tmp_path):
     r._extract = None
     with pytest.raises(RuntimeError, match="integrity manifest"):
         OpenMedRecognizer.load(r)
+
+
+def test_evaluate_reports_leaks_that_the_product_holds_for_review():
+    """A lower-case relative's name is a review item: the product shows it as a category tag until
+    the reviewer decides, so it is a strict-recall leak but not visible output (R2.6)."""
+    from deid.synth import Note
+    text = "Spoke with her daughter alicia who manages meds."
+    s = text.index("alicia")
+    r = evaluate([Note("n1", text, [(s, s + 6, "PERSON")], [])], ("rules",))
+    assert r.leaks_by_type == {"PERSON": 1}
+    assert r.leaks_held_for_review == 1
+    assert r.row()["leaks_visible"] == 0
