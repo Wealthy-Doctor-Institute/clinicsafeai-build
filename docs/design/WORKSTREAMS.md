@@ -29,5 +29,5 @@ AI answer  -> app/engine /restore -> deid TokenVault.restore()
 3. **Integration tests are the meeting point.** `tests/integration/` starts with reference stand-ins; each workstream replaces its stand-in with the real implementation in its milestone pull request, keeping the assertions.
 4. **One workstream per pull request** where possible; the pull request template asks which.
 5. **Branch names:** `dev1/<topic>`, `dev2/<topic>`, `dev3/<topic>`, `contracts/<topic>`.
-6. **Code owners:** fill in `.github/CODEOWNERS` with each owner's GitHub handle so reviews route automatically.
+6. **Code owners:** `.github/CODEOWNERS` lists the owner of each folder so reviews route automatically. For phase 1 one owner holds all three workstream roles; update the file when a workstream gets its own owner.
 7. **Nested guidance:** each workstream folder has its own `CLAUDE.md`, which Claude Code reads in addition to the root `CLAUDE.md` when working in that folder.
