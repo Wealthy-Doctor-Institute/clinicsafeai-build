@@ -1,0 +1,244 @@
+"""One-click launcher, without the window (MVP plan: one-click launcher; spec R1.1-R1.3, R1.6).
+
+Finds the model folder, builds the engine through app.engine.desktop (disk check, key store,
+models), serves it on 127.0.0.1 with a per-launch token and opens the browser. The window in
+window.py drives the same steps; `--headless` and `--self-test` use them without a window.
+
+The self-test proves a build works on a computer without opening the browser: the engine starts,
+the port is bound, and the health route, the review screen and the vault status answer. It calls
+the web app in-process (no network library; SEC-1). `--self-test-vault`, for the build workflow
+only (it refuses to run unless CI=true), also sets up a vault in CLINICSAFEAI_HOME, unlocks it and
+de-identifies one synthetic note, which proves the key store, SQLCipher and the detectors work in
+the built app. It is refused on a physician's computer because it would replace the vault key in
+the operating system key store.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from app.engine import launch
+from app.engine.desktop import Desktop, StartError, build
+
+APP_NAME = "ClinicSafeAI"
+SELF_TEST_NOTE = ("Patient: Maria Gonzalez  MRN: 4482913  DOB: 03/14/1961\n"
+                  "Seen today for follow-up of seropositive RA. Phone (419) 555-0182.\n").encode("utf-8")
+SELF_TEST_PIN = "602914"
+
+
+def frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def app_dir() -> Path:
+    """The folder the physician sees: next to ClinicSafeAI.exe, or the folder holding
+    ClinicSafeAI.app on macOS; the repository root when run from source."""
+    if not frozen():
+        return Path(__file__).resolve().parents[2]
+    exe = Path(sys.executable).resolve()
+    if sys.platform == "darwin" and exe.parent.name == "MacOS" and exe.parents[2].suffix == ".app":
+        return exe.parents[3]
+    return exe.parent
+
+
+def model_candidates() -> list[Path]:
+    places = [app_dir() / "models", launch.vault_path().parent / "models"]
+    if frozen() and sys.platform == "darwin":
+        places.append(Path(sys.executable).resolve().parents[1] / "Resources" / "models")
+    return places
+
+
+def find_models() -> Path | None:
+    """DEID_MODELS_DIR when set; otherwise the first "models" folder with a MANIFEST.json."""
+    explicit = os.environ.get("DEID_MODELS_DIR")
+    if explicit:
+        return Path(explicit)
+    return next((p for p in model_candidates() if (p / "MANIFEST.json").is_file()), None)
+
+
+def quiet_streams() -> None:
+    """A windowed build has no console: sys.stdout and sys.stderr are None there."""
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+
+
+def prepare(rules_only: bool = False, status=lambda message: None) -> Desktop:
+    """Everything up to a built engine; raises StartError with a plain message."""
+    models = find_models()
+    if models is not None:
+        os.environ["DEID_MODELS_DIR"] = str(models)
+    return build(ui=True, rules_only=rules_only, status=status)
+
+
+# --- in-process calls for the self-test (no sockets) -------------------------------------------
+
+def call(app, method: str, path: str, token: str | None = None, body: bytes = b"",
+         content_type: str | None = None) -> tuple[int, bytes]:
+    headers = [(b"host", b"127.0.0.1")]
+    if token:
+        headers.append((b"authorization", f"Bearer {token}".encode()))
+    if content_type:
+        headers.append((b"content-type", content_type.encode()))
+    headers.append((b"content-length", str(len(body)).encode()))
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+             "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"",
+             "headers": headers, "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80)}
+    sent = {"status": 0, "body": b""}
+    chunks = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive():
+        if chunks:
+            return chunks.pop(0)
+        await asyncio.Event().wait()          # the client stays connected until the answer is sent
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            sent["status"] = message["status"]
+        elif message["type"] == "http.response.body":
+            sent["body"] += message.get("body", b"")
+
+    asyncio.run(app(scope, receive, send))
+    return sent["status"], sent["body"]
+
+
+def _json(app, method, path, token=None, payload=None) -> tuple[int, dict]:
+    body = json.dumps(payload).encode() if payload is not None else b""
+    status, raw = call(app, method, path, token, body, "application/json" if payload is not None else None)
+    try:
+        return status, json.loads(raw or b"{}")
+    except ValueError:
+        return status, {}
+
+
+def self_test(desk: Desktop, vault: bool, out) -> bool:
+    checks: list[tuple[str, bool]] = []
+    status, health = _json(desk.app, "GET", "/v1/health", desk.token)
+    checks.append(("health", status == 200 and health.get("status") in ("ok", "degraded")))
+    development = os.environ.get("DEID_DEV_UNVERIFIED_MODELS") == "1"
+    checks.append(("models verified" if health.get("models_verified") else "models not verified (development)",
+                   bool(health.get("models_verified")) or development))
+    status, page = call(desk.app, "GET", "/")
+    checks.append(("review screen", status == 200 and b'id="root"' in page))
+    status, state = _json(desk.app, "GET", "/v1/vault", desk.token)
+    checks.append(("vault status", status == 200 and "state" in state))
+    if vault:
+        checks += _vault_round_trip(desk)
+    for name, ok in checks:
+        print(f"{'ok  ' if ok else 'FAIL'} {name}", file=out)
+    return all(ok for _, ok in checks)
+
+
+def _vault_round_trip(desk: Desktop) -> list[tuple[str, bool]]:
+    app, token = desk.app, desk.token
+    status, answer = _json(app, "POST", "/v1/vault/setup", token, {"pin": SELF_TEST_PIN, "retention_days": 30})
+    out = [("vault set up (key store, SQLCipher)", status in (200, 201) and bool(answer.get("recovery_passphrase")))]
+    out.append(("vault lock", _json(app, "POST", "/v1/vault/lock", token, {})[0] in (200, 204)))
+    out.append(("vault unlock", _json(app, "POST", "/v1/vault/unlock", token, {"pin": SELF_TEST_PIN})[0] == 200))
+    boundary = "clinicsafeai-self-test"
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\n"
+            f"Content-Type: text/plain\r\n\r\n").encode() + SELF_TEST_NOTE + f"\r\n--{boundary}--\r\n".encode()
+    status, raw = call(app, "POST", "/v1/jobs", token, body, f"multipart/form-data; boundary={boundary}")
+    job = json.loads(raw or b"{}") if status in (200, 201, 202) else {}
+    job_id = job.get("job_id", "")
+    for _ in range(600):                                  # in case processing is still running
+        if job.get("state") != "DRAFT":
+            break
+        time.sleep(0.2)
+        job = _json(app, "GET", f"/v1/jobs/{job_id}", token)[1]
+    status, raw = call(app, "GET", f"/v1/jobs/{job_id}/view", token)
+    units = json.loads(raw or b"[]") if status == 200 else []
+    units = units.get("units", []) if isinstance(units, dict) else units
+    shared = "".join(u.get("redacted", "") for u in units)
+    out.append(("synthetic note de-identified", status == 200 and bool(shared)
+                and "Gonzalez" not in shared and "4482913" not in shared and "555-0182" not in shared))
+    call(app, "DELETE", f"/v1/jobs/{job_id}", token)
+    return out
+
+
+def _arguments(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog=APP_NAME, description="ClinicSafeAI one-click launcher")
+    parser.add_argument("--headless", action="store_true", help="no window: print the address and serve until stopped")
+    parser.add_argument("--no-browser", action="store_true", help="do not open the browser")
+    parser.add_argument("--self-test", action="store_true", help="start, check the engine and the screen, then stop")
+    parser.add_argument("--self-test-vault", action="store_true",
+                        help="build workflow only (CI=true): also set up a vault and de-identify a synthetic note")
+    parser.add_argument("--report", metavar="FILE",
+                        help="with --self-test: also write the check lines to FILE (a windowed build has no console)")
+    parser.add_argument("--close-after", type=float, metavar="SECONDS", help=argparse.SUPPRESS)  # build workflow
+    parser.add_argument("--rules-only", action="store_true",
+                        help="development only, with DEID_DEV_UNVERIFIED_MODELS=1: rules without the models")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    quiet_streams()
+    args = _arguments(argv)
+    if args.self_test or args.self_test_vault:
+        return run_self_test(args)
+    if args.headless:
+        return run_headless(args)
+    from app.launcher.window import run_window
+    return run_window(rules_only=args.rules_only, open_browser=not args.no_browser, close_after=args.close_after)
+
+
+def run_headless(args) -> int:
+    try:
+        desk = prepare(rules_only=args.rules_only, status=lambda m: print(m + "...", file=sys.stderr, flush=True))
+        desk.start(ui=True, open_browser=not args.no_browser)
+    except StartError as exc:
+        print(exc.message, file=sys.stderr)
+        return exc.code
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        desk.stop()
+
+
+class _Both:
+    """Writes the self-test lines to stderr and, with --report, to a file (no token, no content)."""
+
+    def __init__(self, path: str | None):
+        self._file = open(path, "w", encoding="utf-8") if path else None
+
+    def write(self, text: str) -> None:
+        sys.stderr.write(text)
+        if self._file:
+            self._file.write(text)
+            self._file.flush()
+
+    def flush(self) -> None:
+        sys.stderr.flush()
+
+
+def run_self_test(args) -> int:
+    report = _Both(args.report)
+    if args.self_test_vault and os.environ.get("CI") != "true":
+        print("--self-test-vault runs only in the build workflow (CI=true): it would replace the vault key "
+              "in this computer's key store.", file=report)
+        return 2
+    started = time.monotonic()
+    try:
+        desk = prepare(rules_only=args.rules_only)
+        port = desk.start(out=open(os.devnull, "w", encoding="utf-8"), ui=False, open_browser=False)  # no address
+    except StartError as exc:
+        print(f"FAIL start: {exc.message}", file=report)
+        return exc.code
+    except Exception as exc:                                  # noqa: BLE001 - the type only, never a value
+        print(f"FAIL start: unexpected {type(exc).__name__}", file=report)
+        return 1
+    try:
+        print(f"ok   started on 127.0.0.1 port {port} in {time.monotonic() - started:.0f} s", file=report)
+        return 0 if self_test(desk, args.self_test_vault, report) else 1
+    finally:
+        desk.stop()

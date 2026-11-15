@@ -79,6 +79,7 @@ flowchart TB
 
 | # | Step | Component (owner) | Function | File | Status | Input -> Output | Depends on |
 |---|---|---|---|---|---|---|---|
+| 0 | Start the app | Launcher and engine service (Dev 3) | `app.launcher.core.main` -> `app.engine.desktop.build`: `check_disk` (R1.6), `key_store`, models verified and loaded (`warm_up`), `Desktop.start` on 127.0.0.1 | `app/launcher/core.py`, `window.py`; `app/engine/desktop.py`, `disk.py` | Done (one-click launcher; Tauri shell M5) | double-click -> browser at `127.0.0.1:<port>/#token=` | `deid/models.py`, `deid/vault/access.py` |
 | 1 | Drop or pick a file | UI (Dev 3) | `Home` upload | `app/ui/src/screens/Home.tsx` | Done (M4) | file -> multipart request | `openapi.yaml` client |
 | 2 | Create job | Engine service (Dev 3) | `create_job()` route `POST /jobs` | `app/engine/main.py` | Existing (M1) | bytes -> `Job` (DRAFT) | `jobs.py`, `registry.py`, `deid/audit.py` |
 | 3 | Track job state | Engine service (Dev 3) | `JobStore.create/get/transition()` | `app/engine/jobs.py` | Existing (M1) | job id -> state | `contracts.jobs.can_transition` |

@@ -1,0 +1,5 @@
+# Build tools for the one-click launcher (scripts/build_launcher.py), on top of requirements.txt.
+# Not needed to run or test the engine.
+-r requirements.txt
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.9
