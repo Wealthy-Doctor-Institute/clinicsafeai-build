@@ -100,8 +100,6 @@ jobs:
         run: |
           npm ci
           npm run build
-      - name: Build the app (PyInstaller)
-        run: python scripts/build_launcher.py --zip
       - name: Cache the pinned models
         uses: actions/cache@v4
         with:
@@ -111,17 +109,18 @@ jobs:
         shell: bash
         run: |
           if [ ! -f models/MANIFEST.json ]; then python scripts/fetch_models.py --out models; fi
+      - name: Build the app with the models next to it (PyInstaller)
+        run: python scripts/build_launcher.py --models models --zip
       - name: Self-test of the built app, rules only (OS key store, SQLCipher, review screen)
         shell: bash
         env:
           DEID_DEV_UNVERIFIED_MODELS: "1"
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
         run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-rules" -- --self-test-vault --rules-only
-      - name: Self-test of the built app with the verified models
+      - name: Self-test of the built app with the verified models (found next to the app)
         shell: bash
         env:
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
-          DEID_MODELS_DIR: ${{ github.workspace }}/models
         run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-models" -- --self-test-vault
       - name: Launcher window starts and closes (Tk)
         shell: bash
@@ -129,7 +128,7 @@ jobs:
           DEID_DEV_UNVERIFIED_MODELS: "1"
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
         run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-window" --window -- --rules-only --no-browser --close-after 5
-      - name: Upload the app (without models)
+      - name: Upload the app with its models (ready to unzip and start)
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:

@@ -1,7 +1,7 @@
 # app/ui: review screen (Dev 3)
 
 React 19 + TypeScript, built with Vite 6. Talks only to the local engine API (`contracts/api/openapi.yaml`, `/v1`).
-No third-party requests, no analytics, system fonts only. Patient data (`/view`, `/restore`) lives in component
+No third-party requests and no analytics; the two fonts (Public Sans, Source Serif 4, OFL) are bundled and served from this computer. Patient data (`/view`, `/restore`) lives in component
 state only: never in storage, logs or caches.
 
 ## Run the demo on one computer

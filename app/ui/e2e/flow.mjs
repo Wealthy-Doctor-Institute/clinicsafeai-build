@@ -32,7 +32,7 @@ const badge = page.locator(".review .badge");
 try {
   // R1.2: without the token the screen only says where to open it.
   await page.goto(base);
-  await page.getByText("Please open ClinicSafeAI from the address shown").waitFor();
+  await page.getByRole("heading", { name: "Open ClinicSafeAI from its window" }).waitFor();
 
   // R7.5 First run: PINs must match; the passphrase is shown once and must be confirmed.
   await page.goto(`${base}#token=${hello.token}`);

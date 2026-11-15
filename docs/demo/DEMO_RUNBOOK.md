@@ -15,10 +15,11 @@ screenshot or a recording. About 15 minutes.
 
 Get the app one of two ways:
 
-- **Built app.** From the latest `desktop` workflow run on GitHub, download `ClinicSafeAI-Windows`
-  or `ClinicSafeAI-macOS` and unzip it. Put the `models` folder next to `ClinicSafeAI.exe` (Windows)
-  or next to `ClinicSafeAI.app` (macOS). First start: Windows SmartScreen > **More info** >
-  **Run anyway**; macOS: right-click > **Open** > **Open** (unsigned build, decision D-4).
+- **Built app.** From the latest `desktop` workflow run on GitHub (Actions > desktop > the run >
+  Artifacts), download `ClinicSafeAI-Windows` or `ClinicSafeAI-macOS` (about 2.5 GB, kept 7 days) and
+  unzip it twice (GitHub wraps the zip). The `models` folder is already next to `ClinicSafeAI.exe`
+  (Windows) or `ClinicSafeAI.app` (macOS); keep them together. First start: Windows SmartScreen >
+  **More info** > **Run anyway**; macOS: right-click > **Open** > **Open** (unsigned build, D-4).
 - **Source checkout.** Python 3.12, Node 22: `pip install -r requirements-dev.txt`,
   `python scripts/fetch_models.py --out models`, `cd app/ui && npm ci && npm run build`. Then
   double-click `app/launcher/ClinicSafeAI.cmd` (Windows) or `ClinicSafeAI.command` (macOS).
@@ -46,9 +47,13 @@ then set up the vault with the demo PIN and keep the recovery passphrase on pape
 
 ## 3. Numbers to quote
 
-From `benchmark/1.1.0.json` (read by the report): synthetic set of 40 notes, 510 identifiers, seed 7,
-rules and GLiNER2 with the OpenMed second check. Say "on synthetic notes"; validation on real,
-authorised notes is gate G4.
+From `benchmark/1.1.0.json` (read by the report): 100% of identifiers found and 94.8% precision on a
+synthetic set of 40 notes with 510 identifiers (seed 7), rules and GLiNER2 with the OpenMed second check;
+also 100% on two more synthetic sets (seeds 11 and 23). Say "on synthetic notes": they come from one
+generator, and validation on real, authorised notes is gate G4.
+
+If the top bar shows **Test mode**, the app is running without the verified models: stop and fix the
+`models` folder before the demo.
 
 ## 4. If something goes wrong
 

@@ -361,6 +361,9 @@ class ClinicPrivacyEngine:
         age = self._age_over_89(job, findings)
         for unit_id in unit_ids:
             redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age)
+        if self._link_names(job, findings):              # the second check found a known name part
+            for unit_id in job.units:
+                redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age)
         if self._age_over_89(job, findings) != age:      # verification found an age over 89
             for unit_id in job.units:
                 redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, True)

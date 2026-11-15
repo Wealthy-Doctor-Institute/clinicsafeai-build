@@ -331,3 +331,30 @@ def test_d23_a_doctors_title_stays_readable(engine, monkeypatch):
     _with_model(monkeypatch, [("Olsen", "DOCTOR", 0.9), ("John Smith", "PATIENT", 0.9)])
     out = redacted(engine.process_document(make_doc(["Dear Dr. Olsen,", "John Smith I saw today."])))
     assert out.startswith("Dear Dr. [DOCTOR-") and " I saw today." in out
+
+
+def test_a_second_check_surname_found_after_linking_gets_the_patients_token(engine, monkeypatch):
+    """Found in the browser test with the models: GLiNER2 marked only "Mary" in "Johnson, Mary", and
+    OpenMed then reported "Johnson" in the shared version. That surname belongs to the patient named
+    in full above, so it is replaced with the patient's code instead of being asked."""
+    from deid.pipeline import Span
+
+    real = engine._deid.detect_with_review
+
+    def detect(text):
+        spans, review = real(text)
+        if text.startswith("Johnson, Mary"):
+            spans = [s for s in spans if s.end <= 0 or s.start >= 13] + [Span(9, 13, "PATIENT", 0.39, {"gliner2"}, {"gliner2": 0.39})]
+            spans.sort(key=lambda s: s.start)
+        return spans, review
+
+    def residual(output, protected):                  # the second check reports the bare surname
+        return [{"start": m.start(), "end": m.end(), "entity": "PERSON", "score": 0.7, "engine": "openmed"}
+                for m in re.finditer(r"\bJohnson\b", output) if not any(a <= m.start() < b for a, b in protected)]
+
+    monkeypatch.setattr(engine._deid, "detect_with_review", detect)
+    monkeypatch.setattr(engine._deid, "residual", residual)
+    result = engine.process_document(make_doc(["Patient: Mary Johnson  MRN: 4482913", "Johnson, Mary was seen today."]))
+    out = redacted(result).splitlines()
+    assert "Johnson" not in out[1] and not [f for f in result.findings if f.status == "review"]
+    assert set(tokens(out[1], "PATIENT")) == set(tokens(out[0], "PATIENT"))

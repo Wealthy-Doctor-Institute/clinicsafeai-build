@@ -48,8 +48,9 @@ Output: `dist/ClinicSafeAI/` with `ClinicSafeAI.exe` and `models/` (Windows), or
 The build copies the models and checks them against `MANIFEST.json`; it never downloads them.
 
 The desktop workflow (`.github/workflows/desktop.yml`) builds the app on Windows and macOS, starts it
-with `--self-test-vault` (rules only, then with the verified models), opens and closes the window,
-and uploads the app without models for seven days.
+with `--self-test-vault` (rules only, then with the verified models found next to the app), opens and
+closes the window,
+and uploads the app with its models folder for seven days.
 
 ## Self-test
 
