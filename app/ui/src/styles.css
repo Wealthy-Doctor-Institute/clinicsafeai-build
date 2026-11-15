@@ -163,3 +163,24 @@ mark.m.sel { outline: 2px solid var(--focus); outline-offset: 1px; }
   .workspace { grid-template-columns: 1fr; }
   .review { height: auto; }
 }
+
+/* vault, settings, report */
+.passphrase {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.1rem; background: var(--card);
+  border: 1px dashed var(--brand); border-radius: 8px; padding: 0.9rem; word-break: break-word; user-select: all;
+}
+.page.narrow input[type="password"], .page.narrow input[type="number"], .settings input:not([type="checkbox"]) { width: 100%; }
+input[type="number"], .settings input:not([type]) {
+  border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.55rem; background: #fff;
+}
+button.danger-btn { background: var(--stop); border-color: var(--stop); color: #fff; font-weight: 600; }
+label.check.small { font-size: 0.85rem; }
+.row.head.single { grid-template-columns: 1fr auto; }
+.cell.right { text-align: right; }
+.report { padding: 0.5rem 1rem 1.5rem; }
+.report h3 { margin-top: 1.2rem; }
+.report .policy { font-weight: 600; color: var(--brand); margin: 0.5rem 0 0; }
+.report table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.report th, .report td { text-align: left; padding: 0.3rem 0.4rem; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+.report th { color: var(--muted); font-weight: 600; }
+.report tr.muted td { color: var(--muted); }

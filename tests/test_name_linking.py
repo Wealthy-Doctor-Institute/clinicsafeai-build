@@ -258,3 +258,13 @@ def test_a_name_after_a_family_word_is_a_relative_even_if_a_model_says_patient(e
     out = redacted(result).splitlines()
     assert tokens(out[1])[0].startswith("[PERSON-")
     assert len({tokens(out[0])[0], tokens(out[1])[0], tokens(out[2])[0]}) == 3
+
+
+def test_a_common_word_name_part_right_after_a_title_or_patient_label_is_replaced(engine):
+    doc = make_doc(["Patient: Holly Brennan", "Patient Holly agreed to come in. Holly is a shrub."])
+    result = engine.process_document(doc)
+    out = redacted(result).splitlines()[1]
+    assert out.startswith("Patient [PATIENT-")           # labelled: replaced automatically
+    assert len(set(tokens(redacted(result), "PATIENT"))) == 1
+    review = [f for f in result.findings if f.status == "review" and f.unit_id == "u0001"]
+    assert len(review) == 1                               # the unlabelled "Holly" is still only reviewed

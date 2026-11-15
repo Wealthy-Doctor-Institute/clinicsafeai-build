@@ -27,6 +27,7 @@ class Job:
     doc: CanonicalDocument | None = None
     result: DocumentResult | None = None
     approved_at: str | None = None           # UTC time of the attestation, for the report (M4)
+    processed_at: str | None = None          # UTC time the file was checked, for the report
 
 
 class JobStore:
@@ -55,6 +56,17 @@ class JobStore:
         if not can_transition(job.state, new):
             raise InvalidTransition(f"{job.state.value} -> {new.value}")
         job.state = new
+
+    def next_report_name(self) -> str:
+        """Neutral report name `report_YYYY-MM-DD_NNNN.pdf` (contract 0.2.0): nothing from the file."""
+        today = date.today()
+        with self._lock:
+            if today.isoformat() != getattr(self, "_report_day", None):
+                self._report_day, self._report_count = today.isoformat(), 0
+            if self._report_count >= 9999:
+                raise ValueError("no report numbers left today")
+            self._report_count += 1
+            return f"report_{today.isoformat()}_{self._report_count:04d}.pdf"
 
     def next_export_name(self, extension: str) -> str:
         """Neutral download name from documents.export.neutral_name (R5.3, invariant 9). The

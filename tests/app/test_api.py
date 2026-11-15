@@ -43,12 +43,7 @@ def test_m1_service_routes_are_exactly_the_contract_paths(client):
 
 
 # In contract 0.2.0 but not served yet. Remove each entry in the pull request that adds the route.
-NOT_YET_SERVED = {
-    ("/v1/vault", "GET"), ("/v1/vault/setup", "POST"), ("/v1/vault/unlock", "POST"),          # M3 wiring
-    ("/v1/vault/lock", "POST"), ("/v1/vault/pin", "POST"), ("/v1/vault/recover", "POST"),
-    ("/v1/vault/retention", "PUT"), ("/v1/vault/patients/delete", "POST"),
-    ("/v1/jobs/{job_id}/report.pdf", "GET"),                                                  # M4 report
-}
+NOT_YET_SERVED: set = set()
 
 
 # ------------------------------------------------------------------ authentication (R1.2, invariant 10)
@@ -193,6 +188,35 @@ def test_m1_flow_review_approve_export_delete(client):
     problem(client.delete(f"/v1/jobs/{jid}"), 404, "job_not_found")
 
 
+def test_r5_4_d22_a_kept_item_the_final_check_finds_is_never_approved(client, monkeypatch):
+    """D-22: keeping an item the download re-scan would find no longer leads to a stopped download
+    with no explanation. It stays a review item (final_check) until it is removed."""
+    import re
+
+    from deid.pipeline import Deidentifier
+
+    def residual(self, output, protected):    # a second check that reports "alicia" wherever it shows
+        return [{"start": m.start(), "end": m.end(), "entity": "PERSON", "score": 0.6, "engine": "openmed",
+                 "text": m.group(), "verifier": "openmed"}
+                for m in re.finditer(r"alicia", output) if not any(a <= m.start() < b for a, b in protected)]
+
+    monkeypatch.setattr(Deidentifier, "residual", residual)
+    job, item = review_job(client)
+    jid = job["job_id"]
+    kept = client.post(f"/v1/jobs/{jid}/findings/{item['finding_id']}", json={"action": "keep"}).json()
+    assert (kept["state"], kept["gate"], kept["gate_reasons"]) == ("NEEDS_REVIEW", "REVIEW", {"final_check": 1})
+    view = client.get(f"/v1/jobs/{jid}/view").json()
+    again = next(h for u in view["units"] for h in u["highlights_original"] if h["finding_id"] == item["finding_id"])
+    assert (again["status"], again["review_reason"]) == ("review", "final_check")
+    body = problem(client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True}), 409, "not_ready")
+    assert body["reasons"] == {"final_check": 1}
+
+    client.post(f"/v1/jobs/{jid}/findings/{item['finding_id']}", json={"action": "remove"})
+    assert client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True}).status_code == 200
+    saved = client.post(f"/v1/jobs/{jid}/export", json={"format": "md"})
+    assert saved.status_code == 200 and "alicia" not in saved.text
+
+
 def test_r2_6_only_review_items_can_be_decided(client):
     job, item = review_job(client)
     jid = job["job_id"]
@@ -229,8 +253,35 @@ def test_r5_2_export_format_rules(client):
     client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "csv"}), 422, "format_not_allowed")
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "docx"}), 422, "invalid_request")
-    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "md", "header": True}), 422, "header_not_available")
     assert client.get(f"/v1/jobs/{jid}").json()["state"] == "APPROVED"
+
+
+def test_r5_5_optional_header_line_names_no_one_and_is_not_rescanned(make_client):
+    import re as _re
+    from datetime import date
+    client = make_client()
+    jid = upload(client).json()["job_id"]
+    client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
+    response = client.post(f"/v1/jobs/{jid}/export", json={"format": "md", "header": True})
+    first = response.text.splitlines()[0]
+    assert response.status_code == 200          # the date in the header line is not a finding
+    assert _re.fullmatch(r"Safe Harbor candidate, \d{4}-\d{2}-\d{2}, engine [0-9A-Za-z.+-]+", first)
+    assert date.today().isoformat() in first
+    for value in ("Maria", "Gonzalez", "4482913", "patient_maria"):
+        assert value not in response.text
+
+
+def test_r5_5_header_is_not_available_for_csv(make_client):
+    from documents import CsvAdapter
+    from tests.fixtures.synthetic import generate
+    client = make_client(adapter=CsvAdapter())
+    fixture = generate.csv_table()
+    jid = client.post("/v1/jobs", files={"file": ("table.csv", fixture.data, "text/csv")}).json()["job_id"]
+    view = client.get(f"/v1/jobs/{jid}").json()
+    if view["state"] == "NEEDS_REVIEW" and view["gate"] == "PASS":
+        client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
+        problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "csv", "header": True}), 422,
+                "header_not_available")
 
 
 def test_r5_4_failed_rescan_blocks_the_download_and_returns_the_job_to_review(make_client):
@@ -241,13 +292,36 @@ def test_r5_4_failed_rescan_blocks_the_download_and_returns_the_job_to_review(ma
     body = problem(response, 409, "export_blocked")
     assert body["reasons"] == {"verifier": 1} and "555-0182" not in response.text
     assert "content-disposition" not in response.headers
-    assert client.get(f"/v1/jobs/{jid}").json()["state"] == "NEEDS_REVIEW"
+    job = client.get(f"/v1/jobs/{jid}").json()
+    assert job["state"] == "NEEDS_REVIEW" and job["gate"] == "REVIEW"
+    assert job["gate_reasons"] == {"export_rescan": 1}
+    problem(client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True}), 409, "not_ready")
 
 
-def test_report_is_not_available_until_m4(client):
+def test_r5_4_a_failed_rescan_after_a_download_also_returns_the_job_to_review(make_client):
+    client = make_client(writer=ReferenceWriter(leak="Call (419) 555-0182 with results.\n", leak_after=1))
     jid = upload(client).json()["job_id"]
-    problem(client.get(f"/v1/jobs/{jid}/report"), 501, "report_not_available")
-    problem(client.get("/v1/jobs/unknown/report"), 404, "job_not_found")
+    client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
+    assert client.post(f"/v1/jobs/{jid}/export", json={"format": "md"}).status_code == 200
+    assert client.get(f"/v1/jobs/{jid}").json()["state"] == "EXPORTED"
+    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "md"}), 409, "export_blocked")
+    job = client.get(f"/v1/jobs/{jid}").json()
+    assert job["state"] == "NEEDS_REVIEW" and job["gate_reasons"] == {"export_rescan": 1}
+
+
+def test_r5_4_the_rescan_reason_clears_when_the_reviewer_acts(make_client):
+    client = make_client(writer=ReferenceWriter(leak="Call (419) 555-0182 with results.\n"))
+    jid = upload(client).json()["job_id"]
+    client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
+    client.post(f"/v1/jobs/{jid}/export", json={"format": "md"})
+    units = client.get(f"/v1/jobs/{jid}/view").json()["units"]
+    unit = next(u for u in units if "seropositive" in u["original"])
+    start = unit["original"].find("seropositive")
+    added = client.post(f"/v1/jobs/{jid}/findings", json={"unit_id": unit["unit_id"], "start": start,
+                                                         "end": start + 12, "category": "ID"})
+    assert added.status_code == 200
+    job = client.get(f"/v1/jobs/{jid}").json()
+    assert "export_rescan" not in job["gate_reasons"]
 
 
 # ------------------------------------------------------------------ restore (R7.2, R7.3)
@@ -295,7 +369,7 @@ def test_sec3_every_call_writes_one_phi_free_audit_event(client, vault, capsys):
     records = [json.loads(line) for line in out.splitlines()]
     assert [(r["event"], r["outcome"]) for r in records] == [
         ("deidentify", "ok"), ("view", "ok"), ("decision", "ok"), ("approve", "ok"), ("download", "ok"),
-        ("restore", "ok"), ("restore", "denied"), ("access_denied", "denied"), ("report", "error"),
+        ("restore", "ok"), ("restore", "denied"), ("access_denied", "denied"), ("report", "ok"),
         ("job_deleted", "ok"), ("api_error", "refused")]
     assert records[0]["file_type"] == "txt" and records[0]["by_entity"]["MRN"] == 1
     assert records[0]["engine_version"] == __version__ and records[6]["reason"] == "pin_required"

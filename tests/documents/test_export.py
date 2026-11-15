@@ -82,3 +82,32 @@ def test_r5_2_writers_fail_closed():
     with pytest.raises(ValueError):                                 # never falls back to the original text
         DocumentWriter().write(doc, result, "md")
     assert DocumentWriter().write(TxtAdapter().read(b"", "job-3"), DocumentResult("job-3", [], {}, "PASS"), "txt") == b""
+
+
+# -- R5.5 optional first line (contract 0.2.0) --------------------------------------------------------
+HEADER = "Safe Harbor candidate, 2026-11-14, engine 1.1.0"
+
+
+def test_r5_5_header_is_a_line_of_its_own_before_the_content():
+    doc = TxtAdapter().read(b"Patient seen today.\n\nPlan: continue.", "job-h")
+    result = marked(doc)
+    md = DocumentWriter().write(doc, result, "md", header=HEADER).decode("utf-8")
+    txt = DocumentWriter().write(doc, result, "txt", header=HEADER).decode("utf-8")
+    assert md.splitlines()[0] == f"<!-- {HEADER} -->" and md.split("\n", 1)[1] == DocumentWriter().write(doc, result, "md").decode()
+    assert txt.splitlines()[0] == HEADER and txt.split("\n", 1)[1] == DocumentWriter().write(doc, result, "txt").decode()
+
+
+def test_r5_5_no_header_by_default_and_never_on_csv():
+    fixture = generate.csv_table()
+    doc = CsvAdapter().read(fixture.data, "job-c")
+    plain = DocumentWriter().write(doc, marked(doc), "csv")
+    assert not plain.decode("utf-8").startswith(("Safe Harbor", "<!--"))
+    with pytest.raises(ValueError):
+        DocumentWriter().write(doc, marked(doc), "csv", header=HEADER)
+
+
+@pytest.mark.parametrize("bad", ["two\nlines", "close --> comment", ""])
+def test_a_header_that_could_break_its_line_is_refused(bad):
+    doc = TxtAdapter().read(b"Plan: continue.", "job-b")
+    with pytest.raises(ValueError):
+        DocumentWriter().write(doc, marked(doc), "md", header=bad)

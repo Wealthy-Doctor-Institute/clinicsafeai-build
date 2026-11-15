@@ -1,22 +1,12 @@
-// End-to-end test of the review screen against a real engine (R2.1-R2.7, R5.1-R5.7, R7.2, R7.3).
-// Synthetic data only. Run from app/ui after `npm run build`:  npm run e2e
-// Needs Playwright 1.63 with its Chromium (resolved from the global install), and the engine's
-// Python environment (PYTHON, default ../../.venv/bin/python). SHOTS=<folder> saves screenshots.
+// End-to-end test of every screen feature against a real engine. Synthetic data only.
+// Setup and recovery passphrase (R7.5), review (R2.1-R2.9), approve and download with the header
+// line (R5.1-R5.7), report on screen and as PDF (R6), copy, restore (R7.2, R7.3), lock and unlock
+// with the five-try lock (spec 9.4), settings: PIN, retention, delete a patient (R7.4), recovery.
+// Run from app/ui after `npm run build`:  node e2e/flow.mjs   (SHOTS=<folder> saves screenshots)
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-
-const here = dirname(fileURLToPath(import.meta.url));
-const root = join(here, "..", "..", "..");
-const python = process.env.PYTHON ?? join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-const shots = process.env.SHOTS;
-if (shots) mkdirSync(shots, { recursive: true });
+import { approve, markMissed, openBrowser, PIN, removeAllReviewItems, setUpVault, shooter, startEngine } from "./harness.mjs";
 
 const NOTE = [
   "Patient: Mary Johnson  MRN: 4482913",
@@ -26,150 +16,217 @@ const NOTE = [
   "Lives near the Tamarack Inn; works at Ely Lumber Co.",
   "Her late husband was the town's only farrier.",
   "Mary will return in six weeks. Methotrexate 15 mg weekly.",
+  "Exam notable for Heberden nodes.",
 ].join("\n");
 const SEEDED = ["Mary", "Johnson", "4482913", "03/14/1961", "555-0182", "alicia", "Ely Lumber"];
-const PIN = "246813";
+const NEW_PIN = "975310";
+const RECOVERED_PIN = "864200";
 
-function startEngine() {
-  const args = [join(root, "tests", "e2e", "serve_e2e.py"), ...(process.env.E2E_MODELS ? ["--models"] : [])];
-  const env = { ...process.env, ...(process.env.E2E_MODELS ? {} : { DEID_DEV_UNVERIFIED_MODELS: "1" }) };
-  const child = spawn(python, args, { cwd: root, env, stdio: ["ignore", "pipe", "ignore"] });
-  return new Promise((resolve, reject) => {
-    let buf = "";
-    const timer = setTimeout(() => reject(new Error("engine did not start in 180 s")), 180_000);
-    child.stdout.on("data", (d) => {
-      buf += d;
-      const line = buf.split("\n")[0];
-      if (buf.includes("\n")) {
-        clearTimeout(timer);
-        resolve({ child, hello: JSON.parse(line).clinicsafeai_engine });
-      }
-    });
-    child.on("exit", (code) => reject(new Error(`engine exited with ${code}`)));
-  });
-}
+const shot = shooter("flow-");
+// The second check always reports "Heberden", as OpenMed did in a synthetic note (D-22).
+const { child, hello } = await startEngine(["--second-check", "Heberden"]);
+const { browser, page, errors, refused } = await openBrowser(hello);
+const base = `http://127.0.0.1:${hello.port}/`;
+const badge = page.locator(".review .badge");
 
-let step = 0;
-async function shot(page, name) {
-  if (shots) await page.screenshot({ path: join(shots, `${String(++step).padStart(2, "0")}-${name}.png`), fullPage: false });
-}
-
-const { child, hello } = await startEngine();
-const browser = await chromium.launch();
 try {
-  const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1440, height: 900 } });
-  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: `http://127.0.0.1:${hello.port}` });
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(String(e)));
-  // The browser also logs refused requests (the wrong PIN below is meant to be refused).
-  page.on("console", (m) => m.type() === "error" && !m.text().startsWith("Failed to load resource") && errors.push(m.text()));
-  const refused = [];
-  page.on("response", (r) => r.status() >= 400 && refused.push(`${r.status()} ${new URL(r.url()).pathname}`));
-
-  // Without the token the screen says where to open it; the API refuses.
-  await page.goto(`http://127.0.0.1:${hello.port}/`);
+  // R1.2: without the token the screen only says where to open it.
+  await page.goto(base);
   await page.getByText("Please open ClinicSafeAI from the address shown").waitFor();
 
-  // R2.1 Home: drop zone and file picker; the token leaves the address bar.
-  await page.goto(`http://127.0.0.1:${hello.port}/#token=${hello.token}`);
-  await page.getByText("Drop a file here").waitFor();
+  // R7.5 First run: PINs must match; the passphrase is shown once and must be confirmed.
+  await page.goto(`${base}#token=${hello.token}`);
+  await page.getByRole("heading", { name: "Set up ClinicSafeAI" }).waitFor();
   assert.ok(!page.url().includes("token"), "token removed from the address bar");
+  await page.getByLabel("Choose a PIN (6 or more characters)").fill(PIN);
+  await page.getByLabel("Enter the PIN again").fill("111111");
+  await page.getByRole("button", { name: "Set up" }).click();
+  await page.getByText("The two PINs do not match.").waitFor();
+  await shot(page, "setup");
+  const passphrase = await setUpVault(page);
+  assert.ok(passphrase.length >= 24, "a recovery passphrase was shown");
   await shot(page, "home");
+
+  // R2.1 Upload; R2.3-R2.6 review.
   await page.setInputFiles("input[type=file]", {
     name: "johnson_mary_4482913.txt", mimeType: "text/plain", buffer: Buffer.from(NOTE, "utf-8"),
   });
-
-  // R2.3-R2.6 Review: two panes, yellow items, "Needs your check".
-  await page.locator(".review .badge").getByText("Needs your check").waitFor();
+  await badge.getByText("Needs your check").waitFor();
   const shared = page.locator(".cell.red");
-  await shot(page, "review");
   const redactedText = (await shared.allInnerTexts()).join("\n");
-  for (const value of ["Mary", "Johnson", "4482913", "555-0182", "Ely Lumber"]) {
+  for (const value of ["Mary", "Johnson", "4482913", "555-0182", "Ely Lumber", "alicia"]) {
     assert.ok(!redactedText.includes(value), `shared version hides ${value}`);
   }
-  // The rules detector misses "Tamarack Inn"; the models may catch it. Either way, "farrier" (a rare
-  // occupation, Safe Harbor R) is left for the reviewer to mark.
-  const missed = redactedText.includes("Tamarack Inn") ? "Tamarack Inn" : "farrier";
-  assert.ok(!redactedText.includes("alicia"), "a review item is hidden until decided");
+  await shot(page, "review");
 
-  // R2.6 Resolve every review item with Remove.
-  while ((await page.locator(".checklist button").count()) > 0) {
-    await page.locator(".checklist button").first().click();
-    await page.getByRole("button", { name: "Remove", exact: true }).click();
-    await page.waitForTimeout(150);
+  // D-22: keeping an item the final check before download still finds is not possible. The item
+  // stays to check, with the reason and no Keep button, and Approve stays unavailable until it is removed.
+  const eponym = page.locator(".checklist button", { hasText: "Heberden" });
+  await eponym.click();
+  await page.getByRole("button", { name: "Keep", exact: true }).click();
+  await page.getByText("This can't be kept: the final check before download still finds it").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Keep", exact: true }).count(), 0, "no Keep for a final-check item");
+  await page.getByText("1 item can't be kept, because the final check before download still finds it.").waitFor();
+  await shot(page, "final-check");
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await page.waitForFunction(() => ![...document.querySelectorAll(".checklist button")].some((b) => b.textContent.includes("Heberden")));
+
+  // "Keep" on "alicia", then change it to "Remove": decisions can be revised before approval. With
+  // the rules the keep stands; with the models the second check reports "alicia" (a relative's name,
+  // which should not be kept), so it comes back as a final-check item, as "Heberden" did above.
+  await page.locator(".checklist button", { hasText: "alicia" }).click();
+  const itemId = await page.locator(".cell.orig mark.sel").first().getAttribute("data-finding");
+  await page.getByRole("button", { name: "Keep", exact: true }).click();
+  const item = page.locator(`.cell.orig mark[data-finding="${itemId}"]`);
+  if (process.env.E2E_MODELS) {
+    await page.getByText("This can't be kept: the final check before download still finds it").waitFor();
+    assert.match(await item.getAttribute("class"), /s-review/, "the item is still to check");
+  } else {
+    await page.waitForFunction((id) => document.querySelector(`.cell.orig mark[data-finding="${id}"]`)
+      ?.classList.contains("s-kept_by_user"), itemId);
+    await item.click();
+    await page.locator(".card", { hasText: "Kept by you" }).waitFor();
   }
-  await shot(page, "reviewed");
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await page.waitForFunction((id) => document.querySelector(`.cell.orig mark[data-finding="${id}"]`)
+    ?.classList.contains("s-removed_by_user"), itemId);
+  await removeAllReviewItems(page);
 
-  // R2.7 Select missed text in the left pane and replace it.
-  const selected = await page.evaluate((target) => {
-    for (const el of document.querySelectorAll(".cell.orig [data-unit] [data-start]")) {
-      const node = el.firstChild;
-      const at = node?.textContent?.indexOf(target) ?? -1;
-      if (!node || at < 0 || el.tagName === "MARK") continue;
-      const range = document.createRange();
-      range.setStart(node, at);
-      range.setEnd(node, at + target.length);
-      const sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
-      el.closest(".scroll").dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-      return true;
-    }
-    return false;
-  }, missed);
-  assert.ok(selected, "selected the missed text");
-  const addCard = page.locator(".card", { hasText: "Mark missed information" });
-  await addCard.getByText(`“${missed}”`).waitFor();
-  await addCard.locator("select").selectOption(missed === "farrier" ? "ID" : "ORGANIZATION");
-  await shot(page, "add-missed");
-  await addCard.getByRole("button", { name: "Replace it" }).click();
-  await page.waitForFunction((t) => ![...document.querySelectorAll(".cell.red")].some((c) => c.textContent.includes(t)), missed);
+  // R2.7 Select missed text and replace it.
+  const missed = redactedText.includes("Tamarack Inn") ? "Tamarack Inn" : "farrier";
+  assert.ok(await markMissed(page, missed, missed === "farrier" ? "ID" : "ORGANIZATION"), "selected the missed text");
 
-  // R5.1 Approve with the attestation.
-  await page.locator(".review .badge").getByText("Ready to share").waitFor();
-  const approve = page.getByRole("button", { name: "Approve", exact: true });
-  assert.ok(await approve.isDisabled(), "approve needs the attestation");
-  await page.getByLabel("I know of no remaining information that could identify the patient.").check();
-  await approve.click();
-  await page.locator(".review .badge").getByText("Approved").waitFor();
+  // R6 Report before approval: on screen, five parts, no patient details.
+  await page.getByRole("button", { name: "Show report" }).click();
+  const reportPane = page.locator(".report");
+  for (const part of ["1. Document and run", "2. Identified and replaced", "3. Accuracy evidence",
+    "4. Safe Harbor checks", "5. Release decision"]) await reportPane.getByText(part).waitFor();
+  await reportPane.getByText("Safe Harbor candidate", { exact: true }).waitFor();
+  const reportText = await reportPane.innerText();
+  for (const value of SEEDED) assert.ok(!reportText.includes(value), `report hides ${value}`);
+  assert.match(reportText, /Not checkable in text/);
+  assert.match(reportText, /Shortened to the year/);
+  assert.match(reportText, /pattern rules/);
+  await shot(page, "report");
+  await page.getByRole("button", { name: "Back to the file" }).click();
 
-  // R5.7 AI-service reminder before the first download, then R5.2-R5.4 download.
+  // R5.1 Approve only with the attestation.
+  await badge.getByText("Ready to share").waitFor();
+  assert.ok(await page.getByRole("button", { name: "Approve", exact: true }).isDisabled(), "approve needs the attestation");
+  await approve(page);
+
+  // R5.7 reminder, then R5.2-R5.5 download with the optional first line.
   await page.getByText("Business Associate Agreement").waitFor();
-  await shot(page, "reminder");
   await page.getByRole("button", { name: "I understand" }).click();
-  const [download] = await Promise.all([
-    page.waitForEvent("download"),
-    page.getByRole("button", { name: "Download for AI" }).click(),
-  ]);
+  await page.getByLabel(/Add a first line/).check();
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download for AI" }).click()]);
   assert.match(download.suggestedFilename(), /^deidentified_\d{4}-\d{2}-\d{2}_\d{4}\.md$/, "neutral file name");
   const content = readFileSync(await download.path(), "utf-8");
+  assert.match(content.split("\n")[0], /^<!-- Safe Harbor candidate, \d{4}-\d{2}-\d{2}, engine [\w.+-]+ -->$/);
   for (const value of [...SEEDED, missed]) assert.ok(!content.includes(value), `download hides ${value}`);
   const patient = content.match(/\[PATIENT-[0-9A-Z]{6}\]/g) ?? [];
   assert.ok(patient.length >= 3 && new Set(patient).size === 1, "one code for every mention of the patient");
   await page.getByText(/^Saved as deidentified_/).waitFor();
+
+  // R6.2 Report PDF after approval: neutral name, approved label, no patient details.
+  const [pdf] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download report (PDF)" }).click()]);
+  assert.match(pdf.suggestedFilename(), /^report_\d{4}-\d{2}-\d{2}_\d{4}\.pdf$/);
+  const pdfBytes = readFileSync(await pdf.path());
+  assert.ok(pdfBytes.subarray(0, 8).toString() === "%PDF-1.4", "a PDF file");
+  const pdfText = pdfBytes.toString("latin1");
+  assert.ok(pdfText.includes("Approved Safe Harbor candidate"), "approved label in the PDF");
+  for (const value of SEEDED) assert.ok(!pdfText.includes(value), `PDF hides ${value}`);
   await shot(page, "downloaded");
 
-  // R5.6 Copy after approval, with the one-time clipboard note.
+  // R5.6 Copy, with the one-time clipboard note.
   await page.getByRole("button", { name: "Copy", exact: true }).click();
   await page.getByText(/clipboard history/).waitFor();
 
-  // R7.2, R7.3 Restore names with the PIN.
-  await page.getByRole("button", { name: "Restore names" }).first().click();
-  const answer = `Summary for ${patient[0]}: continue methotrexate; recheck labs in 6 weeks. [PERSON-ZZZZZZ]`;
-  await page.getByLabel("AI answer").fill(answer);
-  await page.getByLabel("PIN").fill("000000");
-  await page.locator(".restore").getByRole("button", { name: "Restore names" }).click();
+  // R7.2, R7.3 Restore names needs the PIN.
+  const nav = page.locator("nav.nav");
+  const restore = async (pin) => {
+    await page.getByLabel("PIN").fill(pin);
+    await page.locator(".restore").getByRole("button", { name: "Restore names" }).click();
+  };
+  await nav.getByRole("button", { name: "Restore names" }).click();
+  await page.getByLabel("AI answer").fill(`Summary for ${patient[0]}: continue methotrexate. [PERSON-ZZZZZZ]`);
+  await restore("000000");
   await page.getByText("That PIN was not accepted").waitFor();
-  await page.getByLabel("PIN").fill(PIN);
-  await page.locator(".restore").getByRole("button", { name: "Restore names" }).click();
+  await restore(PIN);
   await page.locator("pre.result").getByText("Summary for Mary Johnson: continue methotrexate").waitFor();
   await page.getByText("Not found on this computer: [PERSON-ZZZZZZ]").waitFor();
   await shot(page, "restored");
 
+  // Spec 9.4 Lock, then unlock with the PIN.
+  await nav.getByRole("button", { name: "Lock" }).click();
+  await page.getByRole("heading", { name: "ClinicSafeAI is locked" }).waitFor();
+  await page.getByLabel("PIN").fill("000000");
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await page.getByText("That PIN was not accepted").waitFor();
+  await page.getByLabel("PIN").fill(PIN);
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await page.getByText("Drop a file here").waitFor();
+
+  // R7.4 Settings: change the PIN, the retention period, delete one patient.
+  await nav.getByRole("button", { name: "Settings" }).click();
+  await page.getByLabel("Current PIN").fill(PIN);
+  await page.getByLabel("New PIN (6 or more characters)").fill(NEW_PIN);
+  await page.getByRole("button", { name: "Change PIN" }).click();
+  await page.getByText("Your PIN was changed.").waitFor();
+  await page.getByLabel("Days").fill("90");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Records are now kept for 90 days.").waitFor();
+  const deleteCard = page.locator(".card", { hasText: "Delete one patient's records" });
+  await deleteCard.getByLabel("Patient code").fill(patient[0]);
+  await deleteCard.getByLabel("PIN").fill(NEW_PIN);
+  assert.ok(await deleteCard.getByRole("button", { name: "Delete records" }).isDisabled(), "delete needs the confirmation");
+  await deleteCard.getByLabel(/permanently deletes/).check();
+  await deleteCard.getByRole("button", { name: "Delete records" }).click();
+  await page.getByText(/^Deleted: \d+ file record\(s\) and \d+ code\(s\)\.$/).waitFor();
+  await shot(page, "settings");
+  await nav.getByRole("button", { name: "Restore names" }).click();
+  await page.getByLabel("AI answer").fill(`Summary for ${patient[0]}.`);
+  await restore(NEW_PIN);
+  await page.getByText(`Not found on this computer: ${patient[0]}`).waitFor();
+
+  // Spec 9.4 Five wrong PINs lock unlocking for five minutes.
+  await nav.getByRole("button", { name: "Lock" }).click();
+  for (let i = 0; i < 5; i++) {
+    await page.getByLabel("PIN").fill("000000");
+    await page.getByRole("button", { name: "Unlock" }).click();
+    await page.locator('[role="alert"]').waitFor();
+  }
+  await page.getByLabel("PIN").fill(NEW_PIN);
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await page.getByText(/Too many wrong PINs\. Please wait [1-5] minutes?/).waitFor();
+  await shot(page, "pin-locked");
+
+  // R7.5 Recovery with the passphrase sets a new PIN and unlocks.
+  await page.getByRole("button", { name: "Forgot your PIN, or new computer?" }).click();
+  await page.getByLabel("Recovery passphrase").fill("not the right words");
+  await page.getByLabel("New PIN", { exact: true }).fill(RECOVERED_PIN);
+  await page.getByLabel("Enter the new PIN again").fill(RECOVERED_PIN);
+  await page.getByRole("button", { name: "Recover" }).click();
+  await page.getByText("That recovery passphrase did not work").waitFor();
+  await page.getByLabel("Recovery passphrase").fill(passphrase);
+  await page.getByRole("button", { name: "Recover" }).click();
+  await page.getByText("Drop a file here").waitFor();
+  await nav.getByRole("button", { name: "Lock" }).click();
+  await page.getByLabel("PIN").fill(RECOVERED_PIN);
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await page.getByText("Drop a file here").waitFor();
+
+  // Discard an open file.
+  await page.locator(".recent .item").first().click();
+  await page.getByRole("button", { name: "Discard this file" }).click();
+  await page.getByText("Drop a file here").waitFor();
+  assert.equal(await page.locator(".recent .item").count(), 0, "the discarded file is gone");
+
   assert.deepEqual(errors, [], "no errors in the page");
-  assert.deepEqual(refused, ["403 /v1/restore"], "only the wrong PIN was refused");
-  console.log("e2e flow passed: upload, review, add missed, approve, download, copy, restore");
+  const expected = new Set(["403 /v1/restore", "403 /v1/vault/unlock", "423 /v1/vault/unlock", "403 /v1/vault/recover"]);
+  assert.deepEqual(refused.filter((r) => !expected.has(r)), [], "only the deliberate wrong PINs were refused");
+  console.log("e2e flow passed: setup, review, final check, keep/remove, add missed, report, approve, download with header, " +
+    "report PDF, copy, restore, lock/unlock, PIN lock, settings, delete patient, recovery, discard");
 } finally {
   await browser.close();
   child.kill();

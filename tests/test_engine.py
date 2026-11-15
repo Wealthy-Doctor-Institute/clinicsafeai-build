@@ -2,12 +2,14 @@
 
 import copy
 import hashlib
+import re
 
 import pytest
 
 from contracts import CATEGORIES, CanonicalDocument, ContentUnit, Locator, PrivacyEngine
 from deid import __version__
 from deid.engine import ClinicPrivacyEngine
+from deid.recognizers import _STATE_ABBR
 from deid.vault import InMemoryTokenVault
 from deid.vault.tokens import TOKEN_RE
 
@@ -128,9 +130,13 @@ def test_r2_6_verifier_finding_becomes_a_review_item_with_original_offsets(engin
     assert line[item.start:item.end] == "(419) 555-0182"
     assert result.gate == "REVIEW" and result.gate_reasons == {"verifier": 1}
     assert "555-0182" not in joined(result) and "[PHONE]" in joined(result)
+    # Keeping it does not let it through: the download re-scan would find the same number (R5.4,
+    # D-22), so the item stays in review with the reason final_check and stays hidden.
     kept = engine.apply_decision(result, item.finding_id, "keep")
-    assert "(419) 555-0182" in joined(kept) and "Maria" not in joined(kept)
-    assert kept.gate == "PASS" and len(kept.findings) == len(result.findings)     # not reported again
+    again = next(f for f in kept.findings if f.finding_id == item.finding_id)
+    assert (again.status, again.review_reason) == ("review", "final_check")
+    assert "555-0182" not in joined(kept) and "Maria" not in joined(kept)
+    assert kept.gate == "REVIEW" and len(kept.findings) == len(result.findings)   # not reported twice
 
 
 def test_decisions_are_limited_to_review_items_and_known_actions(engine):
@@ -196,3 +202,208 @@ def test_forget_drops_the_job(engine):
     engine.forget(doc.job_id)
     with pytest.raises(ValueError):
         engine.apply_decision(result, result.findings[0].finding_id, "keep")
+
+
+# -- found with the models in the end-to-end test of patients.csv (R3.3, R5.4, Safe Harbor (C)) --------
+def _csv_doc():
+    from contracts import CanonicalDocument, ContentUnit, Locator
+    rows = [["MRN", "Name", "Email", "Member ID", "Visit year"], ["4482913", "Maria Gonzalez", "m@example.org", "XKP884213907", "1961"]]
+    units = [ContentUnit(f"r{r}c{c}", text, Locator("csv_cell", row=r, col=c))
+             for r, row in enumerate(rows) for c, text in enumerate(row)]
+    return CanonicalDocument("job-csv", "csv", "0" * 64, units)
+
+
+def test_r3_3_a_csv_header_row_of_column_labels_is_never_replaced(monkeypatch):
+    from deid.pipeline import Span
+    engine = ClinicPrivacyEngine(vault=InMemoryTokenVault(), engines=("rules",), verify_engines=())
+    real = engine._deid.detect_with_review
+
+    def eager(text):                          # a model that tags every word, header labels included
+        spans, review = real(text)
+        if text in ("Email", "Name"):
+            spans = [Span(0, len(text), "EMAIL" if text == "Email" else "PATIENT", 0.9, {"gliner2"}, {"gliner2": 0.9})]
+        if text == "Member ID":
+            review = [{"kind": "near_miss", "entity": "HEALTH_PLAN", "start": 0, "end": 9, "score": 0.2,
+                       "sources": ["gliner2"]}]
+        return spans, review
+
+    monkeypatch.setattr(engine._deid, "detect_with_review", eager)
+    result = engine.process_document(_csv_doc())
+    header = {f"r0c{c}" for c in range(5)}
+    assert not [f for f in result.findings if f.unit_id in header]
+    assert [result.redacted_units[u] for u in sorted(header)] == ["MRN", "Name", "Email", "Member ID", "Visit year"]
+
+
+def test_a_header_cell_that_is_not_a_column_label_is_still_checked(monkeypatch):
+    from contracts import CanonicalDocument, ContentUnit, Locator
+    engine = ClinicPrivacyEngine(vault=InMemoryTokenVault(), engines=("rules",), verify_engines=())
+    units = [ContentUnit("r0c0", "Patient: Maria Gonzalez", Locator("csv_cell", row=0, col=0))]
+    result = engine.process_document(CanonicalDocument("job-h", "csv", "0" * 64, units))
+    assert "Maria" not in result.redacted_units["r0c0"]
+
+
+def test_r5_4_rescan_allows_the_safe_harbor_zip3_and_90_plus(monkeypatch):
+    """Found with the models: OpenMed tagged "087" of "VT 087**" as a ZIP (or a vehicle number) in
+    13 of 40 synthetic downloads, so a correctly reviewed file could never be saved. The three-digit
+    ZIP the rule leaves, and "90+", are permitted (Safe Harbor B and C); anything else is still found."""
+    engine = ClinicPrivacyEngine(vault=InMemoryTokenVault(), engines=("rules",), verify_engines=())
+    text = ("[CITY-5T3NFQ], VT 087**\n[CITY-B99GC1], IA 824**\nRestricted area 000**\n"
+            "Age 90+\nRoom 412\nOld form 036**\nCode 5519**7\n")
+
+    def residual(t, protected):               # a verifier that tags every 2-3 digit number, as OpenMed did
+        import re
+        return [{"start": m.start(), "end": m.end(), "entity": "VEHICLE" if m.group() == "824" else "ZIP",
+                 "score": 0.41, "engine": "openmed"} for m in re.finditer(r"\d{2,4}\+?", t)
+                if not any(a <= m.start() < b for a, b in protected)]     # tokens are protected
+
+    monkeypatch.setattr(engine._deid, "residual", residual)
+    found = [text[f.start:f.end] for f in engine.rescan_export(text.encode())]
+    assert found == ["412", "036", "5519"]
+
+
+def test_r5_4_rescan_allows_a_state_after_an_address_token(monkeypatch):
+    """Found with the models: OpenMed tagged the state in "[CITY-JAW0M4], AL" as a person. A state
+    kept after an address token is permitted; the same letters elsewhere (initials) are still found."""
+    engine = ClinicPrivacyEngine(vault=InMemoryTokenVault(), engines=("rules",), verify_engines=())
+    text = "[CITY-JAW0M4], AL [PHONE-2VVVP6]\n[CITY-5T3NFQ], VT 087**\nSeen by AL today.\nZZ 123\n"
+
+    def residual(t, protected):               # a verifier that tags every two-capital word as a person
+        import re
+        return [{"start": m.start(), "end": m.end(), "entity": "PERSON", "score": 0.52, "engine": "openmed"}
+                for m in re.finditer(r"\b[A-Z]{2}\b", t) if not any(a <= m.start() < b for a, b in protected)]
+
+    monkeypatch.setattr(engine._deid, "residual", residual)
+    found = [(text[f.start:f.end], f.start) for f in engine.rescan_export(text.encode())]
+    assert found == [("AL", text.index("Seen by AL") + 8), ("ZZ", text.index("ZZ"))]
+
+
+def test_r5_4_rescan_allows_a_field_label_before_a_token(monkeypatch):
+    """Found with the models: OpenMed tagged "MRN" in "MRN [MRN-QXV8ZA]" as an ID number. A field label
+    right before a code is not an identifier; a label before an unreplaced value is still found."""
+    engine = ClinicPrivacyEngine(vault=InMemoryTokenVault(), engines=("rules",), verify_engines=())
+    text = "(DOB 1941, MRN [MRN-QXV8ZA]) Phone: [PHONE-2VVVP6]\nMRN 4482913\nMRN\n"
+
+    def residual(t, protected):               # a verifier that tags every label as an ID
+        import re
+        return [{"start": m.start(), "end": m.end(), "entity": "ID", "score": 0.44, "engine": "openmed"}
+                for m in re.finditer(r"\b(?:MRN|Phone)\b", t) if not any(a <= m.start() < b for a, b in protected)]
+
+    monkeypatch.setattr(engine._deid, "residual", residual)
+    found = [(text[f.start:f.end], f.start) for f in engine.rescan_export(text.encode())]
+    assert found == [("MRN", text.index("MRN 44")), ("MRN", text.rindex("MRN"))]
+
+
+def test_r5_3_second_check_does_not_ask_about_a_field_label_before_a_code(engine, monkeypatch):
+    """Found with the models: OpenMed tagged the "MRN" label in the redacted text in 9 of 80 synthetic
+    notes, so the physician was asked about a label. The same rule as the download re-scan applies."""
+    def residual(t, protected):               # a verifier that tags every "MRN" and every "Gout"
+        import re
+        return [{"start": m.start(), "end": m.end(), "entity": "ID", "score": 0.44, "engine": "openmed"}
+                for m in re.finditer(r"\b(?:MRN|Gout)\b", t) if not any(a <= m.start() < b for a, b in protected)]
+
+    monkeypatch.setattr(engine._deid, "residual", residual)
+    result = engine.process_document(make_doc(["Patient: Maria Gonzalez  MRN: 4482913", "Gout flare."]))
+    units = {u: t for u, t in zip(("u0000", "u0001"), ["Patient: Maria Gonzalez  MRN: 4482913", "Gout flare."])}
+    asked = [units[f.unit_id][f.start:f.end] for f in result.findings if f.review_reason == "verifier"]
+    assert asked == ["Gout"]
+
+
+def test_r2_4_clinical_abbreviations_are_not_replaced(engine, monkeypatch):
+    """Found with the models: GLiNER2 tagged "HPI" (20 of 80 synthetic notes) and "CBC" as an
+    organization and replaced them, which takes clinical meaning out of the AI-ready file. Common
+    clinical abbreviations and section headings are never identifiers; a real name still is."""
+    from presidio_analyzer import RecognizerResult
+
+    import deid.pipeline as pipeline
+    real = pipeline.raw_results
+
+    def with_model(analyzer, text):           # what GLiNER2 reported, on top of the rules
+        out = list(real(analyzer, text))
+        for word in ("HPI", "CBC", "RHEUMATOLOGY", "Lakeview Rheumatology Associates"):
+            if (i := text.find(word)) >= 0:
+                out.append(RecognizerResult("ORGANIZATION", i, i + len(word), 0.91,
+                                            recognition_metadata={"engine": "gliner2"}))
+        return out
+
+    monkeypatch.setattr(pipeline, "raw_results", with_model)
+    lines = ["RHEUMATOLOGY PROGRESS NOTE", "HPI: joint pain improving.",
+             "Plan: recheck CBC in 8 weeks.", "Seen at Lakeview Rheumatology Associates."]
+    result = engine.process_document(make_doc(lines))
+    out = joined(result)
+    assert "HPI:" in out and "recheck CBC in" in out and out.startswith("RHEUMATOLOGY PROGRESS NOTE")
+    assert "Lakeview" not in out
+
+
+def test_r2_4_clinical_terms_hold_no_state_or_common_name():
+    from deid.taxonomy import CLINICAL_TERMS
+    states = set(re.findall(r"[A-Z]{2}", _STATE_ABBR))
+    assert not {t.upper() for t in CLINICAL_TERMS} & states
+    assert all(t == t.strip() and t for t in CLINICAL_TERMS)
+    assert {"hpi", "cbc"} <= {t.lower() for t in CLINICAL_TERMS}
+    assert all(len(t) >= 3 for t in CLINICAL_TERMS), "two letters can be someone's initials"
+    assert not {t.lower() for t in CLINICAL_TERMS} & {"baker", "heberden", "bouchard"}, "eponyms are surnames"
+
+
+def test_r5_4_a_street_address_does_not_run_across_lines(engine):
+    """Found in the end-to-end test with a synthetic referral letter: the street rule read
+    "2025<blank line>Dear Dr." as a house number and a street ending in "Dr.", so the download of a
+    correctly reviewed letter was stopped. An address line no longer runs across a line break."""
+    assert engine.rescan_export(b"2025\n\nDear Dr. [DOCTOR-KSV0W3],\nThanks.\n") == []
+    found = engine.rescan_export(b"Lives at 12 Oak Dr. now\n30824 Thomas Crest Suite 821\n")
+    assert [f.category for f in found] == ["STREET", "STREET"]
+
+
+def _verifier_tags(engine, monkeypatch, *words):
+    """A verifier that tags the given words wherever they are not protected (as OpenMed did)."""
+    def residual(t, protected):
+        return [{"start": m.start(), "end": m.end(), "entity": "PERSON", "score": 0.6, "engine": "openmed"}
+                for w in words for m in re.finditer(rf"\b{re.escape(w)}\b", t)
+                if not any(a <= m.start() < b for a, b in protected)]
+    monkeypatch.setattr(engine._deid, "residual", residual)
+
+
+def test_r5_4_a_kept_item_the_final_check_still_finds_goes_back_to_review(engine, monkeypatch):
+    """D-22. Keeping "Heberden" let the file be approved, then the download re-scan (R5.4) stopped it
+    without saying which text. The second check now runs on kept text as the download check does:
+    the item stays in review with the reason final_check, so the file is never approved with it."""
+    _verifier_tags(engine, monkeypatch, "Heberden")
+    lines = ["Patient: Maria Gonzalez  MRN: 4482913", "History is notable for Heberden nodes."]
+    result = engine.process_document(make_doc(lines))
+    item = next(f for f in result.findings if f.review_reason == "verifier")
+    assert lines[item.unit_id == "u0001"][item.start:item.end] == "Heberden"
+
+    kept = engine.apply_decision(result, item.finding_id, "keep")
+    again = next(f for f in kept.findings if f.finding_id == item.finding_id)
+    assert (again.status, again.review_reason) == ("review", "final_check")
+    assert kept.gate == "REVIEW" and kept.gate_reasons == {"final_check": 1}
+    assert "Heberden" not in joined(kept)                    # shown as a tag until decided
+
+    removed = engine.apply_decision(kept, item.finding_id, "remove")
+    assert removed.gate == "PASS" and "Heberden" not in joined(removed)
+    assert engine.rescan_export(joined(removed).encode()) == []
+
+
+def test_r2_6_a_kept_item_the_final_check_does_not_find_stays_kept(engine, monkeypatch):
+    _verifier_tags(engine, monkeypatch, "Heberden")
+    result = engine.process_document(make_doc(["History is notable for Heberden nodes."]))
+    item = next(f for f in result.findings if f.review_reason == "verifier")
+    _verifier_tags(engine, monkeypatch)                      # the check no longer reports it
+    kept = engine.apply_decision(result, item.finding_id, "keep")
+    assert next(f for f in kept.findings if f.finding_id == item.finding_id).status == "kept_by_user"
+    assert kept.gate == "PASS" and "Heberden" in joined(kept)
+
+
+def test_r5_4_rescan_allows_a_bare_year_unless_it_points_to_an_age_over_89(monkeypatch):
+    from datetime import date
+    engine = ClinicPrivacyEngine(vault=InMemoryTokenVault(), engines=("rules",), verify_engines=())
+    old = date.today().year - 95
+    text = f"[MRN-H2WKR1],[PATIENT-BX7805],1961,{old},Gout\n"
+
+    def residual(t, protected):               # a verifier that tags every 4-digit number
+        import re
+        return [{"start": m.start(), "end": m.end(), "entity": "ID", "score": 0.37, "engine": "openmed"}
+                for m in re.finditer(r"\b\d{4}\b", t)]
+
+    monkeypatch.setattr(engine._deid, "residual", residual)
+    found = engine.rescan_export(text.encode())
+    assert [text[f.start:f.end] for f in found] == [str(old)]
