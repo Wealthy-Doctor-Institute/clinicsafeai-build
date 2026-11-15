@@ -40,6 +40,8 @@ const FORMATS: Record<string, [string, string][]> = {
 };
 
 /** Same table row: cells of one spreadsheet row, or of one row of a Word table. */
+const STEPS = ["Check", "Approve", "Share"];
+
 function sameRow(a: UnitView, b: UnitView): boolean {
   const x = a.locator;
   const y = b.locator;
@@ -244,8 +246,15 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
         <button className="link" onClick={() => onClose(false)}>← All files</button>
         <div className="title">
           <strong title="Shown only on this computer">{fileName}</strong>
-          <span className="muted"> · {job.source_type.toUpperCase()}</span>
+          <span className="chip">{job.source_type.toUpperCase()}</span>
         </div>
+        <ol className="stepper" aria-label="Progress">
+          {STEPS.map((name, i) => {
+            const at = job.state === "BLOCKED" ? 0 : job.state === "EXPORTED" ? 3 : approved ? 2 : job.gate === "PASS" ? 1 : 0;
+            const tone = job.state === "BLOCKED" && i === 0 ? "stopped" : i < at ? "done" : i === at ? "now" : "";
+            return <li key={name} className={tone} aria-current={i === at ? "step" : undefined}><span className="n">{tone === "done" ? "✓" : i + 1}</span>{name}</li>;
+          })}
+        </ol>
         <span className={`badge ${gate.tone}`}>{approved ? (job.state === "EXPORTED" ? "Downloaded" : "Approved") : gate.label}</span>
       </header>
 
@@ -275,8 +284,8 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
         ) : (
         <section className="panes" aria-label="Original and shared version side by side">
           <div className="row head">
-            <div className="cell">Original <span className="muted">(stays on this computer)</span></div>
-            <div className="cell">Version to share</div>
+            <div className="cell head-orig">Original <span className="muted">stays on this computer</span></div>
+            <div className="cell head-red">Version to share</div>
           </div>
           <div
             className="scroll"
@@ -310,12 +319,15 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
 
           <div className="card">
             <h3>Summary</h3>
+            <div className="tally">
+              <div><b>{counts.reduce((n, [, c]) => n + c, 0)}</b><span>replaced</span></div>
+              <div className={toCheck.length ? "check" : ""}><b>{toCheck.length}</b><span>to check</span></div>
+            </div>
             {counts.length === 0 ? <p className="muted">Nothing identifying was found.</p> : (
               <ul className="counts">
                 {counts.map(([f, n]) => <li key={f}><span className={`dot f-${f}`} />{FAMILY_LABEL[f]}: {n} replaced</li>)}
               </ul>
             )}
-            {toCheck.length > 0 && <p><strong>{toCheck.length}</strong> {toCheck.length === 1 ? "item needs" : "items need"} your check.</p>}
           </div>
 
           {pending && reviewing && (

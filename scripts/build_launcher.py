@@ -48,11 +48,28 @@ def main(argv=None) -> int:
         _check_models(target)
     print(f"Built {app}")
     if args.zip:
-        name = f"ClinicSafeAI-{ {'win32': 'windows', 'darwin': 'macos'}.get(sys.platform, sys.platform) }-{platform.machine().lower()}"
-        archive = shutil.make_archive(str(DIST / name), "zip", root_dir=DIST,
-                                      base_dir=None if sys.platform == "darwin" else app.name)
+        system = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+        name = f"ClinicSafeAI-{system}-{platform.machine().lower()}"
+        if sys.platform == "darwin":
+            archive = _zip_mac(app, DIST / "models" if args.models else None, DIST / f"{name}.zip")
+        else:
+            archive = shutil.make_archive(str(DIST / name), "zip", root_dir=DIST, base_dir=app.name)
         print(f"Packed {archive}")
     return 0
+
+
+def _zip_mac(app: Path, models: Path | None, archive: Path) -> Path:
+    """ditto keeps the symbolic links inside the .app bundle (a plain zip would copy every file
+    twice) and packs ClinicSafeAI.app with the models folder next to it."""
+    stage = DIST / "ClinicSafeAI-macos"           # not dist/ClinicSafeAI, which PyInstaller uses
+    shutil.rmtree(stage, ignore_errors=True)
+    stage.mkdir()
+    subprocess.run(["ditto", str(app), str(stage / app.name)], check=True)
+    if models is not None:
+        subprocess.run(["ditto", str(models), str(stage / "models")], check=True)
+    archive.unlink(missing_ok=True)
+    subprocess.run(["ditto", "-c", "-k", "--keepParent", str(stage), str(archive)], check=True)
+    return archive
 
 
 def _check_models(folder: Path) -> None:
