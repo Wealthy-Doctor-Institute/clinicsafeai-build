@@ -228,6 +228,13 @@ class ClinicPrivacyEngine:
         self._refresh(job, result.job_id, findings, changed, redacted)
         return self._result(job, result.job_id, findings, redacted)
 
+    def warm_up(self) -> None:
+        """Load every detector and the second check once on a fixed synthetic sentence, so the first
+        file does not wait for the models (launcher start-up, R1.2). Issues no code and keeps nothing."""
+        text = "Synthetic warm-up note: Jane Roe, seen 01/02/2020 at Springfield General Hospital."
+        self._deid.detect_with_review(text)
+        self._deid.residual(text, [])
+
     def rescan_export(self, data: bytes) -> list[Finding]:
         try:
             text = data.decode("utf-8")

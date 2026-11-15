@@ -1,0 +1,71 @@
+"""Build the one-click launcher with PyInstaller (MVP plan; spec section 12).
+
+    python scripts/build_launcher.py                     # dist/ClinicSafeAI (Windows) or dist/ClinicSafeAI.app (macOS)
+    python scripts/build_launcher.py --models models     # also copy the checked model folder next to the app
+    python scripts/build_launcher.py --zip               # and pack dist/ClinicSafeAI-<system>.zip for hand-over
+
+Needs requirements-build.txt and the review screen built (cd app/ui && npm ci && npm run build).
+Build on the system the app is for: PyInstaller does not cross-build (Windows on Windows, macOS on
+macOS). The models are copied, never downloaded, and the copy is checked against MANIFEST.json the
+same way the app checks it at start-up.
+"""
+
+from __future__ import annotations
+
+import argparse
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = ROOT / "app" / "launcher" / "clinicsafeai.spec"
+DIST = ROOT / "dist"
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--models", help="model folder with MANIFEST.json to place next to the app")
+    parser.add_argument("--zip", action="store_true", help="pack the app (and models) into one zip file")
+    args = parser.parse_args(argv)
+
+    if not (ROOT / "app" / "ui" / "dist" / "index.html").is_file():
+        print("Build the review screen first: cd app/ui && npm ci && npm run build", file=sys.stderr)
+        return 2
+    if args.models and not (Path(args.models) / "MANIFEST.json").is_file():
+        print(f"No MANIFEST.json in {args.models}; run scripts/fetch_models.py first.", file=sys.stderr)
+        return 2
+    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", str(DIST),
+                    "--workpath", str(ROOT / "build" / "pyinstaller"), str(SPEC)], check=True, cwd=ROOT)
+
+    app = DIST / ("ClinicSafeAI.app" if sys.platform == "darwin" else "ClinicSafeAI")
+    folder = DIST if sys.platform == "darwin" else app            # where the models folder goes
+    if args.models:
+        target = folder / "models"
+        shutil.rmtree(target, ignore_errors=True)
+        shutil.copytree(args.models, target, ignore=shutil.ignore_patterns(".cache", "*.lock"))
+        _check_models(target)
+    print(f"Built {app}")
+    if args.zip:
+        name = f"ClinicSafeAI-{ {'win32': 'windows', 'darwin': 'macos'}.get(sys.platform, sys.platform) }-{platform.machine().lower()}"
+        archive = shutil.make_archive(str(DIST / name), "zip", root_dir=DIST,
+                                      base_dir=None if sys.platform == "darwin" else app.name)
+        print(f"Packed {archive}")
+    return 0
+
+
+def _check_models(folder: Path) -> None:
+    """The same SHA-256 check the app runs before it loads a model (deid/models.py)."""
+    sys.path.insert(0, str(ROOT))
+    from deid import models
+
+    for entry in models._entries(folder / models.MANIFEST_NAME):
+        path = Path(str(entry.get("path", "")))
+        if path.name and (folder / path.name).is_dir():
+            models.verify_model_dir(str(folder / path.name))
+    print(f"Models checked against {folder / models.MANIFEST_NAME}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

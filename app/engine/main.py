@@ -39,7 +39,7 @@ from starlette.staticfiles import StaticFiles
 from deid import audit
 
 from . import launch
-from .auth import authorized, new_token
+from .auth import authorized
 from .registry import Registry
 from .service import MEDIA_TYPES, EngineService, Problem
 
@@ -337,11 +337,12 @@ class _Server(uvicorn.Server):
         super().__init__(config)
         self._token, self._out, self._ui, self._open = token, out, ui, open_browser
         self.ready = threading.Event()
+        self.port = 0
 
     async def startup(self, sockets=None) -> None:
         await super().startup(sockets=sockets)
-        port = self.servers[0].sockets[0].getsockname()[1]
-        launch.announce(port, self._token, out=self._out, ui=self._ui, open_browser=self._open)
+        self.port = self.servers[0].sockets[0].getsockname()[1]
+        launch.announce(self.port, self._token, out=self._out, ui=self._ui, open_browser=self._open)
         self.ready.set()
 
 
@@ -378,35 +379,23 @@ def _arguments(argv=None) -> argparse.Namespace:
 
 
 def run(argv=None) -> None:
-    """Desktop entry point: `python -m app.engine [setup] [--ui]`. Verifies the models, then serves
-    with the vault locked; the review screen sets it up or unlocks it (/v1/vault, contract 0.2.0)."""
-    from deid import models
-    from deid.engine import ClinicPrivacyEngine
-    from deid.vault.access import DesktopVault
-    from deid.vault.keys import KeyringKeyStore, KeyStoreUnavailable
+    """Desktop entry point: `python -m app.engine [setup] [--ui]`. Checks the disk (R1.6) and the
+    models, then serves with the vault locked; the review screen sets it up or unlocks it (/v1/vault,
+    contract 0.2.0). The one-click launcher (app/launcher) starts the same engine through
+    app.engine.desktop."""
+    from .desktop import StartError, build, open_vault
 
     args = _arguments(argv)
     try:
-        access = DesktopVault(launch.vault_path(), KeyringKeyStore())
-    except KeyStoreUnavailable:
-        print("Engine not started: this computer's key store is not available.", file=sys.stderr)
-        raise SystemExit(3) from None
-    if args.command == "setup":
-        launch.setup(access)
-        return
-    if args.ui and not (UI_DIST / "index.html").is_file():
-        print("Engine not started: the review screen is not built. Run `npm ci && npm run build` in app/ui.",
-              file=sys.stderr)
-        raise SystemExit(3)
+        if args.command == "setup":
+            access = open_vault()
+            launch.setup(access)
+            return
+        desk = build(ui=args.ui)
+    except StartError as exc:
+        print(exc.message, file=sys.stderr)
+        raise SystemExit(exc.code) from None
     try:
-        engine = ClinicPrivacyEngine(vault=access)  # refuses to start if a model cannot be verified
-    except models.ModelIntegrityError as exc:      # names model files only, never document content
-        print(f"Engine not started: {exc}", file=sys.stderr)
-        raise SystemExit(3) from None
-    token = new_token()
-    app = create_app(engine=engine, vault=access, registry=default_registry(), token=token, vault_access=access,
-                     models_verified=models.all_verified, ui_dir=UI_DIST if args.ui else None)
-    try:
-        serve(app, token, ui=args.ui, open_browser=args.ui and not args.no_browser)
+        serve(desk.app, desk.token, ui=args.ui, open_browser=args.ui and not args.no_browser)
     finally:
-        access.lock()
+        desk.access.lock()

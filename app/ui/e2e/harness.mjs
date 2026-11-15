@@ -1,7 +1,8 @@
 // Shared set-up for the end-to-end tests: starts tests/e2e/serve_e2e.py, opens Chromium, sets up
 // the vault through the screen. Synthetic data only.
 import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,10 +16,20 @@ export const python = process.env.PYTHON ??
   join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 export const PIN = "246813";
 
+/** Starts tests/e2e/serve_e2e.py, or with E2E_APP=<path to a built ClinicSafeAI> the built app in
+ * headless mode (development key store and disk switches, a temporary home; formats.mjs only, since
+ * the built app has no test stand-ins). */
 export function startEngine(extra = []) {
-  const args = [join(root, "tests", "e2e", "serve_e2e.py"), ...(process.env.E2E_MODELS ? ["--models"] : []), ...extra];
-  const env = { ...process.env, ...(process.env.E2E_MODELS ? {} : { DEID_DEV_UNVERIFIED_MODELS: "1" }) };
-  const child = spawn(python, args, { cwd: root, env, stdio: ["ignore", "pipe", "ignore"] });
+  const built = process.env.E2E_APP;
+  if (built && extra.length) throw new Error("this test needs serve_e2e.py; run it without E2E_APP");
+  const command = built ?? python;
+  const args = built
+    ? ["--headless", "--no-browser", ...(process.env.E2E_MODELS ? [] : ["--rules-only"])]
+    : [join(root, "tests", "e2e", "serve_e2e.py"), ...(process.env.E2E_MODELS ? ["--models"] : []), ...extra];
+  const env = { ...process.env, ...(process.env.E2E_MODELS ? {} : { DEID_DEV_UNVERIFIED_MODELS: "1" }),
+    ...(built ? { DEID_DEV_MEMORY_KEYSTORE: "1", DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1",
+      CLINICSAFEAI_HOME: mkdtempSync(join(tmpdir(), "csa-home-")) } : {}) };
+  const child = spawn(command, args, { cwd: root, env, stdio: ["ignore", "pipe", "ignore"] });
   return new Promise((resolve, reject) => {
     let buf = "";
     const timer = setTimeout(() => reject(new Error("engine did not start in 180 s")), 180_000);

@@ -393,6 +393,19 @@ def test_r2_6_a_kept_item_the_final_check_does_not_find_stays_kept(engine, monke
     assert kept.gate == "PASS" and "Heberden" in joined(kept)
 
 
+def test_r1_2_warm_up_loads_the_checks_without_touching_the_vault():
+    """The launcher loads every detector once at start-up, so the first file does not wait for the
+    models. The warm-up text is fixed and synthetic, and no code is issued for it."""
+    vault = InMemoryTokenVault()
+    engine = ClinicPrivacyEngine(vault=vault, engines=("rules",), verify_engines=())
+    calls = []
+    engine._deid.detect_with_review = lambda text: calls.append(("detect", text)) or ([], [])
+    engine._deid.residual = lambda text, protected: calls.append(("check", text)) or []
+    assert engine.warm_up() is None
+    assert [c[0] for c in calls] == ["detect", "check"] and "Synthetic" in calls[0][1]
+    assert vault.restore("[PATIENT-AAAAAA]")[1] == 0                      # nothing was issued
+
+
 def test_r5_4_rescan_allows_a_bare_year_unless_it_points_to_an_age_over_89(monkeypatch):
     from datetime import date
     engine = ClinicPrivacyEngine(vault=InMemoryTokenVault(), engines=("rules",), verify_engines=())
