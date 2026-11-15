@@ -111,9 +111,19 @@ class DocumentWriter:
     def __init__(self) -> None:
         self._writers = {"md": MarkdownWriter(), "txt": TextWriter(), "csv": CsvWriter()}
 
-    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str) -> bytes:
+    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str, header: str | None = None) -> bytes:
+        """`header` (R5.5) is the caller's first line, from contracts.export_header_text(): an HTML
+        comment in Markdown, plain text in .txt, never in CSV (the columns stay as in the source)."""
         if fmt not in self._writers:
             raise ValueError("format must be md, txt or csv")
         if (fmt == "csv") != (doc.source_type == "csv"):
             raise ValueError("this format is not available for this kind of file")
-        return self._writers[fmt].write(doc, result, fmt)
+        body = self._writers[fmt].write(doc, result, fmt)
+        if header is None:
+            return body
+        if fmt == "csv":
+            raise ValueError("a CSV download has no header line")
+        if not header or "\n" in header or "\r" in header or "--" in header:
+            raise ValueError("the header must be one line of plain text")
+        line = f"<!-- {header} -->" if fmt == "md" else header
+        return (line + "\n").encode("utf-8") + body

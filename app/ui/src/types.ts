@@ -57,6 +57,51 @@ export interface Problem {
   code: string;
   message: string;
   reasons?: Record<string, number>;
+  retry_after_seconds?: number;
+}
+
+export type VaultStateName = "not_set_up" | "locked" | "unlocked";
+
+export interface VaultStatus {
+  state: VaultStateName;
+  retention_days: number | null;
+}
+
+export interface DeletedCounts {
+  documents: number;
+  tokens: number;
+  decisions: number;
+}
+
+/** contracts/schemas/report.schema.json, summary variant (no patient detail). */
+export interface Report {
+  schema_version: string;
+  variant: "summary" | "detailed";
+  document: {
+    source_type: SourceType;
+    units: number;
+    hidden_units: number;
+    processed_at: string;
+    engine_version: string;
+    models: { name: string; revision: string; sha256: string }[];
+    policy: "Safe Harbor candidate" | "Approved Safe Harbor candidate";
+  };
+  identified: {
+    safe_harbor_ref: string | null;
+    category: string;
+    count: number;
+    action: "tokenized" | "generalized" | "tagged" | "kept_permitted";
+    detectors: string[];
+  }[];
+  accuracy: {
+    benchmark: { dataset: string; strict_recall: number; precision: number; per_category: Record<string, number>; source_file: string };
+    confidence: { threshold: number; low_confidence_count: number };
+    verification: { status: GateState; reasons: Record<string, number> };
+    reviewer: { added: number; removed: number; kept: number; agreement: number | null };
+  };
+  hipaa_checks: { ref: string; name: string; state: "found_removed" | "none_detected" | "not_checkable_in_text"; count: number }[];
+  rules_applied: ("dates_to_year" | "age_over_89" | "zip3_restricted_000")[];
+  release: { gate: GateState; reviewer: string | null; approved_at: string | null; attestation: boolean };
 }
 
 export interface RestoreResult {

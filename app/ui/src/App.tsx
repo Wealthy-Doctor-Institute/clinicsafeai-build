@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { api } from "./api.ts";
+import { api, whenLocked } from "./api.ts";
 import { Help } from "./screens/Help.tsx";
 import { Home, type OpenFile } from "./screens/Home.tsx";
 import { Restore } from "./screens/Restore.tsx";
 import { Review } from "./screens/Review.tsx";
-import type { Health, Job } from "./types.ts";
+import { Settings, Setup, Unlock } from "./screens/Vault.tsx";
+import type { Health, Job, VaultStatus } from "./types.ts";
 
-type Screen = { name: "home" } | { name: "review"; jobId: string } | { name: "restore" } | { name: "help" };
+type Screen =
+  | { name: "home" } | { name: "review"; jobId: string } | { name: "restore" } | { name: "help" } | { name: "settings" };
 
 export function App({ connected }: { connected: boolean }) {
   const [screen, setScreen] = useState<Screen>({ name: "home" });
@@ -15,10 +17,27 @@ export function App({ connected }: { connected: boolean }) {
   const [health, setHealth] = useState<Health | null>(null);
   const [offline, setOffline] = useState(false);
   const [session, setSession] = useState({ reminderSeen: false, clipboardNoteSeen: false });
+  const [vault, setVault] = useState<VaultStatus | null>(null);
 
   useEffect(() => {
-    if (connected) api.health().then(setHealth, () => setOffline(true));
+    if (!connected) return;
+    api.health().then(setHealth, () => setOffline(true));
+    api.vault.status().then(setVault, () => setOffline(true));
+    whenLocked(() => {
+      setVault((v) => (v ? { ...v, state: "locked", retention_days: null } : v));
+      setScreen({ name: "home" });
+    });
   }, [connected]);
+
+  // Locking closes every screen that shows patient details; after unlocking, Files opens.
+  const lock = async () => {
+    setScreen({ name: "home" });
+    try {
+      setVault(await api.vault.lock());
+    } catch {
+      setVault((v) => (v ? { ...v, state: "locked" } : v));
+    }
+  };
 
   const updateJob = useCallback((job: Job) => {
     setFiles((fs) => fs.map((f) => (f.job.job_id === job.job_id ? { ...f, job } : f)));
@@ -33,6 +52,18 @@ export function App({ connected }: { connected: boolean }) {
     );
   }
 
+  if (offline) {
+    return (
+      <div className="page narrow">
+        <h1>ClinicSafeAI</h1>
+        <p>ClinicSafeAI is not running. Please start it again, then reload this page.</p>
+      </div>
+    );
+  }
+  if (!vault) return <div className="page narrow"><p className="muted">Starting…</p></div>;
+  if (vault.state === "not_set_up") return <Setup onDone={setVault} />;
+  if (vault.state === "locked") return <Unlock onDone={setVault} />;
+
   const open = files.find((f) => screen.name === "review" && f.job.job_id === screen.jobId);
   const nav = (s: Screen) => () => setScreen(s);
 
@@ -43,11 +74,12 @@ export function App({ connected }: { connected: boolean }) {
         <button className={screen.name === "home" || screen.name === "review" ? "on" : ""} onClick={nav({ name: "home" })}>Files</button>
         <button className={screen.name === "restore" ? "on" : ""} onClick={nav({ name: "restore" })}>Restore names</button>
         <button className={screen.name === "help" ? "on" : ""} onClick={nav({ name: "help" })}>How it works</button>
+        <button className={screen.name === "settings" ? "on" : ""} onClick={nav({ name: "settings" })}>Settings</button>
         <span className="spacer" />
         <span className="muted small">
-          {offline ? "Not running: start ClinicSafeAI again, then reload." :
-            health ? `Runs on this computer only · engine ${health.engine_version}${health.models_verified ? "" : " · checking models not verified"}` : ""}
+          {health ? `Runs on this computer only · engine ${health.engine_version}${health.models_verified ? "" : " · checking models not verified"}` : ""}
         </span>
+        <button onClick={lock}>Lock</button>
       </nav>
       <main>
         {screen.name === "home" && (
@@ -73,6 +105,7 @@ export function App({ connected }: { connected: boolean }) {
         )}
         {screen.name === "restore" && <Restore />}
         {screen.name === "help" && <Help />}
+        {screen.name === "settings" && <Settings status={vault} onChange={setVault} />}
       </main>
     </div>
   );

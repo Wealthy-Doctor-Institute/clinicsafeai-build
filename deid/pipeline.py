@@ -344,6 +344,7 @@ class Deidentifier:
         # Models run at the review floor so that below-threshold candidates can be reviewed.
         self.analyzer = _analyzer(tuple(sorted(c.engines)), floor)
         self.transformer = Transformer(c.mode, c.secret, vault=c.vault)
+        self._allow = frozenset(a.strip().lower() for a in c.allow_list)
         self._residual_analyzer = _analyzer(("rules",), 0.5) if c.residual_scan else None
         unknown = set(c.verify_engines) - set(ENGINES)
         if unknown:
@@ -355,7 +356,7 @@ class Deidentifier:
     def _candidates(self, analyzer, text: str, floor: float) -> tuple[list[Span], list[Span], list[dict]]:
         """Returns (candidates, lowercase_names, detector_errors). Lower-case name spans are kept
         apart: they are never auto-transformed, but always reviewed, whatever their score."""
-        allow = {a.strip().lower() for a in self.config.allow_list}
+        allow = self._allow
         out, lower, errors = [], [], []
         for r in raw_results(analyzer, text):
             eng = _engine_of(r)
@@ -451,6 +452,8 @@ class Deidentifier:
             if not any(ch.isalnum() for ch in outside):
                 continue
             frag = output[s:e]
+            if outside.strip().lower() in self._allow:
+                continue                  # the same allow list as detection (clinical abbreviations)
             if not _plausible(ent, outside.strip(), allow_lower=ent in _NAME_TYPES):
                 continue
             if ent == "AGE" and (m := re.search(r"\d+", frag)) and int(m.group()) <= 89:
@@ -553,7 +556,8 @@ def link_names(text: str, spans: list[Span], review: list[dict]) -> tuple[list[S
     spans, kept_review = list(spans), []
     for r in review:                         # a model's low-confidence guess on a known name part
         value = text[r["start"]:r["end"]]
-        key = index.owner(r["entity"], value) if r["entity"] in _NAME_TYPES and promotable(value) else None
+        weak = r["entity"] in _NAME_TYPES and promotable(value, text, r["start"])
+        key = index.owner(r["entity"], value) if weak else None
         if key is None:
             kept_review.append(r)
             continue

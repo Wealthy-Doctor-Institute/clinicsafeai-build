@@ -1,0 +1,260 @@
+import { useState, type FormEvent } from "react";
+
+import { api, ApiError } from "../api.ts";
+import type { VaultStatus } from "../types.ts";
+
+// R7.3, R7.5, spec 9.4: first-run setup, unlock with the PIN, recovery with the passphrase.
+// PINs and the passphrase live in component state only while the form is open.
+
+const PIN_MIN = 6;
+const PIN_MAX = 64;
+
+function message(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.code === "pin_locked" && e.retryAfter) {
+      const minutes = Math.max(1, Math.ceil(e.retryAfter / 60));
+      return `Too many wrong PINs. Please wait ${minutes} minute${minutes === 1 ? "" : "s"}, then try again.`;
+    }
+    return e.message;
+  }
+  return "Something went wrong. Please try again.";
+}
+
+export function Setup({ onDone }: { onDone: (status: VaultStatus) => void }) {
+  const [pin, setPin] = useState("");
+  const [again, setAgain] = useState("");
+  const [days, setDays] = useState("365");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [passphrase, setPassphrase] = useState<string | null>(null);
+  const [status, setStatus] = useState<VaultStatus | null>(null);
+  const [stored, setStored] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (pin.length < PIN_MIN || pin.length > PIN_MAX) return setError(`Please choose a PIN of ${PIN_MIN} to ${PIN_MAX} characters.`);
+    if (pin !== again) return setError("The two PINs do not match.");
+    const n = Number(days);
+    if (!Number.isInteger(n) || n < 1) return setError("Please enter how many days to keep records: a whole number, 1 or more.");
+    setBusy(true);
+    try {
+      const out = await api.vault.setup(pin, n);
+      setPassphrase(out.recovery_passphrase);
+      setStatus(out.vault);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setPin("");
+      setAgain("");
+      setBusy(false);
+    }
+  };
+
+  if (passphrase && status) {
+    return (
+      <div className="page narrow">
+        <h1>Save your recovery passphrase</h1>
+        <p>
+          If you forget your PIN or move to a new computer, this passphrase is the only way to restore names from
+          earlier files. It is shown only now. Write it down and keep it somewhere safe, away from this computer.
+        </p>
+        <p className="passphrase" aria-label="Recovery passphrase">{passphrase}</p>
+        <label className="check">
+          <input type="checkbox" checked={stored} onChange={(e) => setStored(e.target.checked)} />
+          I have stored the recovery passphrase somewhere safe.
+        </label>
+        <button className="primary wide" disabled={!stored} onClick={() => { setPassphrase(null); onDone(status); }}>
+          Continue
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <form className="page narrow" onSubmit={submit}>
+      <h1>Set up ClinicSafeAI</h1>
+      <p className="muted">
+        Original names and their codes are kept encrypted on this computer only. Choose a PIN to open them, and how
+        long to keep them.
+      </p>
+      <label className="block">
+        Choose a PIN ({PIN_MIN} or more characters)
+        <input type="password" autoComplete="new-password" value={pin} onChange={(e) => setPin(e.target.value)} />
+      </label>
+      <label className="block">
+        Enter the PIN again
+        <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+      </label>
+      <label className="block">
+        Keep originals and codes for (days)
+        <input type="number" min={1} step={1} value={days} onChange={(e) => setDays(e.target.value)} />
+      </label>
+      {error && <div className="banner stop" role="alert">{error}</div>}
+      <button className="primary wide" type="submit" disabled={busy}>Set up</button>
+    </form>
+  );
+}
+
+export function Unlock({ onDone }: { onDone: (status: VaultStatus) => void }) {
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [recovering, setRecovering] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      onDone(await api.vault.unlock(pin));
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setPin("");
+      setBusy(false);
+    }
+  };
+
+  if (recovering) return <Recover onDone={onDone} onCancel={() => setRecovering(false)} />;
+  return (
+    <form className="page narrow" onSubmit={submit}>
+      <h1>ClinicSafeAI is locked</h1>
+      <p className="muted">Enter your PIN to open files and restore names.</p>
+      <label className="block">
+        PIN
+        <input type="password" autoComplete="current-password" autoFocus value={pin} onChange={(e) => setPin(e.target.value)} />
+      </label>
+      {error && <div className="banner stop" role="alert">{error}</div>}
+      <button className="primary wide" type="submit" disabled={busy || !pin}>Unlock</button>
+      <p><button type="button" className="link" onClick={() => setRecovering(true)}>Forgot your PIN, or new computer?</button></p>
+    </form>
+  );
+}
+
+function Recover({ onDone, onCancel }: { onDone: (status: VaultStatus) => void; onCancel: () => void }) {
+  const [passphrase, setPassphrase] = useState("");
+  const [pin, setPin] = useState("");
+  const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (pin.length < PIN_MIN || pin.length > PIN_MAX) return setError(`Please choose a PIN of ${PIN_MIN} to ${PIN_MAX} characters.`);
+    if (pin !== again) return setError("The two PINs do not match.");
+    setBusy(true);
+    try {
+      onDone(await api.vault.recover(passphrase.trim(), pin));
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="page narrow" onSubmit={submit}>
+      <h1>Use your recovery passphrase</h1>
+      <p className="muted">Enter the passphrase you saved at setup, then choose a new PIN.</p>
+      <label className="block">
+        Recovery passphrase
+        <input type="password" autoComplete="off" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
+      </label>
+      <label className="block">
+        New PIN
+        <input type="password" autoComplete="new-password" value={pin} onChange={(e) => setPin(e.target.value)} />
+      </label>
+      <label className="block">
+        Enter the new PIN again
+        <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+      </label>
+      {error && <div className="banner stop" role="alert">{error}</div>}
+      <div className="actions">
+        <button className="primary" type="submit" disabled={busy || !passphrase}>Recover</button>
+        <button type="button" onClick={onCancel}>Back</button>
+      </div>
+    </form>
+  );
+}
+
+/** R7.4: change the PIN, the retention period, and delete one patient's records. */
+export function Settings({ status, onChange }: { status: VaultStatus; onChange: (s: VaultStatus) => void }) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [days, setDays] = useState(String(status.retention_days ?? ""));
+  const [patient, setPatient] = useState("");
+  const [patientPin, setPatientPin] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (work: () => Promise<string>) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      setNotice(await work());
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="page narrow settings">
+      <h1>Settings</h1>
+      {error && <div className="banner stop" role="alert">{error}</div>}
+      {notice && <div className="banner ok" role="status">{notice}</div>}
+
+      <section className="card">
+        <h3>Change PIN</h3>
+        <label className="block">Current PIN<input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} /></label>
+        <label className="block">New PIN (6 or more characters)<input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></label>
+        <button className="primary" disabled={busy || !current || !next} onClick={() => run(async () => {
+          onChange(await api.vault.changePin(current, next));
+          setCurrent("");
+          setNext("");
+          return "Your PIN was changed.";
+        })}>Change PIN</button>
+      </section>
+
+      <section className="card">
+        <h3>How long to keep records</h3>
+        <p className="muted small">Originals and codes not used for this many days are deleted automatically, once a day.</p>
+        <label className="block">Days<input type="number" min={1} step={1} value={days} onChange={(e) => setDays(e.target.value)} /></label>
+        <button className="primary" disabled={busy} onClick={() => run(async () => {
+          const s = await api.vault.retention(Number(days));
+          onChange(s);
+          return `Records are now kept for ${s.retention_days} days.`;
+        })}>Save</button>
+      </section>
+
+      <section className="card">
+        <h3>Delete one patient's records</h3>
+        <p className="muted small">
+          Enter the patient's code, for example [PATIENT-7K3Q9F]. The files and codes that belong to this patient are
+          deleted from this computer. This cannot be undone.
+        </p>
+        <label className="block">Patient code<input value={patient} onChange={(e) => { setPatient(e.target.value); setConfirmDelete(false); }} spellCheck={false} /></label>
+        <label className="block">PIN<input type="password" autoComplete="current-password" value={patientPin} onChange={(e) => setPatientPin(e.target.value)} /></label>
+        <label className="check">
+          <input type="checkbox" checked={confirmDelete} onChange={(e) => setConfirmDelete(e.target.checked)} />
+          I understand this permanently deletes this patient's stored records.
+        </label>
+        <button className="danger-btn" disabled={busy || !patient.trim() || !patientPin || !confirmDelete} onClick={() => run(async () => {
+          const counts = await api.vault.deletePatient(patient.trim(), patientPin);
+          setPatient("");
+          setPatientPin("");
+          setConfirmDelete(false);
+          return counts.tokens === 0 && counts.documents === 0
+            ? "No records were found for that code."
+            : `Deleted: ${counts.documents} file record(s) and ${counts.tokens} code(s).`;
+        })}>Delete records</button>
+      </section>
+    </div>
+  );
+}

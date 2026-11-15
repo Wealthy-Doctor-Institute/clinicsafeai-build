@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api, ApiError } from "../api.ts";
+import { api, ApiError, saveFile } from "../api.ts";
 import { Marked } from "../components/Marked.tsx";
+import { ReportView } from "../components/ReportView.tsx";
 import {
   ADDABLE, AI_REMINDER, ATTESTATION, categoryLabel, family, FAMILY_LABEL, GATE, locatorLabel, reasonWording,
-  reviewWording, STATUS_WORDING, type Family,
+  FINAL_CHECK, reviewWording, STATUS_WORDING, type Family,
 } from "../labels.ts";
 import { sliceCodePoints, trimSelection, utf16ToCodePoints } from "../text.ts";
-import type { Highlight, Job, UnitView } from "../types.ts";
+import type { Highlight, Job, Report, UnitView } from "../types.ts";
 
 interface Props {
   jobId: string;
@@ -38,13 +39,21 @@ const FORMATS: Record<string, [string, string][]> = {
   csv: [["csv", "Spreadsheet (.csv)"]],
 };
 
-/** Rows of the side-by-side view: one per text block, or one per spreadsheet row. */
+/** Same table row: cells of one spreadsheet row, or of one row of a Word table. */
+function sameRow(a: UnitView, b: UnitView): boolean {
+  const x = a.locator;
+  const y = b.locator;
+  if (x.kind === "csv_cell" && y.kind === "csv_cell") return x.row === y.row;
+  return x.kind === "docx_part" && y.kind === "docx_part" && x.part === y.part && x.table != null &&
+    x.table === y.table && x.row != null && x.row === y.row;
+}
+
+/** Rows of the side-by-side view: one per text block, or one per table row. */
 function groupUnits(units: UnitView[]): { key: string; label: string; units: UnitView[] }[] {
   const rows: { key: string; label: string; units: UnitView[] }[] = [];
   for (const u of units) {
     const last = rows[rows.length - 1];
-    if (u.locator.kind === "csv_cell" && last?.units[0]?.locator.kind === "csv_cell" &&
-        last.units[0].locator.row === u.locator.row) {
+    if (last && sameRow(last.units[0], u)) {
       last.units.push(u);
     } else {
       rows.push({ key: u.unit_id, label: locatorLabel(u.locator), units: [u] });
@@ -81,6 +90,8 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
   const [addCategory, setAddCategory] = useState("PATIENT");
   const [attest, setAttest] = useState(false);
   const [format, setFormat] = useState("md");
+  const [header, setHeader] = useState(false);
+  const [report, setReport] = useState<Report | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -97,6 +108,7 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
     apply(j);
     setUnits(v);
     setFormat((FORMATS[j.source_type] ?? FORMATS.txt)[0][0]);
+    return v;
   }, [jobId, apply]);
 
   useEffect(() => {
@@ -145,10 +157,14 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
   };
 
   const decide = (action: "remove" | "keep") => current && run(async () => {
-    apply(await api.decide(jobId, current.finding_id, action));
-    const next = toCheck.find((i) => i.finding_id !== current.finding_id);
-    await load();
-    if (next) pick(next.finding_id);
+    const id = current.finding_id;
+    apply(await api.decide(jobId, id, action));
+    const next = toCheck.find((i) => i.finding_id !== id);
+    const view = await load();
+    // A kept item the final check still finds stays open, so its explanation stays in view (D-22).
+    const reopened = view.some((u) => u.highlights_original.some((h) => h.finding_id === id && h.review_reason === FINAL_CHECK));
+    if (reopened) pick(id);
+    else if (next) pick(next.finding_id);
   });
 
   const addMissed = () => pending && run(async () => {
@@ -163,15 +179,20 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
   });
 
   const download = () => run(async () => {
-    const { name, blob } = await api.export(jobId, format);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = name;
-    a.click();
-    URL.revokeObjectURL(url);
+    const { name, blob } = await api.export(jobId, format, header && format !== "csv");
+    saveFile(name, blob);
     setNotice(`Saved as ${name}. Upload this file to your AI service.`);
     apply(await api.job(jobId));
+  });
+
+  const showReport = () => run(async () => {
+    setReport(await api.report(jobId));
+  });
+
+  const reportPdf = () => run(async () => {
+    const { name, blob } = await api.reportPdf(jobId);
+    saveFile(name, blob);
+    setNotice(`Report saved as ${name}. It contains no patient details.`);
   });
 
   const copy = () => run(async () => {
@@ -243,6 +264,15 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
       )}
 
       <div className="workspace">
+        {report ? (
+          <section className="panes report-pane" aria-label="Report">
+            <div className="row head single">
+              <div className="cell">Report <span className="muted">(no patient details)</span></div>
+              <div className="cell right"><button className="link" onClick={() => setReport(null)}>Back to the file</button></div>
+            </div>
+            <div className="scroll"><ReportView report={report} /></div>
+          </section>
+        ) : (
         <section className="panes" aria-label="Original and shared version side by side">
           <div className="row head">
             <div className="cell">Original <span className="muted">(stays on this computer)</span></div>
@@ -272,6 +302,7 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
             )}
           </div>
         </section>
+        )}
 
         <aside className="side">
           {error && <div className="banner stop" role="alert">{error}</div>}
@@ -316,7 +347,9 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
               {reviewing && ["review", "removed_by_user", "kept_by_user"].includes(current.status) && (
                 <div className="actions">
                   <button className="primary" disabled={busy} onClick={() => decide("remove")}>Remove</button>
-                  <button disabled={busy} onClick={() => decide("keep")}>Keep</button>
+                  {current.review_reason !== FINAL_CHECK && (
+                    <button disabled={busy} onClick={() => decide("keep")}>Keep</button>
+                  )}
                 </div>
               )}
             </div>
@@ -369,6 +402,12 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
                       {(FORMATS[job.source_type] ?? FORMATS.txt).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                     </select>
                   </label>
+                  {format !== "csv" && (
+                    <label className="check small">
+                      <input type="checkbox" checked={header} onChange={(e) => setHeader(e.target.checked)} />
+                      Add a first line: "Safe Harbor candidate", the date and the engine version
+                    </label>
+                  )}
                   <div className="actions">
                     <button className="primary" disabled={busy} onClick={download}>Download for AI</button>
                     <button disabled={busy} onClick={copy}>Copy</button>
@@ -378,6 +417,15 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
               )}
             </div>
           )}
+
+          <div className="card">
+            <h3>Report</h3>
+            <p className="muted small">What was found and replaced, the accuracy evidence and the 18 Safe Harbor checks.</p>
+            <div className="actions">
+              <button disabled={busy} onClick={report ? () => setReport(null) : showReport}>{report ? "Hide report" : "Show report"}</button>
+              <button disabled={busy} onClick={reportPdf}>Download report (PDF)</button>
+            </div>
+          </div>
 
           <button className="link danger" disabled={busy} onClick={discard}>Discard this file</button>
         </aside>

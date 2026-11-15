@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .pipeline import DeidConfig, Deidentifier
 from .synth import Note, SyntheticCorpus
+from .taxonomy import CLINICAL_TERMS
 
 
 @dataclass
@@ -66,8 +67,9 @@ def load_jsonl(path: str | Path) -> list[Note]:
 
 def evaluate(notes: list[Note], engines: tuple[str, ...], verify_engines: tuple[str, ...] = (),
              threshold: float = 0.3, mode: str = "safe_harbor", max_examples: int = 15) -> EvalResult:
+    # The same allow list as the product engine (deid/engine.py), so the numbers describe what ships.
     deid = Deidentifier(DeidConfig(engines=engines, threshold=threshold, mode=mode, residual_scan=True,
-                                   verify_engines=verify_engines))
+                                   verify_engines=verify_engines, allow_list=tuple(CLINICAL_TERMS)))
     reviewed = leaky = caught = held = 0
     gold_total = gold_hit = 0
     gold_chars = gold_chars_hit = 0

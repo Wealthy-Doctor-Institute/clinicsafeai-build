@@ -1,8 +1,8 @@
-"""Browser launch and the encrypted vault at start-up (R1.2, R7.1, R7.3, R7.5; CLAUDE.md invariants 4, 10).
+"""Browser launch and terminal setup of the vault (R1.2, R7.5; CLAUDE.md invariants 4, 10).
 
-Until contract v0.2.0 adds the vault routes, the vault is set up and unlocked in the terminal:
-`python -m app.engine setup` once, then `python -m app.engine --ui` asks for the PIN and serves the
-review screen to the local browser. Synthetic data only.
+`python -m app.engine --ui` serves the review screen to this computer's browser with the vault
+locked; the screen sets it up or unlocks it (tests/app/test_vault_api.py). `python -m app.engine
+setup` is the terminal alternative for the first run. Synthetic data only.
 """
 
 import io
@@ -14,10 +14,12 @@ from starlette.testclient import TestClient
 from app.engine import launch
 from app.engine.main import create_app
 from deid.engine import ClinicPrivacyEngine
+from contracts import VaultState
 from deid.vault import InMemoryTokenVault
+from deid.vault.access import DesktopVault
 from deid.vault.keys import MemoryKeyStore
 
-from .conftest import NOTE, PIN, TOKEN, ReferenceTxtAdapter, ReferenceWriter, upload
+from .conftest import PIN, TOKEN, ReferenceTxtAdapter, ReferenceWriter, upload
 
 GOOD_PIN = "246813"
 
@@ -106,95 +108,70 @@ def test_r1_2_browser_address_carries_the_token_in_the_fragment_only():
     assert "?" not in url                     # a query string would reach the server and its logs
 
 
-# -- the vault at start-up ------------------------------------------------------------------------
+# -- terminal setup ---------------------------------------------------------------------------------
+def desktop(tmp_path, store=None):
+    return DesktopVault(tmp_path / "vault.db", store or MemoryKeyStore())
+
+
+def answers(*values):
+    it = iter(values)
+    return lambda prompt, secret: next(it)
+
+
 def test_r7_5_setup_creates_the_vault_and_shows_the_recovery_passphrase_once(tmp_path):
-    store, path = MemoryKeyStore(), tmp_path / "vault.db"
-    answers = iter([GOOD_PIN, GOOD_PIN, "365"])
-    out = io.StringIO()
-    launch.setup(path, store, ask=lambda prompt, secret: next(answers), out=out)
+    access, out = desktop(tmp_path), io.StringIO()
+    launch.setup(access, ask=answers(GOOD_PIN, GOOD_PIN, "365"), out=out)
     text = out.getvalue()
-    assert path.exists() and (tmp_path / "vault.db.recovery").exists()
+    assert (tmp_path / "vault.db").exists() and (tmp_path / "vault.db.recovery").exists()
     passphrase = [line for line in text.splitlines() if line.startswith("    ")][0].strip()
-    assert len(passphrase.split("-")) >= 6 or len(passphrase) >= 24
-    assert GOOD_PIN not in text
+    assert len(passphrase) >= 24 and GOOD_PIN not in text
+    assert access.state() is VaultState.LOCKED            # setup from the terminal leaves it locked
 
 
 def test_setup_refuses_mismatched_pins_and_an_existing_vault(tmp_path):
-    store, path = MemoryKeyStore(), tmp_path / "vault.db"
+    access = desktop(tmp_path)
     with pytest.raises(SystemExit):
-        launch.setup(path, store, ask=lambda p, s, a=iter([GOOD_PIN, "999999", "30"]): next(a), out=io.StringIO())
-    assert not path.exists()
-    launch.setup(path, store, ask=lambda p, s, a=iter([GOOD_PIN, GOOD_PIN, "30"]): next(a), out=io.StringIO())
+        launch.setup(access, ask=answers(GOOD_PIN, "999999", "30"), out=io.StringIO())
+    assert access.state() is VaultState.NOT_SET_UP
+    launch.setup(access, ask=answers(GOOD_PIN, GOOD_PIN, "30"), out=io.StringIO())
     with pytest.raises(SystemExit):
-        launch.setup(path, store, ask=lambda p, s, a=iter([GOOD_PIN, GOOD_PIN, "30"]): next(a), out=io.StringIO())
+        launch.setup(access, ask=answers(GOOD_PIN, GOOD_PIN, "30"), out=io.StringIO())
 
 
 @pytest.mark.parametrize("days", ["0", "-5", "abc", ""])
 def test_setup_requires_a_retention_period(tmp_path, days):
+    access = desktop(tmp_path)
     with pytest.raises(SystemExit):
-        launch.setup(tmp_path / "vault.db", MemoryKeyStore(),
-                     ask=lambda p, s, a=iter([GOOD_PIN, GOOD_PIN, days]): next(a), out=io.StringIO())
-    assert not (tmp_path / "vault.db").exists()
+        launch.setup(access, ask=answers(GOOD_PIN, GOOD_PIN, days), out=io.StringIO())
+    assert access.state() is VaultState.NOT_SET_UP
 
 
-def test_r7_3_unlock_opens_the_vault_with_the_pin_and_gives_restore_a_pin_check(tmp_path):
-    store, path = MemoryKeyStore(), tmp_path / "vault.db"
-    launch.setup(path, store, ask=lambda p, s, a=iter([GOOD_PIN, GOOD_PIN, "30"]): next(a), out=io.StringIO())
-    vault, pin_check = launch.unlock(path, store, ask=lambda p, s: GOOD_PIN, out=io.StringIO())
-    token = vault.token_for("PATIENT", "Maria Gonzalez", "job-1")
-    assert vault.restore(f"Plan for {token}.")[0] == "Plan for Maria Gonzalez."
-    assert pin_check(GOOD_PIN) is True and pin_check("000000") is False
-    vault.close()
-
-
-def test_unlock_gives_three_tries_then_stops(tmp_path):
-    store, path = MemoryKeyStore(), tmp_path / "vault.db"
-    launch.setup(path, store, ask=lambda p, s, a=iter([GOOD_PIN, GOOD_PIN, "30"]): next(a), out=io.StringIO())
-    asked = []
+def test_setup_refuses_a_short_pin(tmp_path):
+    access = desktop(tmp_path)
     with pytest.raises(SystemExit):
-        launch.unlock(path, store, ask=lambda p, s: asked.append(p) or "000000", out=io.StringIO())
-    assert len(asked) == 3
+        launch.setup(access, ask=answers("1234", "1234", "30"), out=io.StringIO())
+    assert access.state() is VaultState.NOT_SET_UP
 
 
-def test_tokens_survive_a_restart(tmp_path):
-    store, path = MemoryKeyStore(), tmp_path / "vault.db"
-    launch.setup(path, store, ask=lambda p, s, a=iter([GOOD_PIN, GOOD_PIN, "30"]): next(a), out=io.StringIO())
-    vault, _ = launch.unlock(path, store, ask=lambda p, s: GOOD_PIN, out=io.StringIO())
-    token = vault.token_for("PATIENT", "Maria Gonzalez", "job-1")
-    vault.close()
-    vault, _ = launch.unlock(path, store, ask=lambda p, s: GOOD_PIN, out=io.StringIO())
-    assert vault.token_for("PATIENT", "maria gonzalez", "job-2") == token
-    vault.close()
+def test_tokens_survive_a_restart_of_the_engine(tmp_path):
+    store = MemoryKeyStore()
+    first = desktop(tmp_path, store)
+    launch.setup(first, ask=answers(GOOD_PIN, GOOD_PIN, "30"), out=io.StringIO())
+    first.unlock(GOOD_PIN)
+    token = first.token_for("PATIENT", "Maria Gonzalez", "job-1")
+    first.lock()
+    restarted = desktop(tmp_path, store)                     # a new engine process, same computer
+    assert restarted.state() is VaultState.LOCKED
+    restarted.unlock(GOOD_PIN)
+    assert restarted.token_for("PATIENT", "maria gonzalez", "job-2") == token
+    restarted.lock()
 
 
-def test_a_pin_check_during_a_lock_is_a_refusal_not_an_error(tmp_path):
-    store, path = MemoryKeyStore(), tmp_path / "vault.db"
-    launch.setup(path, store, ask=lambda p, s, a=iter([GOOD_PIN, GOOD_PIN, "30"]): next(a), out=io.StringIO())
-    vault, pin_check = launch.unlock(path, store, ask=lambda p, s: GOOD_PIN, out=io.StringIO())
-    for _ in range(6):
-        assert pin_check("000000") is False
-    assert pin_check(GOOD_PIN) is False          # locked for five minutes after five wrong PINs
-    vault.close()
-
-
-def test_restore_through_the_api_with_the_real_vault(tmp_path):
-    from app.engine.registry import Registry
-    store, path = MemoryKeyStore(), tmp_path / "vault.db"
-    launch.setup(path, store, ask=lambda p, s, a=iter([GOOD_PIN, GOOD_PIN, "30"]): next(a), out=io.StringIO())
-    vault, pin_check = launch.unlock(path, store, ask=lambda p, s: GOOD_PIN, out=io.StringIO())
-    registry = Registry()
-    registry.register(ReferenceTxtAdapter())
-    registry.writer = ReferenceWriter()
-    engine = ClinicPrivacyEngine(vault=vault, engines=("rules",), verify_engines=())
-    c = TestClient(create_app(engine=engine, vault=vault, registry=registry, token=TOKEN, pin_check=pin_check),
-                   base_url="http://127.0.0.1", headers={"Authorization": f"Bearer {TOKEN}"})
-    job = upload(c, NOTE).json()
-    view = c.get(f"/v1/jobs/{job['job_id']}/view").json()
-    token = next(u["redacted"] for u in view["units"] if "[PATIENT-" in u["redacted"]).split("[PATIENT-")[1][:6]
-    r = c.post("/v1/restore", json={"text": f"Plan for [PATIENT-{token}].", "pin": GOOD_PIN})
-    assert r.status_code == 200 and r.json()["text"] == "Plan for Maria Gonzalez."
-    assert c.post("/v1/restore", json={"text": "x", "pin": "000000"}).status_code == 403
-    vault.close()
+def test_the_engine_starts_with_the_vault_locked_and_no_development_bypass():
+    from app.engine.main import _arguments
+    assert _arguments([]).command == "serve" and _arguments(["setup"]).command == "setup"
+    with pytest.raises(SystemExit):
+        _arguments(["--no-vault"])
 
 
 def test_default_vault_location_is_per_user_and_can_be_overridden(monkeypatch, tmp_path):

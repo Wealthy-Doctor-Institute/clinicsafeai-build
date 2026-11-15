@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --no-warnings --test src/*.test.ts",
-    "e2e": "node e2e/flow.mjs"
+    "e2e": "node e2e/flow.mjs && node e2e/formats.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

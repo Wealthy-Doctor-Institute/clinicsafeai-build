@@ -46,11 +46,18 @@ class ReferenceTxtAdapter:
 class ReferenceWriter:
     """Stand-in for documents.export writers: redacted units, one per line."""
 
-    def __init__(self, leak: str = ""):
+    def __init__(self, leak: str = "", leak_after: int = 0):
         self.leak = leak
+        self.leak_after = leak_after          # number of clean writes before the leak starts
+        self.writes = 0
 
-    def write(self, doc, result, fmt: str) -> bytes:
-        return ("\n".join(result.redacted_units[u.unit_id] for u in doc.units) + "\n" + self.leak).encode("utf-8")
+    def write(self, doc, result, fmt: str, header: str | None = None) -> bytes:
+        if header is not None and fmt == "csv":
+            raise ValueError("no header on csv")
+        self.writes += 1
+        leak = self.leak if self.writes > self.leak_after else ""
+        body = "\n".join(result.redacted_units[u.unit_id] for u in doc.units) + "\n" + leak
+        return ((header + "\n") if header else "").encode("utf-8") + body.encode("utf-8")
 
 
 @pytest.fixture()
