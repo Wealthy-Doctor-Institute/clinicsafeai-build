@@ -13,9 +13,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
+concurrency:                      # a new push waits for the running builds instead of cancelling them
   group: desktop-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   HF_HUB_DISABLE_TELEMETRY: "1"

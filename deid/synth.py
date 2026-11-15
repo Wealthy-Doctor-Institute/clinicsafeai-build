@@ -25,6 +25,11 @@ class Note:
     ignore: list[tuple[int, int]] = field(default_factory=list)          # neutral spans
 
 
+def _strftime(d, fmt: str) -> str:
+    """strftime with "%-m" and "%-d" (no leading zero) on every system; Windows does not have them."""
+    return d.strftime(fmt.replace("%-m", str(d.month)).replace("%-d", str(d.day)))
+
+
 class _Builder:
     def __init__(self):
         self.parts: list[str] = []
@@ -71,10 +76,10 @@ class SyntheticCorpus:
     def date(self) -> str:
         d = self.f.date_between(start_date="-4y", end_date="today")
         fmt = self.rng.choice(["%m/%d/%Y", "%-m/%-d/%Y", "%-m/%-d/%y", "%B %-d, %Y", "%b %-d, %Y", "%Y-%m-%d"])
-        return d.strftime(fmt)
+        return _strftime(d, fmt)
 
     def dob(self) -> str:
-        return self.f.date_of_birth(minimum_age=25, maximum_age=88).strftime(self.rng.choice(["%m/%d/%Y", "%-m/%-d/%Y"]))
+        return _strftime(self.f.date_of_birth(minimum_age=25, maximum_age=88), self.rng.choice(["%m/%d/%Y", "%-m/%-d/%Y"]))
 
     def mrn(self) -> str:
         return self.rng.choice([str(self.rng.randint(1_000_000, 99_999_999)),

@@ -16,6 +16,7 @@ Input can be the built-in synthetic corpus or a JSONL file of real annotated not
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -65,6 +66,28 @@ def load_jsonl(path: str | Path) -> list[Note]:
     return notes
 
 
+# Scoring convention (decision D-23, as in the i2b2 de-identification guidelines): a title before a
+# name and credentials after it are not identifiers. A gold name is scored without them, so a
+# replaced name whose "Mrs." or "MD" stays readable is a hit. Generational suffixes (Jr., III) are
+# part of the name and are still scored.
+_GOLD_TITLE = re.compile(r"(?:Mr|Mrs|Ms|Mx|Miss|Dr|Prof)\.?\s+")
+_GOLD_CREDENTIALS = re.compile(r"(?:,?\s+(?:MD|M\.D\.|DO|DDS|DMD|DVM|PhD|Ph\.D\.|RN|NP|PA-C|FNP|APRN|Esq\.?))+$")
+_NAME_TYPES = {"PATIENT", "PERSON", "DOCTOR"}
+
+
+def scored_span(text: str, start: int, end: int, entity: str) -> tuple[int, int]:
+    if entity not in _NAME_TYPES:
+        return start, end
+    value = text[start:end]
+    if m := _GOLD_TITLE.match(value):
+        if m.end() < len(value):
+            start += m.end()
+            value = value[m.end():]
+    if (m := _GOLD_CREDENTIALS.search(value)) and m.start() > 0:
+        end = start + m.start()
+    return start, end
+
+
 def evaluate(notes: list[Note], engines: tuple[str, ...], verify_engines: tuple[str, ...] = (),
              threshold: float = 0.3, mode: str = "safe_harbor", max_examples: int = 15) -> EvalResult:
     # The same allow list as the product engine (deid/engine.py), so the numbers describe what ships.
@@ -99,9 +122,10 @@ def evaluate(notes: list[Note], engines: tuple[str, ...], verify_engines: tuple[
         for s, e in note.ignore:
             for i in range(s, e):
                 ignored[i] = True
-        for s, e, ent in note.gold:
-            for i in range(s, e):
+        for gs, ge, ent in note.gold:
+            for i in range(gs, ge):
                 in_gold[i] = True
+            s, e = scored_span(note.text, gs, ge, ent)
             covered = sum(masked[s:e])
             gold_total += 1
             per_type_total[ent] += 1
