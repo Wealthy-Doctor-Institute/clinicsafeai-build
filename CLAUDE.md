@@ -70,9 +70,11 @@ DEID_MODELS_DIR=models python -m app.engine         # engine service only (deskt
 DEID_MODELS_DIR=models python -m app.engine setup   # optional: set up the vault from the terminal instead of the screen
 DEID_MODELS_DIR=models python scripts/benchmark_file.py   # rewrite benchmark/<version>.json, which the report reads
 cd app/ui && npm ci && npm test && npm run build && npm run e2e   # review screen: unit tests, build, end-to-end flow and every file type
+python -m app.launcher                                    # one-click launcher window (uses models/ at the repository root)
+python scripts/build_launcher.py --models models --zip    # built app for this system (needs requirements-build.txt); see app/launcher/README.md
 ```
 
-Commands for the desktop build are added when that part is built (spec section 12).
+The Tauri desktop shell and the installers are added in M5 (spec section 12).
 
 ## Current state (2026-11-14)
 
@@ -87,4 +89,5 @@ Commands for the desktop build are added when that part is built (spec section 1
 - M4 (done for desktop in the browser): `deid/report.py` (report data; benchmark numbers from `benchmark/<version>.json`), `app/engine/report_pdf.py` (summary PDF), and `app/ui` (React 19, Vite 6): set up, unlock and recovery, Files, Review (two panes, review items, add missed text, report, approve, download with optional header line, copy), Restore names, Settings (PIN, retention, delete a patient), How it works. End-to-end tests `app/ui/e2e/flow.mjs` (every screen feature) and `formats.mjs` (the nine synthetic fixtures and a synthetic referral letter with a full address), with rules only and with the models. Not yet: the Tauri desktop shell and installer (M5), the report as HTML.
 - Found with the models in end-to-end testing and fixed (D-18, D-19, D-21): CSV header labels were replaced; the download re-scan stopped correctly reviewed files over a kept year, the three-digit ZIP, a state code or a field label; GLiNER2 replaced clinical abbreviations (HPI, CBC). A kept item the final check still finds now goes back to review (`final_check`, D-22) instead of stopping the download later.
 - 449 Python tests, 5 screen unit tests and both end-to-end suites passing (rules only and with the models).
+- One-click launcher and disk check (2026-11-14): `app/engine/disk.py` refuses to start unless BitLocker (Windows, no administrator rights needed) or FileVault (macOS) is on (R1.6); `app/engine/desktop.py` is the one start-up path (disk, key store, screen files, models verified and warmed up); `app/launcher` (Tk window, headless mode, `--self-test`) built with PyInstaller (`app/launcher/clinicsafeai.spec`, unsigned, models kept as a checked folder next to the app). `.github/workflows/desktop.yml` runs the key store, the browser tests and the built app on Windows and macOS.
 - `streamlit_app.py`, `Dockerfile` and `infra/` (Azure) belong to the earlier cloud prototype, kept pending decision D-6; they are not part of phase 1.

@@ -43,9 +43,11 @@ def test_unlocatable_openmed_entity_becomes_detector_error(monkeypatch):
     assert [label for *_, label, _ in rec._predict("No such name here")] == ["__error__"]
 
 
-def test_lowercase_name_reviewed_even_when_threshold_is_low():
+def test_d23_lowercase_relative_name_is_replaced_even_when_threshold_is_low():
+    """Before D-23 a lower-case name after a family word was always a review item; it is now
+    replaced (tests/test_name_linking.py has the cases that are still asked)."""
     res = rules(threshold=0.15).process("Spoke with her daughter alicia who manages meds.")
-    assert res.gate["status"] == "REVIEW" and res.review[0]["kind"] == "lowercase_name"
+    assert res.gate["status"] == "PASS" and not res.review and "alicia" not in res.text
 
 
 def test_kept_type_never_absorbs_an_identifier():
@@ -124,3 +126,32 @@ def test_evaluate_reports_leaks_that_the_product_holds_for_review():
     assert r.leaks_by_type == {"PERSON": 1}
     assert r.leaks_held_for_review == 1
     assert r.row()["leaks_visible"] == 0
+
+
+def test_d23_benchmark_does_not_require_titles_and_credentials_beside_a_name():
+    """Scoring convention (i2b2): "Mrs." and "MD"/"DVM" at the edge of a gold name are not
+    identifiers, so a replaced name with its title kept is a hit. A generational suffix is part of
+    the name and still counts. Synthetic data only."""
+    from deid.evaluate import scored_span
+
+    text = "Seen: Mrs. Alicia Burton and Ethan Combs DVM, MD and Robert Hale Jr. and Dr. Lee."
+    def span(value):
+        s = text.index(value)
+        return s, s + len(value)
+    assert text[slice(*scored_span(text, *span("Mrs. Alicia Burton"), "PATIENT"))] == "Alicia Burton"
+    assert text[slice(*scored_span(text, *span("Ethan Combs DVM, MD"), "PATIENT"))] == "Ethan Combs"
+    assert text[slice(*scored_span(text, *span("Robert Hale Jr."), "PERSON"))] == "Robert Hale Jr."
+    assert text[slice(*scored_span(text, *span("Dr. Lee"), "DOCTOR"))] == "Lee"
+    assert text[slice(*scored_span(text, *span("Mrs. Alicia"), "DATE"))] == "Mrs. Alicia"     # names only
+
+
+def test_synthetic_dates_need_no_platform_specific_format():
+    """Windows strftime has no "%-d"; the generator formats those parts itself (desktop workflow)."""
+    import datetime
+    from pathlib import Path
+
+    from deid.synth import _strftime
+    assert _strftime(datetime.date(2025, 3, 7), "%B %-d, %Y") == "March 7, 2025"
+    assert _strftime(datetime.date(2025, 3, 7), "%-m/%-d/%y") == "3/7/25"
+    source = (Path(__file__).resolve().parents[1] / "deid" / "synth.py").read_text(encoding="utf-8")
+    assert ".strftime(fmt)" not in source and ".strftime(self.rng" not in source

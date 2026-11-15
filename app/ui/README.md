@@ -54,3 +54,5 @@ gold value is left in any download.
 
 Both start `tests/e2e/serve_e2e.py` (an in-memory key store and a vault in a temporary folder, not yet set up)
 and need Playwright 1.63 with its Chromium. `SHOTS=<folder>` saves a screenshot of each step.
+`E2E_APP=<path to the built ClinicSafeAI executable> node e2e/formats.mjs` runs the file-type suite against a
+built app (app/launcher) in headless mode instead.

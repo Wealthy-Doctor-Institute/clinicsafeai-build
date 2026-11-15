@@ -16,8 +16,13 @@ DEV = {"DEID_DEV_UNVERIFIED_MODELS": "1", disk.DEV_OVERRIDE: "1", desktop.MEMORY
 
 @pytest.fixture
 def dev(monkeypatch, tmp_path):
+    from app.engine import main
     for name, value in DEV.items():
         monkeypatch.setenv(name, value)
+    screen = tmp_path / "ui"                      # the review screen need not be built for these tests
+    screen.mkdir()
+    (screen / "index.html").write_text('<div id="root"></div>', encoding="utf-8")
+    monkeypatch.setattr(main, "UI_DIST", screen)
     monkeypatch.setenv("CLINICSAFEAI_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("DEID_MODELS_DIR", raising=False)
     return tmp_path

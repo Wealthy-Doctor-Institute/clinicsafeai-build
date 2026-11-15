@@ -30,11 +30,12 @@ from functools import lru_cache
 
 from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
 from presidio_analyzer.nlp_engine import NlpEngineProvider
+from spacy.lang.en.stop_words import STOP_WORDS
 
 from .models import verify_spacy
-from .names import NameIndex, promotable, relative_context
+from .names import COMMON_WORDS, NameIndex, promotable, relative_context
 from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer
-from .taxonomy import SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, to_canonical
+from .taxonomy import CLINICAL_TERMS, SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, to_canonical
 from .transform import Replacement, Transformer
 
 log = logging.getLogger(__name__)
@@ -237,6 +238,20 @@ def _snap_to_words(text: str, s: int, e: int) -> tuple[int, int]:
     return s, e
 
 
+def _relative_first_name(text: str, start: int, end: int, entity: str) -> bool:
+    """D-23: a model reported a lower-case name right after a family word ("her daughter alicia",
+    "her son, jamal"). One or two lower-case words, neither a common English word nor a clinical
+    term, are replaced without asking. A lower-case name anywhere else stays a review item."""
+    if entity not in _NAME_TYPES:
+        return False
+    words = text[start:end].split()
+    if not 1 <= len(words) <= 2 or not all(w.isalpha() and w.islower() and len(w) > 1 for w in words):
+        return False
+    if any(w in COMMON_WORDS or w in _STOP_WORDS or w in _CLINICAL_LOWER for w in words):
+        return False
+    return relative_context(text, start)
+
+
 def _plausible(entity: str, value: str, allow_lower: bool = False) -> bool:
     v = value.strip()
     if not v or not any(c.isalnum() for c in v):
@@ -319,6 +334,32 @@ def join_name_parts(spans: list[Span], text: str) -> list[Span]:
     return out
 
 
+_CLINICAL_LOWER = frozenset(t.lower() for t in CLINICAL_TERMS)
+_STOP_WORDS = frozenset(STOP_WORDS)
+
+# Decision D-23. A generational suffix is part of the name it follows ("Robert Hale Jr.",
+# "John Smith III") and is replaced with it. Titles ("Mrs.", "Dr.") and credentials ("MD", "DVM") stay
+# readable: they are not identifiers, and "Dear Dr. [DOCTOR-...]" keeps the letter readable.
+_SUFFIX_AFTER = re.compile(r",?[ \t]+(?:Jr\.?|Sr\.?|II|III|IV)(?![\w-])")
+
+
+def extend_name_affixes(spans: list[Span], text: str) -> list[Span]:
+    """Extend each name span over generational suffixes right after it, and drop any other span
+    inside the extension."""
+    out = list(spans)
+    for i, sp in enumerate(out):
+        if sp.entity not in _NAME_TYPES:
+            continue
+        end = sp.end
+        while m := _SUFFIX_AFTER.match(text, end):
+            end = m.end()
+        if end != sp.end:
+            out[i] = Span(sp.start, end, sp.entity, sp.score, sp.sources, sp.evidence)
+    names = [x for x in out if x.entity in _NAME_TYPES]
+    return [x for x in out if x.entity in _NAME_TYPES
+            or not any(n.start <= x.start and x.end <= n.end for n in names)]
+
+
 def _invisible(ch: str) -> bool:
     return unicodedata.category(ch) == "Cf" or ord(ch) in _VARIATION
 
@@ -378,7 +419,7 @@ class Deidentifier:
             if e <= s:
                 continue
             span = Span(s, e, ent, float(r.score), {eng}, {eng: float(r.score)})
-            if _plausible(ent, text[s:e]):
+            if _plausible(ent, text[s:e]) or _relative_first_name(text, s, e, ent):
                 out.append(span)
             elif ent in _NAME_TYPES and _plausible(ent, text[s:e], allow_lower=True):
                 lower.append(span)
@@ -387,7 +428,8 @@ class Deidentifier:
     def detect_with_review(self, text: str) -> tuple[list[Span], list[dict]]:
         c = self.config
         cands, lower, errors = self._candidates(self.analyzer, text, min(c.review_floor, c.threshold))
-        spans = join_name_parts(merge_spans([x for x in cands if x.score >= c.threshold]), text)
+        spans = extend_name_affixes(join_name_parts(merge_spans([x for x in cands if x.score >= c.threshold]), text),
+                                    text)
         covered = bytearray(len(text) + 1)
         for sp in spans:
             covered[sp.start:sp.end] = b"\x01" * (sp.end - sp.start)

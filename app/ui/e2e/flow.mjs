@@ -71,25 +71,26 @@ try {
   await page.getByRole("button", { name: "Remove", exact: true }).click();
   await page.waitForFunction(() => ![...document.querySelectorAll(".checklist button")].some((b) => b.textContent.includes("Heberden")));
 
-  // "Keep" on "alicia", then change it to "Remove": decisions can be revised before approval. With
-  // the rules the keep stands; with the models the second check reports "alicia" (a relative's name,
-  // which should not be kept), so it comes back as a final-check item, as "Heberden" did above.
-  await page.locator(".checklist button", { hasText: "alicia" }).click();
-  const itemId = await page.locator(".cell.orig mark.sel").first().getAttribute("data-finding");
-  await page.getByRole("button", { name: "Keep", exact: true }).click();
-  const item = page.locator(`.cell.orig mark[data-finding="${itemId}"]`);
   if (process.env.E2E_MODELS) {
-    await page.getByText("This can't be kept: the final check before download still finds it").waitFor();
-    assert.match(await item.getAttribute("class"), /s-review/, "the item is still to check");
+    // D-23: a model reports the daughter's lower-case name, and after a family word it is replaced
+    // without asking.
+    assert.equal(await page.locator(".checklist button", { hasText: "alicia" }).count(), 0, "alicia is not asked");
+    assert.ok(!(await page.locator(".cell.red").allTextContents()).join("\n").includes("alicia"), "alicia replaced");
   } else {
+    // With the rules only, "alicia" is asked. "Keep" it, then change it to "Remove": decisions can be
+    // revised before approval.
+    await page.locator(".checklist button", { hasText: "alicia" }).click();
+    const itemId = await page.locator(".cell.orig mark.sel").first().getAttribute("data-finding");
+    await page.getByRole("button", { name: "Keep", exact: true }).click();
+    const item = page.locator(`.cell.orig mark[data-finding="${itemId}"]`);
     await page.waitForFunction((id) => document.querySelector(`.cell.orig mark[data-finding="${id}"]`)
       ?.classList.contains("s-kept_by_user"), itemId);
     await item.click();
     await page.locator(".card", { hasText: "Kept by you" }).waitFor();
+    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await page.waitForFunction((id) => document.querySelector(`.cell.orig mark[data-finding="${id}"]`)
+      ?.classList.contains("s-removed_by_user"), itemId);
   }
-  await page.getByRole("button", { name: "Remove", exact: true }).click();
-  await page.waitForFunction((id) => document.querySelector(`.cell.orig mark[data-finding="${id}"]`)
-    ?.classList.contains("s-removed_by_user"), itemId);
   await removeAllReviewItems(page);
 
   // R2.7 Select missed text and replace it.
