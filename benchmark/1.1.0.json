@@ -1,0 +1,48 @@
+{
+  "engine_version": "1.1.0",
+  "engines": "rules+gliner2",
+  "dataset": "synthetic, 40 notes, 510 identifiers, seed 7",
+  "strict_recall": 1.0,
+  "precision": 0.9483,
+  "per_category": {
+    "ACCOUNT": 1.0,
+    "AGE": 1.0,
+    "CITY": 1.0,
+    "DATE": 1.0,
+    "DEVICE": 1.0,
+    "DOCTOR": 1.0,
+    "EMAIL": 1.0,
+    "FAX": 1.0,
+    "HEALTH_PLAN": 1.0,
+    "HOSPITAL": 1.0,
+    "IP": 1.0,
+    "LICENSE": 1.0,
+    "MRN": 1.0,
+    "ORGANIZATION": 1.0,
+    "PATIENT": 1.0,
+    "PERSON": 1.0,
+    "PHONE": 1.0,
+    "SSN": 1.0,
+    "STREET": 1.0,
+    "URL": 1.0,
+    "ZIP": 1.0
+  },
+  "leaks": 0,
+  "leaks_visible_in_output": 0,
+  "ms_per_note": 1066,
+  "threshold": 0.3,
+  "models": [
+    {
+      "name": "fastino/gliner2-privacy-filter-PII-multi",
+      "revision": "1cb4166094dc58fa8d836429f060d6c95f62b495",
+      "sha256": "447eef1886ca38a6583883de5e8e5a44f84bacf2b8ee5c14550454f8bd9e368c"
+    },
+    {
+      "name": "spacy/en_core_web_lg",
+      "revision": "3.8.0",
+      "sha256": "e2f8dd52cbac52756f61bdb8e6a6a2f75296bd36aef02c1992d74147cff14260"
+    }
+  ],
+  "measured_on": "2026-11-14",
+  "command": "DEID_MODELS_DIR=models python scripts/benchmark_file.py --n 40 --seed 7"
+}

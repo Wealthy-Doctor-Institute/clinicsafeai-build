@@ -37,7 +37,10 @@ EVENTS = {"session_start", "access_denied", "deidentify", "batch", "raw_view", "
           "idle_timeout", "config_error", "processing_error", "download",
           # engine service calls (spec section 10: one event per call)
           "health", "job_status", "job_deleted", "view", "decision", "finding_added", "approve",
-          "report", "restore", "api_error"}
+          "report", "restore", "api_error",
+          # vault calls (contract 0.2.0): no PIN, passphrase, token or value is ever a field
+          "vault_status", "vault_setup", "vault_unlock", "vault_lock", "vault_pin", "vault_recover",
+          "vault_retention", "patient_deleted"}
 
 class _StdoutHandler(logging.StreamHandler):
     """Writes to the current sys.stdout (resolved per record, so redirection is honored)."""

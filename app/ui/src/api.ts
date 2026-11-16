@@ -3,10 +3,16 @@
 // in sessionStorage (this tab only) so a reload keeps working; it is not patient data.
 // Responses marked x-contains-phi (/view, /restore) are held in component state only: never in
 // storage, logs or caches.
-import type { Health, Job, Problem, RestoreResult, UnitView } from "./types.ts";
+import type { DeletedCounts, Health, Job, Problem, Report, RestoreResult, UnitView, VaultStatus } from "./types.ts";
 
 const KEY = "clinicsafeai.token";
 let token: string | null = null;
+let onLocked: (() => void) | null = null;
+
+/** Called when the engine reports that the vault is locked, so the app can ask for the PIN. */
+export function whenLocked(handler: () => void) {
+  onLocked = handler;
+}
 
 export function initToken(): boolean {
   const match = /(?:^|[#&])token=([^&]+)/.exec(window.location.hash);
@@ -34,6 +40,7 @@ export class ApiError extends Error {
     readonly code: string,
     readonly status: number,
     readonly reasons?: Record<string, number>,
+    readonly retryAfter?: number,
   ) {
     super(message);
   }
@@ -57,14 +64,33 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     } catch {
       /* not JSON */
     }
-    throw new ApiError(problem.message ?? FALLBACK, problem.code ?? "error", res.status, problem.reasons);
+    if (problem.code === "vault_locked" && onLocked) onLocked();
+    throw new ApiError(problem.message ?? FALLBACK, problem.code ?? "error", res.status, problem.reasons,
+      problem.retry_after_seconds);
   }
   return res;
 }
 
 const json = async <T>(path: string, init?: RequestInit) => (await (await call(path, init)).json()) as T;
-const post = <T>(path: string, body: unknown) =>
-  json<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const send = <T>(method: string, path: string, body?: unknown) =>
+  json<T>(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
+const post = <T>(path: string, body?: unknown) => send<T>("POST", path, body);
+
+const download = async (res: Response, fallback: string) => {
+  const disposition = res.headers.get("Content-Disposition") ?? "";
+  const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? fallback;
+  return { name, blob: await res.blob() };
+};
+
+/** Save bytes from the engine under the engine's neutral name. */
+export function saveFile(name: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 export const api = {
   health: () => json<Health>("/health"),
@@ -82,15 +108,27 @@ export const api = {
     post<Job>(`/jobs/${encodeURIComponent(id)}/findings`, { unit_id: unitId, start, end, category }),
   approve: (id: string) => post<Job>(`/jobs/${encodeURIComponent(id)}/approve`, { attestation: true }),
   /** The engine re-checks the file as written before it returns any bytes (R5.4). */
-  export: async (id: string, format: string) => {
-    const res = await call(`/jobs/${encodeURIComponent(id)}/export`, {
+  export: async (id: string, format: string, header = false) =>
+    download(await call(`/jobs/${encodeURIComponent(id)}/export`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ format, header: false }),
-    });
-    const disposition = res.headers.get("Content-Disposition") ?? "";
-    const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `deidentified.${format}`;
-    return { name, blob: await res.blob() };
-  },
+      body: JSON.stringify({ format, header }),
+    }), `deidentified.${format}`),
+  report: (id: string) => json<Report>(`/jobs/${encodeURIComponent(id)}/report`),
+  reportPdf: async (id: string) => download(await call(`/jobs/${encodeURIComponent(id)}/report.pdf`), "report.pdf"),
   restore: (text: string, pin: string) => post<RestoreResult>("/restore", { text, pin }),
+  vault: {
+    status: () => json<VaultStatus>("/vault"),
+    setup: (pin: string, retentionDays: number) =>
+      post<{ recovery_passphrase: string; vault: VaultStatus }>("/vault/setup", { pin, retention_days: retentionDays }),
+    unlock: (pin: string) => post<VaultStatus>("/vault/unlock", { pin }),
+    lock: () => post<VaultStatus>("/vault/lock"),
+    changePin: (currentPin: string, newPin: string) =>
+      post<VaultStatus>("/vault/pin", { current_pin: currentPin, new_pin: newPin }),
+    recover: (passphrase: string, newPin: string) =>
+      post<VaultStatus>("/vault/recover", { recovery_passphrase: passphrase, new_pin: newPin }),
+    retention: (days: number) => send<VaultStatus>("PUT", "/vault/retention", { retention_days: days }),
+    deletePatient: (patientToken: string, pin: string) =>
+      post<DeletedCounts>("/vault/patients/delete", { token: patientToken, pin }),
+  },
 };

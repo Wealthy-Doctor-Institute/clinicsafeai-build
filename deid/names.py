@@ -86,11 +86,25 @@ def relative_context(text: str, start: int) -> bool:
     return bool(_KIN_BEFORE.search(text[max(0, start - 40):start]))
 
 
-def promotable(value: str) -> bool:
+_LABEL_BEFORE = re.compile(r"(?i)\b(?:patient|pt|mr|mrs|ms|miss|mx|dr|doctor|prof)\.?[ \t]*:?[ \t]*$")
+
+
+def labelled_context(text: str | None, start: int | None) -> bool:
+    """True when a word follows a title or the word "Patient" ("Patient Holly", "Ms. May"): a
+    name part that is also a common word is then a name, not a sentence-initial word."""
+    if text is None or start is None:
+        return False
+    return bool(_LABEL_BEFORE.search(text[max(0, start - 20):start]))
+
+
+def promotable(value: str, text: str | None = None, start: int | None = None) -> bool:
     """A low-confidence name guess may become a replacement when it names a known person: it
-    starts with a capital letter and none of its words is also a common English word."""
+    starts with a capital letter, and none of its words is also a common English word unless a
+    title or "Patient" comes right before it."""
     key = name_key(value)
-    return bool(key) and value.strip()[:1].isupper() and not any(k in COMMON_WORDS for k in key)
+    if not key or not value.strip()[:1].isupper():
+        return False
+    return not any(k in COMMON_WORDS for k in key) or labelled_context(text, start)
 
 
 def _compatible(mention: str, owner: str) -> bool:
@@ -159,7 +173,7 @@ class NameIndex:
                     continue
                 if any(s < m.end() and m.start() < e for s, e, _ in hits):
                     continue
-                hits.append((m.start(), m.end(), part in COMMON_WORDS))
+                hits.append((m.start(), m.end(), part in COMMON_WORDS and not labelled_context(text, m.start())))
         hits.sort()
         joined: list[tuple[int, int, bool]] = []
         for s, e, review in hits:

@@ -39,7 +39,7 @@ from starlette.staticfiles import StaticFiles
 from deid import audit
 
 from . import launch
-from .auth import authorized, new_token
+from .auth import authorized
 from .registry import Registry
 from .service import MEDIA_TYPES, EngineService, Problem
 
@@ -49,7 +49,11 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024          # provisional until the spec sets a
 _FORM_OVERHEAD = 64 * 1024                    # multipart boundaries and part headers
 _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_status", "delete_job": "job_deleted",
            "get_view": "view", "resolve_finding": "decision", "add_finding": "finding_added",
-           "approve": "approve", "export": "download", "report": "report", "restore": "restore"}
+           "approve": "approve", "export": "download", "report": "report", "report_pdf": "report",
+           "restore": "restore",
+           "get_vault": "vault_status", "vault_setup": "vault_setup", "vault_unlock": "vault_unlock",
+           "vault_lock": "vault_lock", "vault_pin": "vault_pin", "vault_recover": "vault_recover",
+           "vault_retention": "vault_retention", "delete_patient": "patient_deleted"}
 _HEADERS = {
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
@@ -217,9 +221,61 @@ async def report(request: Request) -> Response:
     return JSONResponse(await _call(request, request.app.state.service.report, request.path_params["job_id"], variant))
 
 
+async def report_pdf(request: Request) -> Response:
+    data, name = await _call(request, request.app.state.service.report_pdf, request.path_params["job_id"])
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 async def restore(request: Request) -> Response:
     body = await _json(request, text=(str, _MISSING), pin=(str, None))
     return JSONResponse(await _call(request, request.app.state.service.restore, body["text"], body["pin"]))
+
+
+# -- vault (contract 0.2.0). PINs, passphrases and patient codes are never logged or echoed. ------
+_ANY = object   # validated by the vault itself, so a wrong type gets the vault's own error code
+
+
+async def get_vault(request: Request) -> Response:
+    return JSONResponse(await _call(request, request.app.state.service.vault_status))
+
+
+async def vault_setup(request: Request) -> Response:
+    body = await _json(request, pin=(str, _MISSING), retention_days=(_ANY, _MISSING))
+    out = await _call(request, request.app.state.service.vault_setup, body["pin"], body["retention_days"])
+    return JSONResponse(out, status_code=201)
+
+
+async def vault_unlock(request: Request) -> Response:
+    body = await _json(request, pin=(str, _MISSING))
+    return JSONResponse(await _call(request, request.app.state.service.vault_unlock, body["pin"]))
+
+
+async def vault_lock(request: Request) -> Response:
+    return JSONResponse(await _call(request, request.app.state.service.vault_lock))
+
+
+async def vault_pin(request: Request) -> Response:
+    body = await _json(request, current_pin=(str, _MISSING), new_pin=(str, _MISSING))
+    return JSONResponse(await _call(request, request.app.state.service.vault_change_pin,
+                                    body["current_pin"], body["new_pin"]))
+
+
+async def vault_recover(request: Request) -> Response:
+    body = await _json(request, recovery_passphrase=(str, _MISSING), new_pin=(str, _MISSING))
+    return JSONResponse(await _call(request, request.app.state.service.vault_recover,
+                                    body["recovery_passphrase"], body["new_pin"]))
+
+
+async def vault_retention(request: Request) -> Response:
+    body = await _json(request, retention_days=(_ANY, _MISSING))
+    return JSONResponse(await _call(request, request.app.state.service.vault_set_retention, body["retention_days"]))
+
+
+async def delete_patient(request: Request) -> Response:
+    body = await _json(request, token=(str, _MISSING), pin=(str, _MISSING))
+    return JSONResponse(await _call(request, request.app.state.service.vault_delete_patient,
+                                    body["token"], body["pin"]))
 
 
 def _on_problem(request: Request, exc: Problem) -> Response:
@@ -232,7 +288,7 @@ def _on_http_error(request: Request, exc: HTTPException) -> Response:
 
 def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None, models_verified=lambda: False,
                max_upload_bytes: int = MAX_UPLOAD_BYTES, engine_version: str | None = None,
-               ui_dir: Path | None = None) -> Starlette:
+               ui_dir: Path | None = None, vault_access=None) -> Starlette:
     """Build the API around a PrivacyEngine, a TokenVault and the registered format adapters.
     With `ui_dir`, the built review screen is also served at "/" (see the module docstring)."""
     if engine_version is None:
@@ -251,13 +307,23 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
         Route(f"{job}/approve", approve, methods=["POST"]),
         Route(f"{job}/export", export, methods=["POST"]),
         Route(f"{job}/report", report, methods=["GET"]),
+        Route(f"{job}/report.pdf", report_pdf, methods=["GET"]),
         Route("/v1/restore", restore, methods=["POST"]),
+        Route("/v1/vault", get_vault, methods=["GET"]),
+        Route("/v1/vault/setup", vault_setup, methods=["POST"]),
+        Route("/v1/vault/unlock", vault_unlock, methods=["POST"]),
+        Route("/v1/vault/lock", vault_lock, methods=["POST"]),
+        Route("/v1/vault/pin", vault_pin, methods=["POST"]),
+        Route("/v1/vault/recover", vault_recover, methods=["POST"]),
+        Route("/v1/vault/retention", vault_retention, methods=["PUT"]),
+        Route("/v1/vault/patients/delete", delete_patient, methods=["POST"]),
     ]
     if ui_dir is not None:
         routes.append(Mount("/", app=StaticFiles(directory=ui_dir, html=True), name="ui"))
     app = Starlette(routes=routes, middleware=[Middleware(_Gatekeeper)],
                     exception_handlers={Problem: _on_problem, HTTPException: _on_http_error})
-    app.state.service = EngineService(engine, vault, registry, token, pin_check, models_verified, engine_version)
+    app.state.service = EngineService(engine, vault, registry, token, pin_check, models_verified, engine_version,
+                                      vault_access)
     app.state.max_upload_bytes = max_upload_bytes
     app.state.ui = ui_dir is not None
     return app
@@ -271,11 +337,12 @@ class _Server(uvicorn.Server):
         super().__init__(config)
         self._token, self._out, self._ui, self._open = token, out, ui, open_browser
         self.ready = threading.Event()
+        self.port = 0
 
     async def startup(self, sockets=None) -> None:
         await super().startup(sockets=sockets)
-        port = self.servers[0].sockets[0].getsockname()[1]
-        launch.announce(port, self._token, out=self._out, ui=self._ui, open_browser=self._open)
+        self.port = self.servers[0].sockets[0].getsockname()[1]
+        launch.announce(self.port, self._token, out=self._out, ui=self._ui, open_browser=self._open)
         self.ready.set()
 
 
@@ -305,59 +372,30 @@ def default_registry() -> Registry:
 def _arguments(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m app.engine", description="ClinicSafeAI local engine")
     parser.add_argument("command", nargs="?", choices=["serve", "setup"], default="serve",
-                        help="setup: create the encrypted vault once; serve (default): start the engine")
+                        help="setup: create the encrypted vault from the terminal; serve (default): start the engine")
     parser.add_argument("--ui", action="store_true", help="also serve the review screen to this computer's browser")
     parser.add_argument("--no-browser", action="store_true", help="with --ui: print the address, do not open it")
-    parser.add_argument("--no-vault", action="store_true",
-                        help="development only: keep codes in memory; Restore names is not available")
     return parser.parse_args(argv)
 
 
 def run(argv=None) -> None:
-    """Desktop entry point: `python -m app.engine [setup] [--ui]`. Verifies the models, unlocks the
-    vault with the PIN, then serves."""
-    from deid import models
-    from deid.engine import ClinicPrivacyEngine
-    from deid.vault import InMemoryTokenVault
-    from deid.vault.keys import KeyringKeyStore, KeyStoreUnavailable
+    """Desktop entry point: `python -m app.engine [setup] [--ui]`. Checks the disk (R1.6) and the
+    models, then serves with the vault locked; the review screen sets it up or unlocks it (/v1/vault,
+    contract 0.2.0). The one-click launcher (app/launcher) starts the same engine through
+    app.engine.desktop."""
+    from .desktop import StartError, build, open_vault
 
     args = _arguments(argv)
-    path = launch.vault_path()
-
-    def os_key_store():
-        try:
-            return KeyringKeyStore()
-        except KeyStoreUnavailable:
-            print("Engine not started: this computer's key store is not available.", file=sys.stderr)
-            raise SystemExit(3) from None
-
-    if args.command == "setup":
-        launch.setup(path, os_key_store())
-        return
-    if args.ui and not (UI_DIST / "index.html").is_file():
-        print("Engine not started: the review screen is not built. Run `npm ci && npm run build` in app/ui.",
-              file=sys.stderr)
-        raise SystemExit(3)
-    if args.no_vault:
-        vault, pin_check = InMemoryTokenVault(), None
-        print("Codes are kept in memory only; Restore names is not available.", file=sys.stderr)
-    elif path.exists():
-        vault, pin_check = launch.unlock(path, os_key_store())
-    else:
-        print("No vault on this computer yet. Run `python -m app.engine setup` first, or start with --no-vault.",
-              file=sys.stderr)
-        raise SystemExit(2)
     try:
-        engine = ClinicPrivacyEngine(vault=vault)  # refuses to start if a model cannot be verified
-    except models.ModelIntegrityError as exc:    # names model files only, never document content
-        print(f"Engine not started: {exc}", file=sys.stderr)
-        raise SystemExit(3) from None
-    token = new_token()
-    app = create_app(engine=engine, vault=vault, registry=default_registry(), token=token, pin_check=pin_check,
-                     models_verified=models.all_verified, ui_dir=UI_DIST if args.ui else None)
+        if args.command == "setup":
+            access = open_vault()
+            launch.setup(access)
+            return
+        desk = build(ui=args.ui)
+    except StartError as exc:
+        print(exc.message, file=sys.stderr)
+        raise SystemExit(exc.code) from None
     try:
-        serve(app, token, ui=args.ui, open_browser=args.ui and not args.no_browser)
+        serve(desk.app, desk.token, ui=args.ui, open_browser=args.ui and not args.no_browser)
     finally:
-        close = getattr(vault, "close", None)
-        if close:
-            close()
+        desk.access.lock()

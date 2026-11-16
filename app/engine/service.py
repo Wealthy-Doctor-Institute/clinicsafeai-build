@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import threading
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Callable
 
 from contracts import (
-    CATEGORIES, CONTRACT_VERSION, DocumentResult, GateState, JobState, PrivacyEngine, TokenVault,
+    CATEGORIES, CONTRACT_VERSION, EXPORT_RESCAN_REASON, VAULT_ERROR_STATUS, DocumentResult, GateState, JobState,
+    PrivacyEngine, TokenVault, VaultAccess, VaultError, VaultState, export_header_text,
 )
 from deid import audit
+from deid.report import build_report, load_benchmark
+
+from . import report_pdf
 
 from .jobs import Job, JobStore
 from .registry import EXPORT_FORMATS, Registry
@@ -50,6 +54,17 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "report_not_available": (501, "The report is not available in this version yet."),
     "restore_not_available": (403, "Restoring names is not set up on this computer yet. Please contact support."),
     "pin_required": (403, "That PIN was not accepted. Please enter your PIN and try again."),
+    # vault (contract 0.2.0, spec 9.4): codes from contracts.VAULT_ERROR_STATUS
+    "vault_not_set_up": (409, "ClinicSafeAI is not set up on this computer yet. Please choose your PIN first."),
+    "vault_exists": (409, "ClinicSafeAI is already set up on this computer."),
+    "vault_locked": (423, "ClinicSafeAI is locked. Please enter your PIN to continue."),
+    "wrong_pin": (403, "That PIN was not accepted. Please try again."),
+    "pin_locked": (423, "Too many wrong PINs. Please wait a few minutes, then try again."),
+    "recovery_failed": (403, "That recovery passphrase did not work. Please check it and try again."),
+    "invalid_pin": (422, "Please choose a PIN of 6 to 64 characters."),
+    "invalid_retention": (422, "Please enter how many days to keep records: a whole number, 1 or more."),
+    "invalid_token": (422, "Please enter a patient code, for example [PATIENT-7K3Q9F]."),
+    "vault_not_available": (501, "The vault is not available in this mode."),
     "internal_error": (500, "Something went wrong while checking this file. Please try again or contact support."),
 }
 
@@ -57,25 +72,38 @@ PROBLEMS: dict[str, tuple[int, str]] = {
 class Problem(Exception):
     """A refused request: stable code, plain-language message, optional reason counts."""
 
-    def __init__(self, code: str, reasons: dict[str, int] | None = None):
+    def __init__(self, code: str, reasons: dict[str, int] | None = None, status: int | None = None,
+                 retry_after_seconds: int | None = None):
         super().__init__(code)
         self.code = code
         self.status, self.message = PROBLEMS[code]
+        if status is not None:
+            self.status = status
         self.reasons = reasons
+        self.retry_after_seconds = retry_after_seconds
+
+    @classmethod
+    def from_vault(cls, exc: VaultError, status: int | None = None) -> "Problem":
+        return cls(exc.code, status=status or VAULT_ERROR_STATUS[exc.code],
+                   retry_after_seconds=exc.retry_after_seconds)
 
     def body(self) -> dict:
         out = {"code": self.code, "message": self.message}
         if self.reasons:
             out["reasons"] = self.reasons
+        if self.retry_after_seconds is not None:
+            out["retry_after_seconds"] = self.retry_after_seconds
         return out
 
 
 class EngineService:
     def __init__(self, engine: PrivacyEngine, vault: TokenVault, registry: Registry, token: str,
                  pin_check: Callable[[str], bool] | None = None,
-                 models_verified: Callable[[], bool] = lambda: False, engine_version: str = ""):
+                 models_verified: Callable[[], bool] = lambda: False, engine_version: str = "",
+                 vault_access: VaultAccess | None = None):
         self.engine = engine
         self.vault = vault
+        self.access = vault_access
         self.registry = registry
         self.token = token
         self.pin_check = pin_check           # None until the vault PIN exists (M3): restore is refused
@@ -92,11 +120,16 @@ class EngineService:
 
     # -- jobs --------------------------------------------------------------------------------
     def create_job(self, file_name: str | None, data: bytes, log: dict) -> dict:
+        if self.access is not None and self.access.state() is not VaultState.UNLOCKED:
+            # No codes can be issued: the openapi route answers 423 for both states.
+            not_set_up = self.access.state() is VaultState.NOT_SET_UP
+            raise Problem("vault_not_set_up" if not_set_up else "vault_locked", status=423)
         adapter = self.registry.adapter_for(file_name)      # the name is used for its extension only
         if adapter is None:
             raise Problem("unsupported_type")
         log["file_type"] = adapter.source_type
         job = self.jobs.create(adapter.source_type)
+        job.processed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         try:
             job.doc = adapter.read(data, job.job_id)
         except Exception as exc:
@@ -198,20 +231,27 @@ class EngineService:
             raise Problem("not_approved")
         if fmt not in EXPORT_FORMATS[job.source_type]:
             raise Problem("format_not_allowed")
-        if header:
+        if header and fmt == "csv":
             raise Problem("header_not_available")
         if self.registry.writer is None:
             raise Problem("export_not_available")
+        header_text = export_header_text(date.today().isoformat(), self.engine_version) if header else None
         try:
-            data = self.registry.writer.write(job.doc, job.result, fmt)
+            data = self.registry.writer.write(job.doc, job.result, fmt, header=header_text)
+            # The header line is fixed text (label, date, version): everything after it is re-scanned.
+            content = data.split(b"\n", 1)[1] if header_text else data
             with self._lock:
-                leftover = len(self.engine.rescan_export(data))
+                leftover = len(self.engine.rescan_export(content))
         except Exception as exc:                # an export that cannot be checked is not released
             log["error_type"] = type(exc).__name__
             leftover = 1
         if leftover:
-            if job.state is JobState.APPROVED:
-                self.jobs.transition(job, JobState.NEEDS_REVIEW)
+            # Back to review with a gate that cannot pass as it stands; the reason clears the next
+            # time the engine works out the gate after a reviewer action (R5.4, contract 0.2.0).
+            self.jobs.transition(job, JobState.NEEDS_REVIEW)
+            job.approved_at = None              # the attestation no longer stands
+            job.result.gate = GateState.REVIEW.value
+            job.result.gate_reasons = {EXPORT_RESCAN_REASON: leftover}
             raise Problem("export_blocked", {"verifier": leftover})
         try:
             name = self.jobs.next_export_name(fmt)
@@ -221,18 +261,111 @@ class EngineService:
         return data, name, MEDIA_TYPES[fmt]
 
     def report(self, job_id: str, variant: str, log: dict) -> dict:
+        """Report JSON (R6). The detailed variant holds original values: PHI, on screen only."""
         job = self._job(job_id)
         log["file_type"] = job.source_type
-        raise Problem("report_not_available")   # report data (deid/report.py) arrives in M4
+        return self._report(job, variant)
+
+    def report_pdf(self, job_id: str, log: dict) -> tuple[bytes, str]:
+        """Summary report as a PDF with a neutral name (R6.2): never the detailed variant."""
+        job = self._job(job_id)
+        log["file_type"] = job.source_type
+        data = report_pdf.render(self._report(job, "summary"))
+        try:
+            name = self.jobs.next_report_name()
+        except ValueError:
+            raise Problem("export_not_available") from None
+        return data, name
+
+    def _report(self, job: Job, variant: str) -> dict:
+        replacements = None
+        if variant == "detailed":
+            replacements = {}
+            by_unit: dict[str, list] = {}
+            for finding in job.result.findings:
+                by_unit.setdefault(finding.unit_id, []).append(finding)
+            for unit in job.doc.units:
+                redacted = job.result.redacted_units.get(unit.unit_id, "")
+                findings = sorted(by_unit.get(unit.unit_id, []), key=lambda f: (f.start, f.end))
+                for h in _redacted_highlights(unit.text, redacted, findings):
+                    replacements[h["finding_id"]] = redacted[h["start"]:h["end"]]
+        approved = job.approved_at is not None
+        return build_report(
+            job.doc, job.result, processed_at=job.processed_at or datetime.now(timezone.utc).isoformat(),
+            approved_at=job.approved_at, reviewer="local" if approved else None, attestation=approved,
+            threshold=float(getattr(self.engine, "threshold", 0.30)), benchmark=load_benchmark(self.engine_version),
+            variant=variant, replacements=replacements)
 
     # -- restore -----------------------------------------------------------------------------
     def restore(self, text: str, pin: str | None, log: dict) -> dict:
-        if self.pin_check is None:
+        if self.access is not None:
+            if self.access.state() is not VaultState.UNLOCKED:
+                raise Problem("vault_locked", status=423)
+            self._check_pin(pin)
+        elif self.pin_check is None:
             raise Problem("restore_not_available")
-        if not pin or not self.pin_check(pin):
+        elif not pin or not self.pin_check(pin):
             raise Problem("pin_required")
         restored_text, restored, unknown = self.vault.restore(text)
         return {"text": restored_text, "restored": restored, "unknown_tokens": unknown}
+
+    # -- vault (contract 0.2.0; R7.3-R7.5) ------------------------------------------------------
+    def _vault(self) -> VaultAccess:
+        if self.access is None:
+            raise Problem("vault_not_available")
+        return self.access
+
+    def _status(self) -> dict:
+        access = self._vault()
+        return {"state": access.state().value, "retention_days": access.retention_days()}
+
+    def _check_pin(self, pin) -> None:
+        try:
+            self._vault().check_pin(pin if isinstance(pin, str) else "")
+        except VaultError as exc:
+            raise Problem.from_vault(exc) from None
+
+    def _do(self, action, *args):
+        try:
+            return action(*args)
+        except VaultError as exc:
+            raise Problem.from_vault(exc) from None
+
+    def vault_status(self, log: dict) -> dict:
+        return self._status()
+
+    def vault_setup(self, pin: str, retention_days, log: dict) -> dict:
+        passphrase = self._do(self._vault().setup, pin, retention_days)
+        return {"recovery_passphrase": passphrase, "vault": self._status()}
+
+    def vault_unlock(self, pin: str, log: dict) -> dict:
+        self._do(self._vault().unlock, pin)
+        return self._status()
+
+    def vault_lock(self, log: dict) -> dict:
+        self._vault().lock()
+        return self._status()
+
+    def vault_change_pin(self, current_pin: str, new_pin: str, log: dict) -> dict:
+        self._do(self._vault().change_pin, current_pin, new_pin)
+        return self._status()
+
+    def vault_recover(self, passphrase: str, new_pin: str, log: dict) -> dict:
+        self._do(self._vault().recover, passphrase, new_pin)
+        return self._status()
+
+    def vault_set_retention(self, days, log: dict) -> dict:
+        self._do(self._vault().set_retention_days, days)
+        return self._status()
+
+    def vault_delete_patient(self, token: str, pin: str, log: dict) -> dict:
+        access = self._vault()
+        if access.state() is not VaultState.UNLOCKED:
+            raise Problem("vault_locked")
+        self._check_pin(pin)
+        counts = self._do(access.delete_patient, token)
+        log["documents"] = counts.get("documents", 0)
+        return counts
 
     # -- helpers -----------------------------------------------------------------------------
     def _job(self, job_id: str, state: JobState | None = None) -> Job:

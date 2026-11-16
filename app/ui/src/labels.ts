@@ -68,7 +68,12 @@ export function stateLabel(state: JobState, gate: GateState): string {
 }
 
 /** Plain wording for a "Needs your check" item (R2.6). */
+/** A kept item the final check before download still finds (R5.4, D-22): it can only be removed. */
+export const FINAL_CHECK = "final_check";
+
 export function reviewWording(h: Highlight): string {
+  if (h.review_reason === FINAL_CHECK)
+    return "This can't be kept: the final check before download still finds it, and would stop the file. Remove it to share the file.";
   if (h.review_reason === "verifier") return "A second check found this in the shared version.";
   if (h.review_reason === "lowercase_name" || family(h.category) === "name") return "This looks like a person's name.";
   return `This might be a ${categoryLabel(h.category).toLowerCase()}.`;
@@ -92,12 +97,16 @@ export function reasonWording(code: string, n: number): string {
       return `${items} look${n === 1 ? "s" : ""} like a person's name written in lower case.`;
     case "verifier":
       return `${items} found by the second check.`;
+    case "final_check":
+      return `${items} can't be kept, because the final check before download still finds ${n === 1 ? "it" : "them"}.`;
     case "unsupported_content":
       return "Part of this file could not be read, so it can't be checked.";
     case "scanned_page":
       return "A page is a scanned picture. Scanned pages can't be checked yet.";
     case "detector_error":
       return "Something went wrong while checking this file. Please try again or contact support.";
+    case "export_rescan":
+      return "The last download was stopped because the final check found possible identifying information. Read the version to share again and replace anything still identifying.";
     case "timeout":
       return "Checking this file took too long. Please split it into smaller files and try again.";
     default:

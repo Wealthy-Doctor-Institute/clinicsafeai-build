@@ -148,7 +148,8 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("AGE", r"\b(?i:age[d]?|aged)\s*:?\s*(?P<v>\d{1,3})\b", 0.85),
     ("AGE", r"\b(?P<v>\d{1,3})\s*(?i:yo|y/o|y\.o\.|yrs? old)\b", 0.85),
     # Geography
-    ("STREET", r"\b\d{1,6}\s+(?:[NSEW]\.?\s+)?(?:[A-Z][a-zA-Z]+\s+){1,3}" + _STREET_SUFFIX + r"\b\.?(?:,?\s+(?:Apt|Suite|Ste|Unit|#)\.?\s*[A-Za-z0-9-]+)?", 0.9),
+    # One line only: "2025<blank line>Dear Dr." is not an address (found in the download re-scan).
+    ("STREET", r"\b\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?(?:[A-Z][a-zA-Z]+[ \t]+){1,3}" + _STREET_SUFFIX + r"\b\.?(?:,?[ \t]+(?:Apt|Suite|Ste|Unit|#)\.?[ \t]*[A-Za-z0-9-]+)?", 0.9),
     ("STREET", r"\b(?i:p\.?\s?o\.?\s+box)\s+\d+\b", 0.9),
     ("ZIP", r"\b" + _STATE_ABBR + r",? (?P<v>\d{5}(?:-\d{4})?)\b", 0.9),
     ("ZIP", r"\b(?i:zip(?: code)?|postal code)\s*:?\s*(?P<v>\d{5}(?:-\d{4})?)\b", 0.95),

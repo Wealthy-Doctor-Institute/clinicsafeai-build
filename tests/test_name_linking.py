@@ -258,3 +258,103 @@ def test_a_name_after_a_family_word_is_a_relative_even_if_a_model_says_patient(e
     out = redacted(result).splitlines()
     assert tokens(out[1])[0].startswith("[PERSON-")
     assert len({tokens(out[0])[0], tokens(out[1])[0], tokens(out[2])[0]}) == 3
+
+
+def test_a_common_word_name_part_right_after_a_title_or_patient_label_is_replaced(engine):
+    doc = make_doc(["Patient: Holly Brennan", "Patient Holly agreed to come in. Holly is a shrub."])
+    result = engine.process_document(doc)
+    out = redacted(result).splitlines()[1]
+    assert out.startswith("Patient [PATIENT-")           # labelled: replaced automatically
+    assert len(set(tokens(redacted(result), "PATIENT"))) == 1
+    review = [f for f in result.findings if f.status == "review" and f.unit_id == "u0001"]
+    assert len(review) == 1                               # the unlabelled "Holly" is still only reviewed
+
+
+# --- Recall on the synthetic benchmark (D-23): the 11 misses per 40 notes were relatives' first
+# names written in lower case after a family word (10, held for review) and a title or suffix left
+# next to a replaced name (1: "Mrs." or "DVM"). Synthetic data only.
+
+def _with_model(monkeypatch, found):
+    """Add what a model (GLiNER2) reported on top of the rules: [(text, entity, score)]."""
+    from presidio_analyzer import RecognizerResult
+
+    import deid.pipeline as pipeline
+    real = pipeline.raw_results
+
+    def raw(analyzer, text):
+        out = list(real(analyzer, text))
+        for value, entity, score in found:
+            for m in re.finditer(rf"(?<!\w){re.escape(value)}(?!\w)", text):
+                out.append(RecognizerResult(entity, m.start(), m.end(), score,
+                                            recognition_metadata={"engine": "gliner2"}))
+        return out
+
+    monkeypatch.setattr(pipeline, "raw_results", raw)
+
+
+def test_d23_a_lower_case_first_name_after_a_family_word_is_replaced(engine, monkeypatch):
+    _with_model(monkeypatch, [("alicia", "PERSON", 0.62), ("jamal", "PERSON", 0.55)])
+    doc = make_doc(["Patient: Mary Johnson", "Spoke with her daughter alicia who manages meds.",
+                    "Her son, jamal, drives her."])
+    result = engine.process_document(doc)
+    out = redacted(result)
+    assert "alicia" not in out and "jamal" not in out
+    assert [t[1:7] for t in tokens(out) if not t.startswith("[PATIENT")] == ["PERSON", "PERSON"]
+    assert not [f for f in result.findings if f.status == "review"]          # replaced, not asked
+
+
+def test_d23_lower_case_names_elsewhere_are_still_asked(engine, monkeypatch):
+    _with_model(monkeypatch, [("alicia", "PERSON", 0.62), ("will", "PERSON", 0.5)])
+    doc = make_doc(["Patient: Mary Johnson", "Seen with alicia today.", "Her daughter will drive her home."])
+    result = engine.process_document(doc)
+    asked = sorted(doc.units[int(f.unit_id[1:])].text[f.start:f.end] for f in result.findings
+                   if f.status == "review")
+    assert asked == ["alicia", "will"]                    # no family word; a common word after one
+
+
+@pytest.mark.parametrize("line, value, kept", [
+    ("Discharged with Robert Hale Jr. at 3 pm.", "Robert Hale Jr.", " at 3 pm."),
+    ("Seen with John Smith III, his father.", "John Smith III", ", his father."),
+    ("Thank you for seeing Ethan Combs DVM (DOB 09/28/1987).", "Ethan Combs", " DVM (DOB 1987)."),
+    ("Thank you for seeing Mrs. Alicia Burton today.", "Alicia Burton", " today."),
+])
+def test_d23_a_generational_suffix_goes_with_the_name_titles_and_credentials_stay(engine, monkeypatch, line,
+                                                                                 value, kept):
+    name = value.removesuffix(" Jr.").removesuffix(" III")
+    _with_model(monkeypatch, [(name, "PATIENT", 0.9)])
+    out = redacted(engine.process_document(make_doc([line])))
+    assert name not in out and out.endswith("]" + kept), out
+    assert ("Mrs. [PATIENT-" in out) == ("Mrs." in line)
+
+
+def test_d23_a_doctors_title_stays_readable(engine, monkeypatch):
+    _with_model(monkeypatch, [("Olsen", "DOCTOR", 0.9), ("John Smith", "PATIENT", 0.9)])
+    out = redacted(engine.process_document(make_doc(["Dear Dr. Olsen,", "John Smith I saw today."])))
+    assert out.startswith("Dear Dr. [DOCTOR-") and " I saw today." in out
+
+
+def test_a_second_check_surname_found_after_linking_gets_the_patients_token(engine, monkeypatch):
+    """Found in the browser test with the models: GLiNER2 marked only "Mary" in "Johnson, Mary", and
+    OpenMed then reported "Johnson" in the shared version. That surname belongs to the patient named
+    in full above, so it is replaced with the patient's code instead of being asked."""
+    from deid.pipeline import Span
+
+    real = engine._deid.detect_with_review
+
+    def detect(text):
+        spans, review = real(text)
+        if text.startswith("Johnson, Mary"):
+            spans = [s for s in spans if s.end <= 0 or s.start >= 13] + [Span(9, 13, "PATIENT", 0.39, {"gliner2"}, {"gliner2": 0.39})]
+            spans.sort(key=lambda s: s.start)
+        return spans, review
+
+    def residual(output, protected):                  # the second check reports the bare surname
+        return [{"start": m.start(), "end": m.end(), "entity": "PERSON", "score": 0.7, "engine": "openmed"}
+                for m in re.finditer(r"\bJohnson\b", output) if not any(a <= m.start() < b for a, b in protected)]
+
+    monkeypatch.setattr(engine._deid, "detect_with_review", detect)
+    monkeypatch.setattr(engine._deid, "residual", residual)
+    result = engine.process_document(make_doc(["Patient: Mary Johnson  MRN: 4482913", "Johnson, Mary was seen today."]))
+    out = redacted(result).splitlines()
+    assert "Johnson" not in out[1] and not [f for f in result.findings if f.status == "review"]
+    assert set(tokens(out[1], "PATIENT")) == set(tokens(out[0], "PATIENT"))

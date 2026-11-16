@@ -178,3 +178,27 @@ RESTRICTED_ZIP3 = frozenset({
     "036", "059", "063", "102", "203", "556", "692", "790", "821", "823",
     "830", "831", "878", "879", "884", "890", "893",
 })
+
+
+# Common clinical abbreviations and section headings (decision D-21). A model sometimes tags them as
+# an organization or a name ("HPI", "CBC"); replacing them takes clinical meaning out of the file
+# without protecting anyone, so a span that is exactly one of these is not a candidate. Two-letter
+# abbreviations are left out because they can be someone's initials, eponyms (Heberden, Baker)
+# because they are surnames, and state codes because the state is kept anyway.
+CLINICAL_TERMS = frozenset({
+    # section headings
+    "HPI", "ROS", "PMH", "PSH", "FHx", "SHx", "A/P", "Assessment", "Plan", "Assessment and Plan",
+    "Impression", "History", "Chief Complaint", "Review of Systems", "Physical Exam", "Exam", "Labs",
+    "Medications", "Allergies", "Vitals", "Progress Note", "Follow-up", "Rheumatology", "Cardiology",
+    "Dermatology", "Neurology", "Oncology", "Nephrology", "Endocrinology", "Gastroenterology",
+    "Pulmonology", "Internal Medicine", "Family Medicine", "Primary Care",
+    # laboratory and imaging
+    "CBC", "CMP", "BMP", "ESR", "CRP", "TSH", "INR", "PTT", "BUN", "HbA1c", "A1c", "LDL", "HDL",
+    "ALT", "AST", "ANA", "Anti-CCP", "CCP", "HLA-B27", "MRI", "ECG", "EKG", "CXR", "DEXA", "EMG", "EEG",
+    "Echo", "Ultrasound",
+    # conditions and drug classes
+    "SLE", "COPD", "CHF", "CAD", "CKD", "HTN", "GERD", "UTI", "DVT", "AFib", "TIA", "IBD", "DMARD",
+    "DMARDs", "NSAID", "NSAIDs", "TNF", "JAK", "PPI", "SSRI",
+    # dosing and care settings
+    "PRN", "BID", "TID", "QID", "QHS", "SubQ", "ICU", "PCP",
+})

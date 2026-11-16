@@ -20,6 +20,7 @@ import copy
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import date
 
 from contracts import CATEGORIES, CanonicalDocument, DocumentResult, Finding, GateState
 
@@ -27,13 +28,65 @@ from . import __version__
 from .models import records as model_records
 from .names import NAME_TYPES, NameIndex, promotable, relative_context
 from .pipeline import DeidConfig, Deidentifier, _trim, normalize_text
-from .taxonomy import SAFE_HARBOR_PERMITTED
+from .recognizers import _STATE_ABBR
+from .taxonomy import CLINICAL_TERMS, RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
 from .vault import InMemoryTokenVault
 
 _REVIEW_REASON = {"near_miss": "low_confidence", "lowercase_name": "lowercase_name"}
+# A kept item the second check still finds; the download re-scan would stop the file (R5.4, D-22).
+FINAL_CHECK = "final_check"
 _DECIDABLE = ("review", "removed_by_user", "kept_by_user")
 _LINKABLE = ("auto", "added_by_user", "removed_by_user")     # findings whose text is replaced
 _PLACEHOLDER = re.compile(r"\[[A-Z_]+(?:-[0-9A-HJKMNP-TV-Z]{6})?\]")     # tag or token
+
+# A CSV header cell made only of column-label words ("Email", "Member ID", "Date of birth") names a
+# column; it is not an identifier, so it is not sent to the detectors (R3.3). Any other header text
+# is checked like every other cell.
+_LABEL_WORDS = (
+    "patient|patients|member|subscriber|policy|account|insurance|insured|medical|record|records|chart|first|last|"
+    "full|middle|given|family|maiden|preferred|date|dates|of|birth|visit|admission|admit|discharge|encounter|"
+    "service|appointment|home|work|mobile|cell|primary|secondary|emergency|contact|street|postal|zip|zipcode|"
+    "e-?mail|phone|telephone|tel|fax|name|names|surname|dob|address|addr|city|town|state|county|country|mrn|ssn|"
+    "id|ids|number|num|no|code|diagnosis|dx|notes?|comments?|provider|physician|doctor|clinician|age|sex|gender|"
+    "plan|group|year|month|day|time|status|type|reason|medication|medications|allergies|unit|room|bed|npi|"
+    "license|device|serial|ip|url|website|web|employer|occupation|relationship|guardian|caregiver|next|kin|and|or|the")
+_COLUMN_LABEL = re.compile(rf"(?i)^\s*(?:(?:{_LABEL_WORDS})\b[\s_\-/#.:()]*)+$")
+
+
+def _column_label(unit) -> bool:
+    loc = unit.locator
+    return loc.kind == "csv_cell" and loc.row == 0 and bool(_COLUMN_LABEL.match(unit.text)) and bool(unit.text.strip())
+
+
+def _permitted_year(text: str, today_year: int) -> bool:
+    """A bare year is allowed under Safe Harbor (C), except a year that points to an age over 89."""
+    if not re.fullmatch(r"(?:19|20)\d{2}", text):
+        return False
+    year = int(text)
+    return today_year - 89 <= year <= today_year + 1
+
+
+_STATE = re.compile(_STATE_ABBR)
+_ADDRESS_TOKEN_BEFORE = re.compile(r"\[(?:CITY|STREET|ADDRESS|LOCATION)[A-Z_]*-[0-9A-Z]{6}\],? ?$")
+_LABEL = re.compile(r"(?i)(?:mrn|mr#|dob|ssn|npi|dea|acct|account|member|id|phone|tel|cell|fax|e-?mail|"
+                    r"policy|chart|claim|encounter|license|serial|plan|group)")
+_TOKEN_AFTER = re.compile(r"[ \t]*(?:#|no\.?)?[ \t]*:?[ \t]*\[[A-Z_]+-[0-9A-Z]{6}\]")
+
+
+def _permitted_generalized(text: str, start: int, end: int) -> bool:
+    """Text the Safe Harbor rules leave in the output on purpose (Safe Harbor B, C): a three-digit
+    ZIP followed by "**" (000 for restricted areas, so a restricted prefix is never permitted), "90+",
+    a state after an address token, and a field label ("MRN") right before a code."""
+    hit = text[start:end]
+    if re.fullmatch(r"\d{3}(?:\*\*)?", hit) and re.match(r"\d{3}\*\*", text[start:start + 5]):
+        return (start == 0 or not text[start - 1].isdigit()) and (hit[:3] == "000" or hit[:3] not in RESTRICTED_ZIP3)
+    if re.fullmatch(r"90\+?", hit) and text[start:start + 3] == "90+":
+        return True
+    if _STATE.fullmatch(hit):     # a state is kept; after an address token it cannot be initials
+        return bool(_ADDRESS_TOKEN_BEFORE.search(text, max(0, start - 24), start))
+    return bool(_LABEL.fullmatch(hit)) and bool(_TOKEN_AFTER.match(text, end))
+
+
 _VERIFY_ROUNDS = 3
 _AGE = re.compile(r"\d{1,3}")
 
@@ -78,10 +131,11 @@ class ClinicPrivacyEngine:
         # timeout_s: per-document limit (R4.6). 120 s is provisional until the spec sets a value.
         self.vault = vault if vault is not None else InMemoryTokenVault()
         self.timeout_s = timeout_s
+        self.threshold = threshold       # shown in the report's accuracy evidence (R6.3)
         self.models = models             # None: report the models verified and loaded in this process
         self._deid = Deidentifier(DeidConfig(
             engines=tuple(engines), mode="tokenize", threshold=threshold, secret="not-used-by-tokenize",
-            verify_engines=tuple(verify_engines), vault=self.vault))
+            verify_engines=tuple(verify_engines), vault=self.vault, allow_list=tuple(CLINICAL_TERMS)))
         self._jobs: dict[str, _Job] = {}
 
     # -- contracts.PrivacyEngine -------------------------------------------------------------
@@ -109,6 +163,8 @@ class ClinicPrivacyEngine:
                 start, end = len(u.text) - len(u.text.lstrip()), len(u.text.rstrip())
                 if end > start:
                     findings.append(self._finding(job, unit.unit_id, start, end, category, 1.0, ["schema"], "auto"))
+                continue
+            if _column_label(unit):
                 continue
             try:
                 spans, review = self._deid.detect_with_review(u.text)
@@ -172,6 +228,13 @@ class ClinicPrivacyEngine:
         self._refresh(job, result.job_id, findings, changed, redacted)
         return self._result(job, result.job_id, findings, redacted)
 
+    def warm_up(self) -> None:
+        """Load every detector and the second check once on a fixed synthetic sentence, so the first
+        file does not wait for the models (launcher start-up, R1.2). Issues no code and keeps nothing."""
+        text = "Synthetic warm-up note: Jane Roe, seen 01/02/2020 at Springfield General Hospital."
+        self._deid.detect_with_review(text)
+        self._deid.residual(text, [])
+
     def rescan_export(self, data: bytes) -> list[Finding]:
         try:
             text = data.decode("utf-8")
@@ -181,10 +244,15 @@ class ClinicPrivacyEngine:
         protected = [m.span() for m in _PLACEHOLDER.finditer(text)]
         findings: list[Finding] = []
         taken: list[tuple[int, int]] = []
+        this_year = date.today().year
         for hit in self._deid.residual(text, protected):
             span = (hit["start"], hit["end"])
             if _subtract(span, taken) != [span]:
                 continue                            # same text reported by a second recognizer
+            if _permitted_year(text[span[0]:span[1]], this_year):
+                continue                            # a year left by the date rule (dates to year)
+            if _permitted_generalized(text, *span):
+                continue                            # "087**" or "90+" left by the ZIP and age rules
             taken = sorted(taken + [span])
             findings.append(Finding(f"export-f{len(findings):03d}", "export", index_map[span[0]],
                                     index_map[span[1] - 1] + 1, hit["entity"], float(hit["score"]),
@@ -242,7 +310,7 @@ class ClinicPrivacyEngine:
             start, end = job.spans[f.finding_id]
             value = job.units[f.unit_id].text[start:end]
             weak = (f.status == "review" and f.review_reason in ("low_confidence", "verifier")
-                    and promotable(value))
+                    and promotable(value, job.units[f.unit_id].text, start))
             if not (weak or f.status in _LINKABLE):
                 continue
             key = index.owner(f.category, value)
@@ -293,6 +361,9 @@ class ClinicPrivacyEngine:
         age = self._age_over_89(job, findings)
         for unit_id in unit_ids:
             redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age)
+        if self._link_names(job, findings):              # the second check found a known name part
+            for unit_id in job.units:
+                redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age)
         if self._age_over_89(job, findings) != age:      # verification found an age over 89
             for unit_id in job.units:
                 redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, True)
@@ -303,8 +374,8 @@ class ClinicPrivacyEngine:
             output, segments, protected = self._render(job, job_id, unit_id, findings, age)
             if round_no == _VERIFY_ROUNDS:
                 break
-            new = self._verify(job, unit_id, output, segments, protected, findings)
-            if not new:
+            new, reopened = self._verify(job, unit_id, output, segments, protected, findings)
+            if not new and not reopened:
                 break
             findings.extend(new)
         return output
@@ -348,11 +419,15 @@ class ClinicPrivacyEngine:
         out.append(u.text[cursor:])
         return "".join(out), segments, protected
 
-    def _verify(self, job: _Job, unit_id: str, output: str, segments, protected, findings: list[Finding]):
-        """Scan the redacted text; anything found outside existing findings becomes a review item."""
+    def _verify(self, job: _Job, unit_id: str, output: str, segments, protected,
+                findings: list[Finding]) -> tuple[list[Finding], bool]:
+        """Scan the redacted text; anything found outside existing findings becomes a review item.
+        Kept text is scanned too, as the download re-scan will scan it (R5.4): a kept item the check
+        still finds goes back to review with the reason final_check (D-22). Returns (new items,
+        whether a kept item went back to review)."""
         u = job.units[unit_id]
         if u.failed:
-            return []
+            return [], False
 
         def source(pos: int, is_end: bool) -> int:
             shift = 0
@@ -364,9 +439,18 @@ class ClinicPrivacyEngine:
             return pos - shift
 
         taken = sorted(job.spans[f.finding_id] for f in findings if f.unit_id == unit_id)
-        new = []
+        kept = [f for f in findings if f.unit_id == unit_id and f.status == "kept_by_user"]
+        new, reopened = [], False
         for hit in self._deid.residual(output, protected):
+            if _permitted_generalized(output, hit["start"], hit["end"]):
+                continue                        # same rule as the download re-scan ("MRN" before a code)
             span = (source(hit["start"], False), source(hit["end"], True))
+            for f in kept:
+                start, end = job.spans[f.finding_id]
+                if f.status == "kept_by_user" and start < span[1] and span[0] < end:
+                    f.status, f.review_reason = "review", FINAL_CHECK
+                    f.detectors = sorted({*f.detectors, hit["engine"]})
+                    reopened = True
             for start, end in _subtract(span, taken):
                 start, end = _trim(u.text, start, end)
                 if end <= start or not any(ch.isalnum() for ch in u.text[start:end]):
@@ -374,7 +458,7 @@ class ClinicPrivacyEngine:
                 new.append(self._finding(job, unit_id, start, end, hit["entity"], hit["score"],
                                          [hit["engine"]], "review", "verifier"))
                 taken = sorted(taken + [(start, end)])
-        return new
+        return new, reopened
 
     # -- result ------------------------------------------------------------------------------
     def _result(self, job: _Job, job_id: str, findings: list[Finding], redacted: dict[str, str]) -> DocumentResult:
