@@ -87,7 +87,7 @@ def cmd_deidentify(a) -> int:
             audit.write(json.dumps(audit_log.from_result(res.audit, False), sort_keys=True) + "\n")
             print(f"{shown}: {status}, {res.audit['entities_found']} spans, {len(res.residual)} residual, "
                   f"{res.audit['total_ms']} ms")
-    print(f"\nProcessed {len(files)} file(s): {counts['PASS']} ready, {counts['REVIEW']} need review, "
+    print(f"\nProcessed {len(files)} file(s): {counts['PASS']} passed the checks, {counts['REVIEW']} need review, "
           f"{counts['BLOCK']} blocked. Audit log: {audit_path.name}")
     if counts["BLOCK"]:
         print(f"ERROR: {counts['BLOCK']} file(s) blocked by the release gate and not written.", file=sys.stderr)

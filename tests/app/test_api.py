@@ -376,9 +376,12 @@ def test_sec3_every_call_writes_one_phi_free_audit_event(client, vault, capsys):
     assert all(r["user_id"] == "local" and r["request_id"] for r in records)
     tokens = TOKEN_RE.findall(exported.text)
     assert tokens
+    # Request ids are random hex and timestamps are digits: either can contain a short value such
+    # as the PIN by chance, so the search covers every other field.
+    fields = json.dumps([{k: v for k, v in r.items() if k not in ("request_id", "ts")} for r in records])
     for raw in SEEDED + ["alicia", FILE_NAME, "gonzalez_maria", jid, item["finding_id"], TOKEN, PIN] + \
             [f"[{category}-{chars}]" for category, chars in tokens]:
-        assert raw not in out
+        assert raw not in fields
 
 
 # ------------------------------------------------------------------ invariants 4 and 8

@@ -20,7 +20,6 @@ like DEID_DEV_UNVERIFIED_MODELS. The check never reads files and reports no docu
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import PurePath, PureWindowsPath
@@ -69,7 +68,9 @@ def check(path: PurePath, *, platform: str = sys.platform, run: Run = _run) -> D
 
 
 def overridden() -> bool:
-    return os.environ.get(DEV_OVERRIDE) == "1"
+    from deid.models import dev_switch      # here, not at the top: importing deid loads the detectors
+
+    return dev_switch(DEV_OVERRIDE)
 
 
 def allowed(result: DiskCheck) -> bool:

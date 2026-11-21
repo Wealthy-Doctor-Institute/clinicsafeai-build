@@ -330,25 +330,25 @@ def page() -> None:
                     prog.progress((i + 1) / len(files))
                 z.writestr("processing_records.jsonl", "\n".join(records) + "\n")
             flagged = sum(r["verification findings"] for r in rows)
-            approved = sum(r["gate"] == "PASS" for r in rows)
+            passed = sum(r["gate"] == "PASS" for r in rows)
             audit.event("batch", outcome="ok", documents=len(files), residual_findings=flagged, mode=mode,
-                        engines=sorted(engines), threshold=threshold, approved=approved,
-                        needs_review=len(rows) - approved, verify_engines=list(SETTINGS.verify_engines),
-                        acknowledged=include_review if approved < len(rows) else None, **WHO)
+                        engines=sorted(engines), threshold=threshold, passed_gate=passed,
+                        needs_review=len(rows) - passed, verify_engines=list(SETTINGS.verify_engines),
+                        acknowledged=include_review if passed < len(rows) else None, **WHO)
             st.caption("Output files are numbered (doc-0001...) because file names can contain patient names. "
-                       "Files that passed the release gate are in approved/. Files that need review are left out "
+                       "Files that passed the automated checks are in passed_checks/; nobody has approved them. Files that need review are left out "
                        "unless you ticked the box to include them; then they are in needs_review/.")
             st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
             blocked = sum(r["gate"] == "BLOCK" for r in rows)
             if blocked:
                 st.error(f"{blocked} of {len(rows)} document(s) were blocked by the release gate and are not in "
                          "the zip. Run them again; if they keep failing, contact support.")
-            if approved + blocked < len(rows):
+            if passed + blocked < len(rows):
                 where = "are in needs_review/ in the zip" if include_review else "were left out of the zip"
-                st.warning(f"{len(rows) - approved - blocked} of {len(rows)} document(s) need review and {where}. "
-                           "Only files in approved/ passed the release gate.")
+                st.warning(f"{len(rows) - passed - blocked} of {len(rows)} document(s) need review and {where}. "
+                           "Only files in passed_checks/ passed the automated checks.")
             st.download_button("Download results (zip)", buf.getvalue(), file_name="deid_batch.zip",
-                               mime="application/zip", on_click=log_download, args=("batch_zip", include_review if approved < len(rows) else None))
+                               mime="application/zip", on_click=log_download, args=("batch_zip", include_review if passed < len(rows) else None))
 
     # ---------------------------------------------------------------------------- evaluation
     with tab_eval:

@@ -31,6 +31,12 @@ function LocalIcon() {
   );
 }
 
+/** SEC-7 automatic lock. The engine applies the same limit (app/engine/service.py IDLE_LOCK_SECONDS). */
+const IDLE_LOCK_MS = 15 * 60 * 1000;
+const IDLE_WARNING_MS = 60 * 1000;
+const ACTIVITY_PING_MS = 60 * 1000;
+const INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
+
 type Screen =
   | { name: "home" } | { name: "review"; jobId: string } | { name: "restore" } | { name: "help" } | { name: "settings" };
 
@@ -41,6 +47,8 @@ export function App({ connected }: { connected: boolean }) {
   const [offline, setOffline] = useState(false);
   const [session, setSession] = useState({ reminderSeen: false, clipboardNoteSeen: false });
   const [vault, setVault] = useState<VaultStatus | null>(null);
+  const [confirmLock, setConfirmLock] = useState(false);
+  const [idleSecondsLeft, setIdleSecondsLeft] = useState<number | null>(null);
 
   useEffect(() => {
     if (!connected) return;
@@ -50,12 +58,16 @@ export function App({ connected }: { connected: boolean }) {
       setVault((v) => (v ? { ...v, state: "locked", retention_days: null } : v));
       setScreen({ name: "home" });
       setFiles([]);
+      setConfirmLock(false);
+      setIdleSecondsLeft(null);
     });
   }, [connected]);
 
   // Locking closes every open file: the engine discards them (SEC-6), and the list here, which
   // holds the original file names, is cleared too. After unlocking, an empty Files screen opens.
-  const lock = async () => {
+  const lockNow = useCallback(async () => {
+    setConfirmLock(false);
+    setIdleSecondsLeft(null);
     setScreen({ name: "home" });
     setFiles([]);
     try {
@@ -63,7 +75,36 @@ export function App({ connected }: { connected: boolean }) {
     } catch {
       setVault((v) => (v ? { ...v, state: "locked" } : v));
     }
-  };
+  }, []);
+  // Unsaved review decisions are lost with the open files, so the Lock button asks first.
+  const askLock = () => (files.length > 0 ? setConfirmLock(true) : void lockNow());
+
+  // Automatic lock (SEC-7): after IDLE_LOCK_MS without keyboard, mouse or touch input, with a
+  // warning for the last minute. While the person works, a status call at most once a minute
+  // tells the engine the screen is in use: the engine locks on its own when the calls stop.
+  useEffect(() => {
+    if (vault?.state !== "unlocked") return;
+    let lastInput = Date.now();
+    let lastPing = lastInput;
+    const onInput = () => {
+      lastInput = Date.now();
+      setIdleSecondsLeft(null);
+      if (lastInput - lastPing >= ACTIVITY_PING_MS) {
+        lastPing = lastInput;
+        api.vault.status().then(setVault, () => setOffline(true));
+      }
+    };
+    for (const name of INPUT_EVENTS) window.addEventListener(name, onInput, { passive: true });
+    const timer = window.setInterval(() => {
+      const idle = Date.now() - lastInput;
+      if (idle >= IDLE_LOCK_MS) void lockNow();
+      else if (idle >= IDLE_LOCK_MS - IDLE_WARNING_MS) setIdleSecondsLeft(Math.ceil((IDLE_LOCK_MS - idle) / 1000));
+    }, 1000);
+    return () => {
+      for (const name of INPUT_EVENTS) window.removeEventListener(name, onInput);
+      window.clearInterval(timer);
+    };
+  }, [vault?.state, lockNow]);
 
   const updateJob = useCallback((job: Job) => {
     setFiles((fs) => fs.map((f) => (f.job.job_id === job.job_id ? { ...f, job } : f)));
@@ -115,8 +156,28 @@ export function App({ connected }: { connected: boolean }) {
         {health && !health.models_verified && (
           <span className="local dev" title="Development mode: the checking models are not the verified ones">Test mode</span>
         )}
-        <button className="lock" onClick={lock}>Lock</button>
+        <button className="lock" onClick={askLock}>Lock</button>
       </nav>
+      {confirmLock && (
+        <div className="banner warn" role="alert">
+          <p>
+            Lock closes {files.length === 1 ? "the open file" : `all ${files.length} open files`}. Decisions on a
+            file you have not approved yet are lost, and you would check it again after unlocking.
+          </p>
+          <div className="actions">
+            <button className="primary" onClick={() => void lockNow()}>Lock now</button>
+            <button onClick={() => setConfirmLock(false)}>Keep working</button>
+          </div>
+        </div>
+      )}
+      {idleSecondsLeft !== null && !confirmLock && (
+        <div className="banner warn" role="alert">
+          <p>
+            No activity: ClinicSafeAI locks in {idleSecondsLeft} seconds and closes the open files. Move the mouse
+            or press a key to keep working.
+          </p>
+        </div>
+      )}
       <main>
         {screen.name === "home" && (
           <Home

@@ -22,11 +22,12 @@ import time
 from dataclasses import dataclass, field
 from datetime import date
 
-from contracts import CATEGORIES, CanonicalDocument, DocumentResult, Finding, GateState
+from contracts import CATEGORIES, CanonicalDocument, DocumentResult, Finding
 
 from . import __version__
 from .columns import SCAN, SKIP, WHOLE, ColumnPlan, plan_columns, split_csv_cells
 from .models import records as model_records
+from .release import release_gate
 from .names import NAME_TYPES, NameIndex, promotable, relative_context
 from .pipeline import DeidConfig, Deidentifier, _trim, normalize_text
 from .recognizers import _STATE_ABBR
@@ -620,6 +621,6 @@ class ClinicPrivacyEngine:
                 key = f.review_reason or "low_confidence"
                 reasons[key] = reasons.get(key, 0) + 1
         reasons.update(job.blocks)
-        gate = GateState.BLOCK if job.blocks else GateState.REVIEW if reasons else GateState.PASS
+        gate = release_gate(reasons, job.blocks)
         models = model_records() if self.models is None else list(self.models)
         return DocumentResult(job_id, findings, redacted, gate.value, reasons, __version__, models)

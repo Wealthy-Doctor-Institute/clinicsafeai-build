@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 from app.engine import launch
-from app.engine.desktop import Desktop, StartError, build
+from app.engine.desktop import Desktop, StartError, build, dev_switch
 
 APP_NAME = "ClinicSafeAI"
 SELF_TEST_NOTE = ("Patient: Maria Gonzalez  MRN: 4482913  DOB: 03/14/1961\n"
@@ -122,7 +122,7 @@ def self_test(desk: Desktop, vault: bool, out) -> bool:
     checks: list[tuple[str, bool]] = []
     status, health = _json(desk.app, "GET", "/v1/health", desk.token)
     checks.append(("health", status == 200 and health.get("status") in ("ok", "degraded")))
-    development = os.environ.get("DEID_DEV_UNVERIFIED_MODELS") == "1"
+    development = dev_switch("DEID_DEV_UNVERIFIED_MODELS")
     checks.append(("models verified" if health.get("models_verified") else "models not verified (development)",
                    bool(health.get("models_verified")) or development))
     status, page = call(desk.app, "GET", "/")

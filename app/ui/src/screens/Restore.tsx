@@ -64,7 +64,12 @@ export function Restore() {
           <pre className="result" aria-live="polite">{result.text}</pre>
           <div className="actions">
             <button onClick={async () => { await navigator.clipboard.writeText(result.text); setCopied(true); }}>Copy</button>
-            {copied && <span className="muted small">Copied. Clear your clipboard when you are done.</span>}
+            {copied && (
+              <span className="muted small">
+                Copied with real patient details. Windows clipboard history (Win + V) and cloud clipboard sync keep
+                copies: clear them when you are done.
+              </span>
+            )}
           </div>
         </section>
       )}

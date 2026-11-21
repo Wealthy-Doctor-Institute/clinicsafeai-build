@@ -24,6 +24,27 @@ SPEC = ROOT / "app" / "launcher" / "clinicsafeai.spec"
 DIST = ROOT / "dist"
 
 
+UI = ROOT / "app" / "ui"
+UI_SOURCES = ("src", "public", "index.html", "package.json", "package-lock.json", "vite.config.ts", "tsconfig.json")
+
+
+def review_screen_problem(ui: Path = UI) -> str | None:
+    """Why the built review screen (app/ui/dist) cannot be packed, or None. A screen built before
+    its latest source change would ship the old screen in an app that is handed to clinics."""
+    index = ui / "dist" / "index.html"
+    if not index.is_file():
+        return "Build the review screen first: cd app/ui && npm ci && npm run build"
+    built = index.stat().st_mtime
+    for name in UI_SOURCES:
+        path = ui / name
+        files = sorted(path.rglob("*")) if path.is_dir() else [path]
+        changed = next((f for f in files if f.is_file() and f.stat().st_mtime > built), None)
+        if changed is not None:
+            return (f"The review screen was built before {changed.relative_to(ui).as_posix()} changed. "
+                    "Build it again: cd app/ui && npm run build")
+    return None
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--models", help="model folder with MANIFEST.json to place next to the app")
@@ -35,8 +56,9 @@ def main(argv=None) -> int:
         return _pack(DIST / ("ClinicSafeAI.app" if sys.platform == "darwin" else "ClinicSafeAI"),
                      (DIST / "models").is_dir() if sys.platform == "darwin" else True)
 
-    if not (ROOT / "app" / "ui" / "dist" / "index.html").is_file():
-        print("Build the review screen first: cd app/ui && npm ci && npm run build", file=sys.stderr)
+    problem = review_screen_problem()
+    if problem:
+        print(problem, file=sys.stderr)
         return 2
     if args.models and not (Path(args.models) / "MANIFEST.json").is_file():
         print(f"No MANIFEST.json in {args.models}; run scripts/fetch_models.py first.", file=sys.stderr)

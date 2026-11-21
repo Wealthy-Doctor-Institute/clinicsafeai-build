@@ -29,7 +29,7 @@ def test_block_is_never_downloadable_even_after_acknowledgement():
 
 
 def test_batch_zip_never_contains_blocked_results():
-    assert batch_folder("PASS", False) == "approved"
+    assert batch_folder("PASS", False) == "passed_checks"      # passed the checks, not approved
     assert batch_folder("REVIEW", False) is None and batch_folder("REVIEW", True) == "needs_review"
     assert batch_folder("BLOCK", True) is None and batch_folder("BLOCK", False) is None
 

@@ -18,6 +18,8 @@ Rules kept in this file:
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
 import json
 import sys
 import threading
@@ -88,6 +90,7 @@ class _Gatekeeper(BaseHTTPMiddleware):
             elif not authorized(request.headers.get("authorization"), service.token):
                 response = _problem_response(Problem("unauthorized"), request)
             else:
+                service.record_activity()
                 response = await call_next(request)
         except Exception as exc:                 # never let an error message reach a log or a response
             request.state.audit["error_type"] = type(exc).__name__
@@ -103,6 +106,28 @@ class _Gatekeeper(BaseHTTPMiddleware):
         outcome = "ok" if status < 400 else "denied" if status in (401, 403) else "error" if status >= 500 else "refused"
         audit.event(event, outcome=outcome, user_id="local", request_id=audit.new_id(), **fields)
         return response
+
+
+IDLE_CHECK_SECONDS = 15
+
+
+async def _lock_when_idle(service: EngineService) -> None:
+    """SEC-7: lock the vault once nobody has used the screen for service.idle_lock_seconds."""
+    while True:
+        await asyncio.sleep(IDLE_CHECK_SECONDS)
+        fields = await run_in_threadpool(service.lock_if_idle)
+        if fields is not None:
+            audit.event("vault_lock", outcome="ok", reason="idle", user_id="local", request_id=audit.new_id(),
+                        **fields)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(app: Starlette):
+    watcher = asyncio.create_task(_lock_when_idle(app.state.service))
+    try:
+        yield
+    finally:
+        watcher.cancel()
 
 
 # -- request parsing ---------------------------------------------------------------------------
@@ -288,7 +313,7 @@ def _on_http_error(request: Request, exc: HTTPException) -> Response:
 
 def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None, models_verified=lambda: False,
                max_upload_bytes: int = MAX_UPLOAD_BYTES, engine_version: str | None = None,
-               ui_dir: Path | None = None, vault_access=None) -> Starlette:
+               ui_dir: Path | None = None, vault_access=None, idle_lock_seconds: float | None = None) -> Starlette:
     """Build the API around a PrivacyEngine, a TokenVault and the registered format adapters.
     With `ui_dir`, the built review screen is also served at "/" (see the module docstring)."""
     if engine_version is None:
@@ -320,10 +345,11 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
     ]
     if ui_dir is not None:
         routes.append(Mount("/", app=StaticFiles(directory=ui_dir, html=True), name="ui"))
-    app = Starlette(routes=routes, middleware=[Middleware(_Gatekeeper)],
+    app = Starlette(routes=routes, middleware=[Middleware(_Gatekeeper)], lifespan=_lifespan,
                     exception_handlers={Problem: _on_problem, HTTPException: _on_http_error})
+    idle = {} if idle_lock_seconds is None else {"idle_lock_seconds": idle_lock_seconds}
     app.state.service = EngineService(engine, vault, registry, token, pin_check, models_verified, engine_version,
-                                      vault_access)
+                                      vault_access, **idle)
     app.state.max_upload_bytes = max_upload_bytes
     app.state.ui = ui_dir is not None
     return app

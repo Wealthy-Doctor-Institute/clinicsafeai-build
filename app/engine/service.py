@@ -8,6 +8,7 @@ Every method takes `log`, a dict of PHI-free fields for the audit event of the c
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import asdict
 from datetime import date, datetime, timezone
 from typing import Callable
@@ -17,6 +18,7 @@ from contracts import (
     PrivacyEngine, TokenVault, VaultAccess, VaultError, VaultState, export_header_text,
 )
 from deid import audit
+from deid.release import release_gate
 from deid.report import build_report, load_benchmark
 
 from . import report_pdf
@@ -25,6 +27,11 @@ from .jobs import Job, JobStore
 from .registry import EXPORT_FORMATS, Registry
 
 MEDIA_TYPES = {"md": "text/markdown", "txt": "text/plain", "csv": "text/csv"}
+
+# SEC-7 automatic lock: after this long without an authenticated call the engine locks the vault
+# and discards the open files, as the Lock button does. The review screen locks itself after the
+# same time without input and, while someone works, makes a status call at most once a minute.
+IDLE_LOCK_SECONDS = 15 * 60
 
 # code -> (HTTP status, plain-language message that says what to do next; spec 7.3). No PHI.
 PROBLEMS: dict[str, tuple[int, str]] = {
@@ -100,7 +107,7 @@ class EngineService:
     def __init__(self, engine: PrivacyEngine, vault: TokenVault, registry: Registry, token: str,
                  pin_check: Callable[[str], bool] | None = None,
                  models_verified: Callable[[], bool] = lambda: False, engine_version: str = "",
-                 vault_access: VaultAccess | None = None):
+                 vault_access: VaultAccess | None = None, idle_lock_seconds: float = IDLE_LOCK_SECONDS):
         self.engine = engine
         self.vault = vault
         self.access = vault_access
@@ -111,6 +118,25 @@ class EngineService:
         self.engine_version = engine_version
         self.jobs = JobStore()
         self._lock = threading.Lock()        # one engine call at a time (single reviewer per engine)
+        self.idle_lock_seconds = idle_lock_seconds
+        self._last_activity = time.monotonic()
+
+    # -- automatic lock (SEC-7) --------------------------------------------------------------
+    def record_activity(self) -> None:
+        """An authenticated call arrived: the screen is in use."""
+        self._last_activity = time.monotonic()
+
+    def lock_if_idle(self, now: float | None = None) -> dict | None:
+        """Lock the vault, discarding the open files, once `idle_lock_seconds` have passed since
+        the last authenticated call. Returns the audit fields of the lock, or None when it did not lock."""
+        if self.access is None or self.access.state() is not VaultState.UNLOCKED:
+            return None
+        idle = (time.monotonic() if now is None else now) - self._last_activity
+        if idle < self.idle_lock_seconds:
+            return None
+        log: dict = {}
+        self.vault_lock(log)
+        return log
 
     # -- status ------------------------------------------------------------------------------
     def health(self, log: dict) -> dict:
@@ -138,8 +164,9 @@ class EngineService:
                 job.result = self.engine.process_document(job.doc)
         except Exception as exc:                # fail closed: the job exists but can never be released
             log["error_type"] = type(exc).__name__
+            blocks = {"detector_error": 1}
             job.result = DocumentResult(job.job_id, [], {u.unit_id: "" for u in job.doc.units},
-                                        GateState.BLOCK.value, {"detector_error": 1}, self.engine_version)
+                                        release_gate(blocks, blocks).value, blocks, self.engine_version)
         self.jobs.transition(job, JobState.DETECTED)
         blocked = job.result.gate == GateState.BLOCK.value
         self.jobs.transition(job, JobState.BLOCKED if blocked else JobState.NEEDS_REVIEW)
@@ -250,8 +277,8 @@ class EngineService:
             # time the engine works out the gate after a reviewer action (R5.4, contract 0.2.0).
             self.jobs.transition(job, JobState.NEEDS_REVIEW)
             job.approved_at = None              # the attestation no longer stands
-            job.result.gate = GateState.REVIEW.value
             job.result.gate_reasons = {EXPORT_RESCAN_REASON: leftover}
+            job.result.gate = release_gate(job.result.gate_reasons).value
             raise Problem("export_blocked", {"verifier": leftover})
         try:
             name = self.jobs.next_export_name(fmt)

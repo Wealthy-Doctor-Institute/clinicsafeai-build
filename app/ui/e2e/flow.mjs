@@ -158,8 +158,14 @@ try {
   await page.getByText("Not found on this computer: [PERSON-ZZZZZZ]").waitFor();
   await shot(page, "restored");
 
-  // Spec 9.4 Lock, then unlock with the PIN.
+  // Spec 9.4 Lock, then unlock with the PIN. With files open, Lock asks first: their unsaved review
+  // decisions are lost. "Keep working" leaves everything as it was.
   await nav.getByRole("button", { name: "Lock" }).click();
+  await page.getByText(/Lock closes (the open file|all \d+ open files)/).waitFor();
+  await page.getByRole("button", { name: "Keep working" }).click();
+  assert.equal(await page.getByRole("heading", { name: "ClinicSafeAI is locked" }).count(), 0, "keep working stays unlocked");
+  await nav.getByRole("button", { name: "Lock" }).click();
+  await page.getByRole("button", { name: "Lock now" }).click();
   await page.getByRole("heading", { name: "ClinicSafeAI is locked" }).waitFor();
   await page.getByLabel("PIN").fill("000000");
   await page.getByRole("button", { name: "Unlock" }).click();

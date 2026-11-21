@@ -3,13 +3,15 @@ launcher (app/launcher), which may not import deid/ or documents/ itself (WORKST
 
 Start-up order, each step failing closed with a plain message (StartError):
 1. Full-disk encryption on the drive that holds the vault (R1.6, invariant 4), before any file
-   is created.
+   is created. Then the audit file next to the vault (`audit_path()`): the windowed app has no
+   console, so its PHI-free audit events are kept there (SEC-3).
 2. The operating system key store (Windows Credential Manager, macOS Keychain) for the vault key.
 3. The review screen files, when the screen is served.
 4. The models, verified against MANIFEST.json before load (invariant 2), then loaded once
    (warm-up) so the first file does not wait.
 
-Development and test switches, never for a physician's computer (like DEID_DEV_UNVERIFIED_MODELS):
+Development and test switches, never for a physician's computer: a packaged app honours them only
+in the build workflow (CI=true; deid.models.dev_switch):
 DEID_DEV_ALLOW_UNENCRYPTED_DISK=1 (app/engine/disk.py), DEID_DEV_MEMORY_KEYSTORE=1 (vault key in
 memory, lost when the app stops), and rules_only=True, which is honoured only together with
 DEID_DEV_UNVERIFIED_MODELS=1.
@@ -17,7 +19,6 @@ DEID_DEV_UNVERIFIED_MODELS=1.
 
 from __future__ import annotations
 
-import os
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -69,6 +70,14 @@ class StartError(Exception):
         self.message, self.code = message, code
 
 
+def dev_switch(name: str) -> bool:
+    """The development-switch rule (deid.models.dev_switch) for the launcher, which may not import
+    deid itself (WORKSTREAMS.md rule 2)."""
+    from deid.models import dev_switch as honoured
+
+    return honoured(name)
+
+
 def _store_name() -> str:
     return {"win32": "Windows Credential Manager", "darwin": "the macOS Keychain"}.get(sys.platform, "the key store")
 
@@ -88,13 +97,18 @@ def check_disk(vault_file: Path) -> None:
 def key_store():
     from deid.vault.keys import KeyringKeyStore, KeyStoreUnavailable, MemoryKeyStore
 
-    if os.environ.get(MEMORY_KEYSTORE) == "1":
+    if dev_switch(MEMORY_KEYSTORE):
         print(f"Development only: {MEMORY_KEYSTORE}=1, the vault key is kept in memory.", file=sys.stderr)
         return MemoryKeyStore()
     try:
         return KeyringKeyStore()
     except KeyStoreUnavailable:
         raise StartError(_KEY_STORE_MESSAGE.format(store=_store_name()), 3) from None
+
+
+def audit_path() -> Path:
+    """The audit file, next to the vault in the user's own app-data folder."""
+    return launch.vault_path().parent / "audit" / "audit.jsonl"
 
 
 def open_vault():
@@ -154,11 +168,14 @@ def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True,
 
     status("Checking this computer")
     access = open_vault()
+    from deid import audit
+
+    audit.keep_in_file(audit_path())            # the windowed app has no console (SEC-3)
     if ui and not (UI_DIST / "index.html").is_file():
         raise StartError(_UI_MESSAGE, 3)
     status("Checking the models")
     options = {}
-    if rules_only and os.environ.get(UNVERIFIED_MODELS) == "1":
+    if rules_only and dev_switch(UNVERIFIED_MODELS):
         options = {"engines": ("rules",), "verify_engines": ()}
     try:
         engine = ClinicPrivacyEngine(vault=access, **options)   # verifies every model before load
