@@ -49,12 +49,15 @@ export function App({ connected }: { connected: boolean }) {
     whenLocked(() => {
       setVault((v) => (v ? { ...v, state: "locked", retention_days: null } : v));
       setScreen({ name: "home" });
+      setFiles([]);
     });
   }, [connected]);
 
-  // Locking closes every screen that shows patient details; after unlocking, Files opens.
+  // Locking closes every open file: the engine discards them (SEC-6), and the list here, which
+  // holds the original file names, is cleared too. After unlocking, an empty Files screen opens.
   const lock = async () => {
     setScreen({ name: "home" });
+    setFiles([]);
     try {
       setVault(await api.vault.lock());
     } catch {

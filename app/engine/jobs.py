@@ -51,6 +51,13 @@ class JobStore:
         with self._lock:
             return self._jobs.pop(job_id, None) is not None
 
+    def clear(self) -> list[str]:
+        """Discard every job (on vault lock); returns the discarded ids."""
+        with self._lock:
+            ids = list(self._jobs)
+            self._jobs.clear()
+            return ids
+
     @staticmethod
     def transition(job: Job, new: JobState) -> None:
         if not can_transition(job.state, new):

@@ -28,7 +28,12 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--models", help="model folder with MANIFEST.json to place next to the app")
     parser.add_argument("--zip", action="store_true", help="pack the app (and models) into one zip file")
+    parser.add_argument("--zip-only", action="store_true",
+                        help="only pack an app built before (after signing it: scripts/windows_signing.py)")
     args = parser.parse_args(argv)
+    if args.zip_only:
+        return _pack(DIST / ("ClinicSafeAI.app" if sys.platform == "darwin" else "ClinicSafeAI"),
+                     (DIST / "models").is_dir() if sys.platform == "darwin" else True)
 
     if not (ROOT / "app" / "ui" / "dist" / "index.html").is_file():
         print("Build the review screen first: cd app/ui && npm ci && npm run build", file=sys.stderr)
@@ -48,13 +53,21 @@ def main(argv=None) -> int:
         _check_models(target)
     print(f"Built {app}")
     if args.zip:
-        system = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
-        name = f"ClinicSafeAI-{system}-{platform.machine().lower()}"
-        if sys.platform == "darwin":
-            archive = _zip_mac(app, DIST / "models" if args.models else None, DIST / f"{name}.zip")
-        else:
-            archive = shutil.make_archive(str(DIST / name), "zip", root_dir=DIST, base_dir=app.name)
-        print(f"Packed {archive}")
+        return _pack(app, bool(args.models))
+    return 0
+
+
+def _pack(app: Path, with_models: bool) -> int:
+    if not app.exists():
+        print(f"No app at {app}; build it first.", file=sys.stderr)
+        return 2
+    system = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+    name = f"ClinicSafeAI-{system}-{platform.machine().lower()}"
+    if sys.platform == "darwin":
+        archive = _zip_mac(app, DIST / "models" if with_models else None, DIST / f"{name}.zip")
+    else:
+        archive = shutil.make_archive(str(DIST / name), "zip", root_dir=DIST, base_dir=app.name)
+    print(f"Packed {archive}")
     return 0
 
 

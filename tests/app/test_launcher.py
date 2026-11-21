@@ -97,3 +97,33 @@ def test_launcher_scripts_use_the_project_environment():
     command = (folder / "ClinicSafeAI.command").read_text(encoding="utf-8")
     assert "pythonw.exe\" -m app.launcher" in cmd and ".venv/bin/python -m app.launcher" in command
     assert command.startswith("#!/bin/bash")
+
+
+def test_d28_smart_app_control_block_gets_a_plain_message(monkeypatch):
+    """Windows Smart App Control refuses unsigned libraries (spaCy's compiled files first). The
+    physician sees what happened and is not told to turn the protection off."""
+    import builtins
+
+    from app.engine import desktop
+
+    error = ImportError("DLL load failed while importing strings: An Application Control policy has blocked this file.")
+    assert desktop.blocked_by_app_control(error)
+    wrapped = RuntimeError("load failed")
+    wrapped.__cause__ = OSError(4551, "blocked")
+    wrapped.__cause__.winerror = 4551
+    assert desktop.blocked_by_app_control(wrapped)
+    assert not desktop.blocked_by_app_control(ImportError("No module named 'gliner2'"))
+
+    real_import = builtins.__import__
+
+    def blocked(name, *args, **kwargs):
+        if name == "deid.engine":
+            raise error
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(desktop, "open_vault", lambda: object())
+    monkeypatch.setattr(builtins, "__import__", blocked)
+    with pytest.raises(desktop.StartError) as raised:
+        desktop.build(ui=False)
+    assert raised.value.code == 6
+    assert "Smart App Control" in raised.value.message and "Do not turn Smart App Control off" in raised.value.message

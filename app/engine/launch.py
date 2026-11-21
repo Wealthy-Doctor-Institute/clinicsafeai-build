@@ -89,16 +89,40 @@ def browser_url(port: int, token: str) -> str:
 
 
 def announce(port: int, token: str, out=None, err=None, ui: bool = False, open_browser: bool = False) -> None:
-    """One JSON handshake line on stdout for the desktop shell (spec 4.2); for the browser, the
-    address goes to stderr so stdout stays one line."""
+    """One JSON handshake line on stdout for the desktop shell (spec 4.2). That private handshake
+    is the only output that carries the launch token. For the browser, a status line goes to
+    stderr without the token (SEC-5): the browser is opened with the token in the URL fragment.
+    Only when no browser could be opened and stderr is an interactive terminal is the full
+    address shown, so a collected log or support capture never holds a usable credential."""
     out = out if out is not None else sys.stdout
     err = err if err is not None else sys.stderr
     hello = {"clinicsafeai_engine": {"host": HOST, "port": port, "token": token,
                                      "contract_version": CONTRACT_VERSION}}
     print(json.dumps(hello), file=out, flush=True)
-    if ui:
-        url = browser_url(port, token)
-        print(f"\nClinicSafeAI is running on this computer only. Open:\n    {url}\nPress Ctrl+C to stop; "
+    if not ui:
+        return
+    url = browser_url(port, token)
+    opened = False
+    if open_browser:
+        try:
+            opened = bool(webbrowser.open(url))
+        except Exception:                       # no browser on this system: fall through to the message
+            opened = False
+    plain = f"http://{HOST}:{port}/"
+    if opened:
+        print(f"\nClinicSafeAI is running on this computer only ({plain}). The review screen opened in your "
+              "browser.\nPress Ctrl+C to stop; open files are discarded when it stops.\n", file=err, flush=True)
+    elif _is_terminal(err):
+        print(f"\nClinicSafeAI is running on this computer only. Open:\n    {url}\nThis address contains a "
+              "one-time key for this launch: do not share it or paste it anywhere.\nPress Ctrl+C to stop; "
               "open files are discarded when it stops.\n", file=err, flush=True)
-        if open_browser:
-            webbrowser.open(url)
+    else:
+        print(f"\nClinicSafeAI is running on this computer only ({plain}). The browser could not be opened and "
+              "the address with its key is shown only in an interactive terminal.\n", file=err, flush=True)
+
+
+def _is_terminal(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except Exception:
+        return False

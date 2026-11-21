@@ -39,6 +39,27 @@ _MODELS_MESSAGE = ("ClinicSafeAI can't start: the checking models are missing or
                    "cannot be trusted. Put the \"models\" folder that came with ClinicSafeAI next to the app "
                    "and open it again, or ask your IT support. Details: {detail}")
 
+# Windows Smart App Control (or another App Control policy) refused a library of the app (D-28).
+_BLOCKED_MESSAGE = ("ClinicSafeAI can't start: Windows Smart App Control blocked part of this copy of the app "
+                    "because it is not signed. Install the signed ClinicSafeAI from your IT support or WDI. "
+                    "Do not turn Smart App Control off for ClinicSafeAI.")
+# ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION and the Smart App Control status codes in Windows messages.
+_BLOCKED_SIGNS = ("application control policy", "blocked this file", "smart app control", "0xc0e90002",
+                  "0xc0e9000a", "code integrity")
+
+
+def blocked_by_app_control(exc: BaseException | None) -> bool:
+    """Whether a start-up failure is Windows refusing to load an unsigned library."""
+    seen = 0
+    while exc is not None and seen < 10:
+        if getattr(exc, "winerror", None) == 4551:
+            return True
+        if any(sign in str(exc).casefold() for sign in _BLOCKED_SIGNS):
+            return True
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+    return False
+
 
 class StartError(Exception):
     """The app does not start. `message` is plain text for the physician; `code` is the exit code."""
@@ -121,8 +142,13 @@ class Desktop:
 def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True,
           status: Callable[[str], None] = lambda message: None) -> Desktop:
     """Disk, key store, screen files and models, in that order; raises StartError."""
-    from deid import models
-    from deid.engine import ClinicPrivacyEngine
+    try:
+        from deid import models
+        from deid.engine import ClinicPrivacyEngine     # loads spaCy, torch and the other compiled libraries
+    except (ImportError, OSError) as exc:
+        if blocked_by_app_control(exc):
+            raise StartError(_BLOCKED_MESSAGE, 6) from None
+        raise
 
     from .main import UI_DIST, create_app, default_registry
 
@@ -141,6 +167,10 @@ def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True,
             engine.warm_up()
     except models.ModelIntegrityError as exc:                   # names model files only, no document content
         raise StartError(_MODELS_MESSAGE.format(detail=exc), 3) from None
+    except (ImportError, OSError) as exc:                       # a library loaded with the models
+        if blocked_by_app_control(exc):
+            raise StartError(_BLOCKED_MESSAGE, 6) from None
+        raise
     token = new_token()
     app = create_app(engine=engine, vault=access, registry=default_registry(), token=token, vault_access=access,
                      models_verified=models.all_verified, ui_dir=UI_DIST if ui else None)

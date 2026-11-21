@@ -180,3 +180,22 @@ def test_secrets_are_never_echoed_in_errors(api):
 def test_invalid_bodies_are_refused_without_echo(api):
     r = api.post("/v1/vault/unlock", content=b'{"pin": 246813}')
     assert r.status_code == 422 and "246813" not in r.text
+
+
+def test_lock_closes_open_files_and_blocks_every_patient_data_route(api):
+    # SEC-6: after Lock, a client that still holds the launch token cannot read an open document.
+    setup(api)
+    job_id = upload(api).json()["job_id"]
+    assert api.get(f"/v1/jobs/{job_id}/view").status_code == 200
+    assert api.post("/v1/vault/lock").status_code == 200
+    for method, path in [("get", f"/v1/jobs/{job_id}"), ("get", f"/v1/jobs/{job_id}/view"),
+                         ("get", f"/v1/jobs/{job_id}/report?variant=detailed"),
+                         ("get", f"/v1/jobs/{job_id}/report?variant=summary"),
+                         ("get", f"/v1/jobs/{job_id}/report.pdf")]:
+        r = getattr(api, method)(path)
+        assert r.status_code == 423 and r.json()["code"] == "vault_locked", (path, r.status_code)
+        assert all(raw not in r.text for raw in ("Maria", "Gonzalez", "4482913"))
+    assert api.post("/v1/vault/unlock", json={"pin": PIN}).status_code == 200
+    # The job was discarded on lock: unlocking does not bring the original text back.
+    r = api.get(f"/v1/jobs/{job_id}/view")
+    assert r.status_code == 404 and r.json()["code"] == "job_not_found"

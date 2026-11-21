@@ -184,4 +184,26 @@ def test_ui_launch_line_goes_to_stderr_and_the_handshake_stays_one_json_line():
     launch.announce(port=50000, token="tok", out=out, err=err, ui=True, open_browser=False)
     lines = out.getvalue().splitlines()
     assert len(lines) == 1 and json.loads(lines[0])["clinicsafeai_engine"]["port"] == 50000
-    assert "http://127.0.0.1:50000/#token=tok" in err.getvalue()
+    # SEC-5: a collected log (not a terminal) never holds the token-bearing address.
+    assert "tok" not in err.getvalue().replace("token", "") and "#token=" not in err.getvalue()
+    assert "http://127.0.0.1:50000/" in err.getvalue()
+
+
+class _Tty(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def test_ui_address_with_token_only_in_an_interactive_terminal_when_no_browser_opened():
+    out, err = io.StringIO(), _Tty()
+    launch.announce(port=50000, token="tok-secret", out=out, err=err, ui=True, open_browser=False)
+    assert "http://127.0.0.1:50000/#token=tok-secret" in err.getvalue()
+
+
+def test_ui_address_has_no_token_after_the_browser_opened(monkeypatch):
+    opened = []
+    monkeypatch.setattr(launch.webbrowser, "open", lambda url: opened.append(url) or True)
+    out, err = io.StringIO(), _Tty()
+    launch.announce(port=50000, token="tok-secret", out=out, err=err, ui=True, open_browser=True)
+    assert opened == ["http://127.0.0.1:50000/#token=tok-secret"]
+    assert "tok-secret" not in err.getvalue()

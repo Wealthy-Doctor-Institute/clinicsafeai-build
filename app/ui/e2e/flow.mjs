@@ -216,8 +216,15 @@ try {
   await page.getByLabel("PIN").fill(RECOVERED_PIN);
   await page.getByRole("button", { name: "Unlock" }).click();
   await page.getByText("Drop a file here").waitFor();
+  // SEC-6: Lock closed every open file; none is listed after unlocking.
+  assert.equal(await page.locator(".recent .item").count(), 0, "lock closes open files");
 
   // Discard an open file.
+  await page.setInputFiles("input[type=file]", {
+    name: "note_to_discard.txt", mimeType: "text/plain", buffer: Buffer.from(NOTE, "utf-8"),
+  });
+  await badge.getByText("Needs your check").waitFor();
+  await nav.getByRole("button", { name: "Files" }).click();
   await page.locator(".recent .item").first().click();
   await page.getByRole("button", { name: "Discard this file" }).click();
   await page.getByText("Drop a file here").waitFor();

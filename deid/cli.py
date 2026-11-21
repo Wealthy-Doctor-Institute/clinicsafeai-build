@@ -24,12 +24,15 @@ def _quiet():
         logging.getLogger(name).setLevel(logging.ERROR)
 
 
-_NEUTRAL = re.compile(r"deidentified_(\d{4}-\d{2}-\d{2})_(\d{4})\.txt")
+_NEUTRAL = re.compile(r"(?:deidentified|needs_review)_(\d{4}-\d{2}-\d{2})_(\d{4})\.txt")
+EXIT_REVIEW = 1      # some output needs a person to check it (written to needs_review/)
+EXIT_BLOCKED = 4     # the gate blocked at least one file; nothing was written for it
 
 
 def cmd_deidentify(a) -> int:
     from . import audit as audit_log
     from .pipeline import DeidConfig, Deidentifier
+    from .release import gate_status
 
     src, dst = Path(a.input), Path(a.output)
     files = sorted(src.glob("**/*.txt")) if src.is_dir() else [src]
@@ -51,11 +54,13 @@ def cmd_deidentify(a) -> int:
     # Output names are neutral and never derived from the input name (R5.3, invariant 9). Numbering
     # continues after any output already written today.
     stamp = date.today().isoformat()
-    number = max((int(m.group(2)) for p in dst.iterdir() if (m := _NEUTRAL.fullmatch(p.name)) and m.group(1) == stamp),
+    existing = [*dst.iterdir(), *((dst / "needs_review").iterdir() if (dst / "needs_review").is_dir() else ())]
+    number = max((int(m.group(2)) for p in existing if (m := _NEUTRAL.fullmatch(p.name)) and m.group(1) == stamp),
                  default=0)
     groups: dict[str, str] = {}
     audit_path = dst / "audit.jsonl"
-    residual_total = 0
+    review_dir = dst / "needs_review"
+    counts = {"PASS": 0, "REVIEW": 0, "BLOCK": 0}
     with audit_path.open("a", encoding="utf-8") as audit:
         for f in files:
             rel = f.relative_to(src) if src.is_dir() else Path(f.name)
@@ -64,15 +69,32 @@ def cmd_deidentify(a) -> int:
             number += 1
             name = f"deidentified_{stamp}_{number:04d}.txt"
             res = deid.process(f.read_text(encoding="utf-8", errors="replace"), group_id=group, doc_id=name)
-            (dst / name).write_text(res.text, encoding="utf-8")
+            # Gate first, write second (invariant 7). Anything other than PASS is never written under
+            # the release name: REVIEW output goes to needs_review/ for a person to check, and BLOCK
+            # output (detector error, timeout, unsupported content) is not written at all.
+            status = gate_status(res)
+            counts[status] += 1
+            if status == "PASS":
+                (dst / name).write_text(res.text, encoding="utf-8")
+                shown = name
+            elif status == "REVIEW":
+                review_dir.mkdir(exist_ok=True)
+                shown = f"needs_review/needs_review_{stamp}_{number:04d}.txt"
+                (dst / shown).write_text(res.text, encoding="utf-8")
+            else:
+                shown = f"{name} (not written)"
             # Allow-listed fields only: no file name, offsets or fingerprints (invariant 3, SEC-3).
             audit.write(json.dumps(audit_log.from_result(res.audit, False), sort_keys=True) + "\n")
-            residual_total += len(res.residual)
-            print(f"{name}: {res.audit['entities_found']} spans, {len(res.residual)} residual, {res.audit['total_ms']} ms")
-    print(f"\nWrote {len(files)} file(s). Audit log: {audit_path.name}")
-    if residual_total:
-        print(f"WARNING: {residual_total} residual finding(s) need human review.", file=sys.stderr)
-        return 1
+            print(f"{shown}: {status}, {res.audit['entities_found']} spans, {len(res.residual)} residual, "
+                  f"{res.audit['total_ms']} ms")
+    print(f"\nProcessed {len(files)} file(s): {counts['PASS']} ready, {counts['REVIEW']} need review, "
+          f"{counts['BLOCK']} blocked. Audit log: {audit_path.name}")
+    if counts["BLOCK"]:
+        print(f"ERROR: {counts['BLOCK']} file(s) blocked by the release gate and not written.", file=sys.stderr)
+        return EXIT_BLOCKED
+    if counts["REVIEW"]:
+        print(f"WARNING: {counts['REVIEW']} file(s) need human review before use (needs_review/).", file=sys.stderr)
+        return EXIT_REVIEW
     return 0
 
 

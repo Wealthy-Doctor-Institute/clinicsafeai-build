@@ -120,10 +120,7 @@ class EngineService:
 
     # -- jobs --------------------------------------------------------------------------------
     def create_job(self, file_name: str | None, data: bytes, log: dict) -> dict:
-        if self.access is not None and self.access.state() is not VaultState.UNLOCKED:
-            # No codes can be issued: the openapi route answers 423 for both states.
-            not_set_up = self.access.state() is VaultState.NOT_SET_UP
-            raise Problem("vault_not_set_up" if not_set_up else "vault_locked", status=423)
+        self._require_unlocked()                 # no codes can be issued while locked
         adapter = self.registry.adapter_for(file_name)      # the name is used for its extension only
         if adapter is None:
             raise Problem("unsupported_type")
@@ -155,12 +152,15 @@ class EngineService:
         return self._job_json(job)
 
     def delete_job(self, job_id: str, log: dict) -> None:
-        job = self._job(job_id)
+        job = self._job(job_id, allow_locked=True)   # removing patient data is allowed while locked
+        self._discard(job_id)
+        log["file_type"] = job.source_type
+
+    def _discard(self, job_id: str) -> None:
         self.jobs.delete(job_id)
         forget = getattr(self.engine, "forget", None)
         if callable(forget):
             forget(job_id)
-        log["file_type"] = job.source_type
 
     def view(self, job_id: str, log: dict) -> dict:
         job = self._job(job_id)
@@ -241,7 +241,7 @@ class EngineService:
             # The header line is fixed text (label, date, version): everything after it is re-scanned.
             content = data.split(b"\n", 1)[1] if header_text else data
             with self._lock:
-                leftover = len(self.engine.rescan_export(content))
+                leftover = len(self.engine.rescan_export(content, job_id=job_id))
         except Exception as exc:                # an export that cannot be checked is not released
             log["error_type"] = type(exc).__name__
             leftover = 1
@@ -299,8 +299,7 @@ class EngineService:
     # -- restore -----------------------------------------------------------------------------
     def restore(self, text: str, pin: str | None, log: dict) -> dict:
         if self.access is not None:
-            if self.access.state() is not VaultState.UNLOCKED:
-                raise Problem("vault_locked", status=423)
+            self._require_unlocked()
             self._check_pin(pin)
         elif self.pin_check is None:
             raise Problem("restore_not_available")
@@ -343,7 +342,17 @@ class EngineService:
         return self._status()
 
     def vault_lock(self, log: dict) -> dict:
-        self._vault().lock()
+        access = self._vault()
+        # Lock closes every open file: the originals held in memory are discarded with their jobs,
+        # so no client holding the launch token can read them while the PIN screen shows (SEC-6).
+        # Discard first, then lock, so a failure to lock never leaves patient text readable.
+        discarded = self.jobs.clear()
+        forget = getattr(self.engine, "forget", None)
+        if callable(forget):
+            for job_id in discarded:
+                forget(job_id)
+        access.lock()
+        log["documents"] = len(discarded)
         return self._status()
 
     def vault_change_pin(self, current_pin: str, new_pin: str, log: dict) -> dict:
@@ -368,7 +377,18 @@ class EngineService:
         return counts
 
     # -- helpers -----------------------------------------------------------------------------
-    def _job(self, job_id: str, state: JobState | None = None) -> Job:
+    def _require_unlocked(self) -> None:
+        """Every operation on patient data needs an unlocked vault when a vault is configured.
+        The openapi routes answer 423 for both not-set-up and locked."""
+        if self.access is None:
+            return
+        state = self.access.state()
+        if state is not VaultState.UNLOCKED:
+            raise Problem("vault_not_set_up" if state is VaultState.NOT_SET_UP else "vault_locked", status=423)
+
+    def _job(self, job_id: str, state: JobState | None = None, allow_locked: bool = False) -> Job:
+        if not allow_locked:
+            self._require_unlocked()
         job = self.jobs.get(job_id)
         if job is None:
             raise Problem("job_not_found")

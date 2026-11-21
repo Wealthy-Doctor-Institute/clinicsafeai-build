@@ -67,9 +67,11 @@ def run_window(rules_only: bool = False, open_browser: bool = True, close_after:
             events.put(("ready", desk))
         except StartError as exc:
             events.put(("refused", exc))
-        except Exception:                                    # noqa: BLE001 - shown plainly, never with content
-            events.put(("refused", StartError("ClinicSafeAI can't start because of an unexpected problem. "
-                                              "Open it again, or ask your IT support.", 1)))
+        except Exception as exc:                             # noqa: BLE001 - shown plainly, never with content
+            from app.engine.desktop import _BLOCKED_MESSAGE, blocked_by_app_control
+            message = (_BLOCKED_MESSAGE if blocked_by_app_control(exc) else
+                       "ClinicSafeAI can't start because of an unexpected problem. Open it again, or ask your IT support.")
+            events.put(("refused", StartError(message, 6 if blocked_by_app_control(exc) else 1)))
 
     def open_app() -> None:
         if state["desk"] is not None:

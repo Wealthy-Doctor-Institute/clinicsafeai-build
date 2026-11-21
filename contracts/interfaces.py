@@ -60,8 +60,9 @@ class PrivacyEngine(Protocol):
     def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
                     start: int, end: int, category: str) -> DocumentResult: ...
 
-    def rescan_export(self, data: bytes) -> list[Finding]:
-        """Final scan of the written export (R5.4). Any finding blocks the save."""
+    def rescan_export(self, data: bytes, job_id: str | None = None) -> list[Finding]:
+        """Final scan of the written export (R5.4). Any finding blocks the save. With the job, a
+        CSV export is checked cell by cell under that job's column plans (D-27)."""
         ...
 
 
