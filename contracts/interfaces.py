@@ -4,6 +4,7 @@
 |------------------|----------------|---------------------|------------------|
 | DocumentAdapter  | Dev 2          | documents/          | Dev 3 (app/engine) |
 | ExportWriter     | Dev 2          | documents/          | Dev 3 (app/engine) |
+| PageWriter       | Dev 2          | documents/          | Dev 3 (app/engine) |
 | PrivacyEngine    | Dev 1          | deid/               | Dev 3 (app/engine) |
 | TokenVault       | Dev 1          | deid/vault/         | Dev 1 engine, Dev 3 Restore names |
 | VaultAccess      | Dev 1          | deid/vault/         | Dev 3 (app/engine) |
@@ -13,9 +14,10 @@ Integration tests in tests/integration/ exercise these boundaries end to end.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
-from .document import CanonicalDocument, SourceType
+from .document import Box, CanonicalDocument, CoveredArea, SourceType
 from .findings import DocumentResult, Finding
 from .vault import VaultState
 
@@ -37,13 +39,53 @@ class ExportWriter(Protocol):
 
     def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str,
               header: str | None = None) -> bytes:
-        """fmt is "md", "txt" or "csv". Uses result.redacted_units only; never original text.
+        """fmt is "md", "txt", "csv" or "xlsx". Uses result.redacted_units only; never original text.
 
         `header` is the optional first line (R5.5), built by the caller with
         `contracts.export_header_text()`. The writer puts it on a line of its own before the
-        content: as `<!-- header -->` for "md", as plain text for "txt". A header with "csv"
-        raises ValueError, because a CSV download keeps exactly the source columns (R5.2). The
-        caller re-scans everything after that first line (R5.4)."""
+        content: as `<!-- header -->` for "md", as plain text for "txt". A header with "csv" or
+        "xlsx" raises ValueError, because a spreadsheet download keeps exactly the source columns
+        (R5.2). The caller re-scans everything after that first line (R5.4)."""
+        ...
+
+    def read_back(self, data: bytes, fmt: str) -> list[tuple[int | None, bytes]]:
+        """What the re-scan reads of a written download (R5.4), as (table, UTF-8 text) pairs: the
+        file itself for "md", "txt" and "csv" (table None), and one CSV text per sheet for "xlsx"
+        (table = sheet index, contract 0.3.0)."""
+        ...
+
+
+@runtime_checkable
+class PageWriter(Protocol):
+    """Downloads that keep the look of the pages, for PDF and picture files (contract 0.3.0).
+
+    Built from the original pages (`source`, the uploaded bytes): every replaced item is painted
+    over at its `ContentUnit.char_boxes` and shows its replacement, the reviewer's covered areas
+    are painted over, and in each picture area of a page (`Page.pictures`) only the words read from
+    it stay visible. The result has pages only: no text layer, no metadata, no form fields."""
+
+    formats: tuple[str, ...]                 # ("pdf", "png")
+
+    def item_boxes(self, doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str, int, Box]]:
+        """Where each item is on its page, as (finding id, page, box), one box per line of the item."""
+        ...
+
+    def page_image(self, source: bytes, doc: CanonicalDocument, result: DocumentResult,
+                   areas: list[CoveredArea], page: int, shared: bool) -> bytes:
+        """PNG of one page for the review screen: as uploaded (shared=False, patient data) or as it
+        will be shared (shared=True; items that still need a check are painted over)."""
+        ...
+
+    def write(self, source: bytes, doc: CanonicalDocument, result: DocumentResult,
+              areas: list[CoveredArea], fmt: str) -> bytes:
+        """The download: "pdf" (every page) or "png" (a picture file with one page)."""
+        ...
+
+    def read_back(self, data: bytes, fmt: str, labels: Sequence[str] = ()) -> bytes:
+        """The text of a finished page download, read with OCR, for the re-scan (R5.4). `labels` are
+        the replacements written on the pages: a replacement that OCR misread a little is put back to
+        it, so it is not taken for a missed value. Raises when the text cannot be read (OCR not
+        installed or failing), so the download is not released."""
         ...
 
 
@@ -54,15 +96,17 @@ class PrivacyEngine(Protocol):
     def process_document(self, doc: CanonicalDocument) -> DocumentResult: ...
 
     def apply_decision(self, result: DocumentResult, finding_id: str, action: str) -> DocumentResult:
-        """action is "remove" or "keep"; re-runs replacement and verification for that unit."""
+        """action is "remove" or "keep" for a review item, or "undo" for an item the reviewer added
+        (contract 0.3.0), which takes it out again; re-runs replacement and verification."""
         ...
 
     def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
                     start: int, end: int, category: str) -> DocumentResult: ...
 
-    def rescan_export(self, data: bytes, job_id: str | None = None) -> list[Finding]:
+    def rescan_export(self, data: bytes, job_id: str | None = None, table: int | None = None) -> list[Finding]:
         """Final scan of the written export (R5.4). Any finding blocks the save. With the job, a
-        CSV export is checked cell by cell under that job's column plans (D-27)."""
+        CSV export is checked cell by cell under that job's column plans (D-27); `table` names the
+        sheet of a spreadsheet read back as CSV (ExportWriter.read_back, contract 0.3.0)."""
         ...
 
 

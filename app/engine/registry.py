@@ -7,17 +7,23 @@ writer; a file type without an adapter is refused as unsupported.
 
 from __future__ import annotations
 
-from contracts import DocumentAdapter, ExportWriter
+from contracts import DocumentAdapter, ExportWriter, PageWriter
 
-EXTENSIONS = {".txt": "txt", ".csv": "csv", ".docx": "docx", ".pdf": "pdf"}
-# Download formats by source type (R5.2, decision D-11).
-EXPORT_FORMATS = {"txt": ("md", "txt"), "docx": ("md", "txt"), "pdf": ("md", "txt"), "csv": ("csv",)}
+EXTENSIONS = {".txt": "txt", ".md": "txt", ".csv": "csv", ".docx": "docx", ".pdf": "pdf", ".xlsx": "xlsx",
+              ".json": "json", ".png": "image", ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image"}
+# Download formats by source type (R5.2, decisions D-11 and D-32). "pdf" and "png" are page
+# downloads (contracts.PageWriter); the first format listed is the one offered first.
+EXPORT_FORMATS = {"txt": ("md", "txt"), "docx": ("md", "txt"), "pdf": ("md", "txt", "pdf"), "csv": ("csv",),
+                  "xlsx": ("xlsx", "md", "txt"), "json": ("md", "txt"), "image": ("md", "txt", "png", "pdf")}
+PAGE_FORMATS = ("pdf", "png")
 
 
 class Registry:
     def __init__(self) -> None:
         self._adapters: dict[str, DocumentAdapter] = {}
         self.writer: ExportWriter | None = None
+        self.page_writer: PageWriter | None = None
+        self.ocr_available = lambda: False   # whether pictures can be read (documents.ocr_available)
 
     def register(self, adapter: DocumentAdapter) -> None:
         if not isinstance(adapter, DocumentAdapter) or adapter.source_type not in EXPORT_FORMATS:

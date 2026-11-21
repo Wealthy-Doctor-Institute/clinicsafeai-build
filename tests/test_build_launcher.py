@@ -37,3 +37,30 @@ def test_a_missing_screen_is_not_packed(tmp_path):
     ui = _ui(tmp_path)
     (ui / "dist" / "index.html").unlink()
     assert "Build the review screen first" in build_launcher.review_screen_problem(ui)
+
+
+def _tesseract(tmp_path):
+    folder = tmp_path / "Tesseract-OCR"
+    (folder / "tessdata" / "configs").mkdir(parents=True)
+    for name in ("tesseract.exe", "libtesseract-5.dll", "libleptonica-6.dll", "LICENSE", "unins000.exe",
+                 "text2image.exe", "tessdata/eng.traineddata", "tessdata/deu.traineddata", "tessdata/configs/tsv"):
+        (folder / name).write_bytes(b"synthetic")
+    return folder
+
+
+def test_d32_tesseract_is_bundled_without_training_tools_or_other_languages(tmp_path, monkeypatch):
+    folder = _tesseract(tmp_path)
+    monkeypatch.setattr(build_launcher.sys, "platform", "win32")
+    assert build_launcher.tesseract_problem(folder) is None
+    target = tmp_path / "app" / "tesseract"
+    build_launcher.bundle_tesseract(folder, target)
+    names = sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file())
+    assert names == ["LICENSE", "NOTICE.txt", "libleptonica-6.dll", "libtesseract-5.dll", "tessdata/configs/tsv",
+                     "tessdata/eng.traineddata", "tesseract.exe"]
+    (folder / "tessdata" / "configs" / "tsv").unlink()
+    assert "tessdata/configs/tsv" in build_launcher.tesseract_problem(folder)
+
+
+def test_d32_tesseract_is_not_bundled_on_macos(tmp_path, monkeypatch):
+    monkeypatch.setattr(build_launcher.sys, "platform", "darwin")
+    assert "Homebrew" in build_launcher.tesseract_problem(_tesseract(tmp_path))

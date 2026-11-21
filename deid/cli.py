@@ -29,6 +29,19 @@ EXIT_REVIEW = 1      # some output needs a person to check it (written to needs_
 EXIT_BLOCKED = 4     # the gate blocked at least one file; nothing was written for it
 
 
+def _write_new(folder: Path, prefix: str, stamp: str, number: int, text: str) -> tuple[str, int]:
+    """Write `text` under the first free name `<prefix>_<stamp>_<number>.txt` from `number` on and
+    return the name and its number. A file that exists is never replaced."""
+    while True:
+        name = f"{prefix}_{stamp}_{number:04d}.txt"
+        try:
+            with (folder / name).open("x", encoding="utf-8") as fh:
+                fh.write(text)
+            return name, number
+        except FileExistsError:
+            number += 1
+
+
 def cmd_deidentify(a) -> int:
     from . import audit as audit_log
     from .pipeline import DeidConfig, Deidentifier
@@ -52,7 +65,8 @@ def cmd_deidentify(a) -> int:
         return 3
     deid = Deidentifier(DeidConfig(engines=engines, mode=a.mode, threshold=a.threshold, secret=settings.secret))
     # Output names are neutral and never derived from the input name (R5.3, invariant 9). Numbering
-    # continues after any output already written today.
+    # continues after any output already written today; each name is taken with an exclusive
+    # create, so a second batch writing to the same folder takes the next free number (_write_new).
     stamp = date.today().isoformat()
     existing = [*dst.iterdir(), *((dst / "needs_review").iterdir() if (dst / "needs_review").is_dir() else ())]
     number = max((int(m.group(2)) for p in existing if (m := _NEUTRAL.fullmatch(p.name)) and m.group(1) == stamp),
@@ -75,12 +89,11 @@ def cmd_deidentify(a) -> int:
             status = gate_status(res)
             counts[status] += 1
             if status == "PASS":
-                (dst / name).write_text(res.text, encoding="utf-8")
-                shown = name
+                shown, number = _write_new(dst, "deidentified", stamp, number, res.text)
             elif status == "REVIEW":
                 review_dir.mkdir(exist_ok=True)
-                shown = f"needs_review/needs_review_{stamp}_{number:04d}.txt"
-                (dst / shown).write_text(res.text, encoding="utf-8")
+                written, number = _write_new(review_dir, "needs_review", stamp, number, res.text)
+                shown = f"needs_review/{written}"
             else:
                 shown = f"{name} (not written)"
             # Allow-listed fields only: no file name, offsets or fingerprints (invariant 3, SEC-3).

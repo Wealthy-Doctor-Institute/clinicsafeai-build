@@ -7,6 +7,7 @@ Every method takes `log`, a dict of PHI-free fields for the audit event of the c
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import asdict
@@ -14,8 +15,8 @@ from datetime import date, datetime, timezone
 from typing import Callable
 
 from contracts import (
-    CATEGORIES, CONTRACT_VERSION, EXPORT_RESCAN_REASON, VAULT_ERROR_STATUS, DocumentResult, GateState, JobState,
-    PrivacyEngine, TokenVault, VaultAccess, VaultError, VaultState, export_header_text,
+    CATEGORIES, CONTRACT_VERSION, EXPORT_RESCAN_REASON, VAULT_ERROR_STATUS, CoveredArea, DocumentResult, GateState,
+    JobState, PrivacyEngine, TokenVault, VaultAccess, VaultError, VaultState, export_header_text,
 )
 from deid import audit
 from deid.release import release_gate
@@ -24,9 +25,14 @@ from deid.report import build_report, load_benchmark
 from . import report_pdf
 
 from .jobs import Job, JobStore
-from .registry import EXPORT_FORMATS, Registry
+from .registry import EXPORT_FORMATS, PAGE_FORMATS, Registry
 
-MEDIA_TYPES = {"md": "text/markdown", "txt": "text/plain", "csv": "text/csv"}
+MEDIA_TYPES = {"md": "text/markdown", "txt": "text/plain", "csv": "text/csv",
+               "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+               "pdf": "application/pdf", "png": "image/png"}
+TEXT_FORMATS = ("md", "txt", "csv")
+MAX_AREAS = 500                  # areas a reviewer can cover in one file
+MAX_EVERYWHERE = 2000            # places one "mark every place" can add
 
 # SEC-7 automatic lock: after this long without an authenticated call the engine locks the vault
 # and discards the open files, as the Lock button does. The review screen locks itself after the
@@ -41,13 +47,21 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "method_not_allowed": (405, "That action is not available. Please restart the app and try again."),
     "invalid_request": (422, "That request could not be read. Please try again."),
     "file_too_large": (413, "This file is too large to check. Please split it into smaller files and try again."),
-    "unsupported_type": (415, "This type of file is not supported yet. Please use a text, Word, CSV or PDF file."),
+    "unsupported_type": (415, "This type of file is not supported yet. Please use a text, Word, Excel, CSV, PDF or "
+                              "picture (PNG, JPEG, TIFF) file."),
     "unreadable_file": (415, "This file could not be read. Please check that it opens normally, then try again."),
     "job_not_found": (404, "This file is no longer open. Please add it again."),
     "finding_not_found": (404, "That item is no longer in this file. Please refresh and try again."),
     "unit_not_found": (404, "That part of the file could not be found. Please refresh and try again."),
     "wrong_state": (409, "This file can't be changed right now. Please add it again to start over."),
-    "not_a_review_item": (409, "That item can't be changed. Only items marked \"Needs your check\" can be kept."),
+    "not_a_review_item": (409, "That item can't be changed. Only items marked \"Needs your check\" can be kept, "
+                               "and only items you marked yourself can be taken back."),
+    "page_not_found": (404, "That page could not be found. Please refresh and try again."),
+    "invalid_area": (422, "That area could not be used. Please draw it again on the page."),
+    "area_not_found": (404, "That covered area is no longer in this file. Please refresh and try again."),
+    "too_many_areas": (422, "No more areas can be covered in this file."),
+    "needs_ocr": (422, "PDF and picture downloads need the text recognition component, which is not installed on "
+                       "this computer. Please choose a text download."),
     "unknown_category": (422, "Please choose a type for the selected text from the list."),
     "invalid_selection": (422, "That selection could not be used. Please select the text again."),
     "not_ready": (409, "Some items still need your check. Please review them, then approve."),
@@ -118,6 +132,11 @@ class EngineService:
         self.engine_version = engine_version
         self.jobs = JobStore()
         self._lock = threading.Lock()        # one engine call at a time (single reviewer per engine)
+        # A lock and a new job never interleave: the unlock check and the job's registration, and
+        # its result, happen under `_admission`, and every lock starts a new vault session. A file
+        # still being read or checked when the vault locks is discarded when it finishes.
+        self._admission = threading.Lock()
+        self._vault_session = 0
         self.idle_lock_seconds = idle_lock_seconds
         self._last_activity = time.monotonic()
 
@@ -142,17 +161,26 @@ class EngineService:
     def health(self, log: dict) -> dict:
         verified = bool(self.models_verified())
         return {"status": "ok" if verified else "degraded", "engine_version": self.engine_version,
-                "contract_version": CONTRACT_VERSION, "models_verified": verified}
+                "contract_version": CONTRACT_VERSION, "models_verified": verified,
+                "text_recognition": self._ocr_available()}
+
+    def _ocr_available(self) -> bool:
+        """Whether pictures can be read (Tesseract installed): page downloads need it."""
+        check = getattr(self.registry, "ocr_available", None)
+        return bool(check()) if callable(check) else False
 
     # -- jobs --------------------------------------------------------------------------------
     def create_job(self, file_name: str | None, data: bytes, log: dict) -> dict:
-        self._require_unlocked()                 # no codes can be issued while locked
-        adapter = self.registry.adapter_for(file_name)      # the name is used for its extension only
-        if adapter is None:
-            raise Problem("unsupported_type")
-        log["file_type"] = adapter.source_type
-        job = self.jobs.create(adapter.source_type)
+        with self._admission:
+            self._require_unlocked()             # no codes can be issued while locked
+            adapter = self.registry.adapter_for(file_name)  # the name is used for its extension only
+            if adapter is None:
+                raise Problem("unsupported_type")
+            log["file_type"] = adapter.source_type
+            job = self.jobs.create(adapter.source_type)
+            session = self._vault_session
         job.processed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        job.source = data
         try:
             job.doc = adapter.read(data, job.job_id)
         except Exception as exc:
@@ -167,9 +195,13 @@ class EngineService:
             blocks = {"detector_error": 1}
             job.result = DocumentResult(job.job_id, [], {u.unit_id: "" for u in job.doc.units},
                                         release_gate(blocks, blocks).value, blocks, self.engine_version)
-        self.jobs.transition(job, JobState.DETECTED)
-        blocked = job.result.gate == GateState.BLOCK.value
-        self.jobs.transition(job, JobState.BLOCKED if blocked else JobState.NEEDS_REVIEW)
+        with self._admission:
+            if session != self._vault_session:  # the vault locked while this file was read or checked
+                self._discard(job.job_id)
+                raise Problem("vault_locked")
+            self.jobs.transition(job, JobState.DETECTED)
+            blocked = job.result.gate == GateState.BLOCK.value
+            self.jobs.transition(job, JobState.BLOCKED if blocked else JobState.NEEDS_REVIEW)
         log.update(audit.from_document_result(job.result, job.source_type))
         return self._job_json(job)
 
@@ -205,7 +237,49 @@ class EngineService:
                 "highlights_original": [_highlight(f, f.start, f.end) for f in findings],
                 "highlights_redacted": _redacted_highlights(unit.text, redacted, findings),
             })
-        return {"units": units}
+        writer = self.registry.page_writer
+        boxes = writer.item_boxes(job.doc, job.result) if writer is not None and job.doc.pages else []
+        return {"units": units,
+                "pages": [{"number": p.number, "width": p.width, "height": p.height} for p in job.doc.pages],
+                "page_boxes": [{"finding_id": f, "page": n, "box": list(b)} for f, n, b in boxes],
+                "areas": [_area_json(a) for a in job.areas]}
+
+    def page_image(self, job_id: str, page: int, version: str, log: dict) -> bytes:
+        """One page as a PNG: as uploaded, or as it will be shared (contract 0.3.0). Patient data."""
+        job = self._job(job_id)
+        log["file_type"] = job.source_type
+        writer = self.registry.page_writer
+        if writer is None or not any(p.number == page for p in job.doc.pages):
+            raise Problem("page_not_found")
+        return writer.page_image(job.source, job.doc, job.result, list(job.areas), page, version == "shared")
+
+    def add_area(self, job_id: str, page: int, box: list, log: dict) -> dict:
+        """Cover an area of a page by hand; it is painted over in every page download."""
+        job = self._job(job_id, JobState.NEEDS_REVIEW)
+        log["file_type"] = job.source_type
+        info = next((p for p in job.doc.pages if p.number == page), None)
+        if info is None:
+            raise Problem("page_not_found")
+        if len(box) != 4 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in box):
+            raise Problem("invalid_area")
+        left, top = max(0.0, float(min(box[0], box[2]))), max(0.0, float(min(box[1], box[3])))
+        right, bottom = min(info.width, float(max(box[0], box[2]))), min(info.height, float(max(box[1], box[3])))
+        if right - left < 1 or bottom - top < 1:
+            raise Problem("invalid_area")
+        if len(job.areas) >= MAX_AREAS:
+            raise Problem("too_many_areas")
+        number = max((int(a.area_id[1:]) for a in job.areas), default=0) + 1
+        job.areas.append(CoveredArea(f"a{number}", page, (round(left, 2), round(top, 2), round(right, 2), round(bottom, 2))))
+        return self._job_json(job)
+
+    def remove_area(self, job_id: str, area_id: str, log: dict) -> dict:
+        job = self._job(job_id, JobState.NEEDS_REVIEW)
+        log["file_type"] = job.source_type
+        kept = [a for a in job.areas if a.area_id != area_id]
+        if len(kept) == len(job.areas):
+            raise Problem("area_not_found")
+        job.areas = kept
+        return self._job_json(job)
 
     # -- review ------------------------------------------------------------------------------
     def resolve_finding(self, job_id: str, finding_id: str, action: str, log: dict) -> dict:
@@ -221,20 +295,46 @@ class EngineService:
         log.update(file_type=job.source_type, gate=job.result.gate)
         return self._job_json(job)
 
-    def add_finding(self, job_id: str, unit_id: str, start: int, end: int, category: str, log: dict) -> dict:
+    def add_finding(self, job_id: str, unit_id: str, start: int, end: int, category: str, log: dict,
+                    everywhere: bool = False) -> dict:
+        """Mark text the check missed. With `everywhere`, every other place in the file where the
+        same words stand on their own (any case) is marked too (contract 0.3.0)."""
         job = self._job(job_id, JobState.NEEDS_REVIEW)
-        if not any(u.unit_id == unit_id for u in job.doc.units):
+        unit = next((u for u in job.doc.units if u.unit_id == unit_id), None)
+        if unit is None:
             raise Problem("unit_not_found")
         if category not in CATEGORIES:
             raise Problem("unknown_category")
         try:
             with self._lock:
                 job.result = self.engine.add_finding(job.doc, job.result, unit_id, start, end, category)
+                if everywhere:
+                    for other, a, b in self._same_words(job, unit.text[start:end]):
+                        job.result = self.engine.add_finding(job.doc, job.result, other, a, b, category)
         except ValueError:
             raise Problem("invalid_selection") from None
         self.jobs.transition(job, JobState.NEEDS_REVIEW)
         log.update(file_type=job.source_type, gate=job.result.gate)
         return self._job_json(job)
+
+    @staticmethod
+    def _same_words(job: Job, words: str) -> list[tuple[str, int, int]]:
+        """Other places with the same words, standing on their own, that no item covers yet."""
+        words = words.strip()
+        if not any(ch.isalnum() for ch in words):
+            return []
+        pattern = re.compile(r"(?<!\w)" + r"\s+".join(re.escape(w) for w in words.split()) + r"(?!\w)", re.IGNORECASE)
+        taken: dict[str, list[tuple[int, int]]] = {}
+        for f in job.result.findings:
+            taken.setdefault(f.unit_id, []).append((f.start, f.end))
+        out = []
+        for unit in job.doc.units:
+            for m in pattern.finditer(unit.text):
+                if not any(a < m.end() and m.start() < b for a, b in taken.get(unit.unit_id, ())):
+                    out.append((unit.unit_id, m.start(), m.end()))
+                    if len(out) >= MAX_EVERYWHERE:
+                        return out
+        return out
 
     def approve(self, job_id: str, attestation: bool, log: dict) -> dict:
         job = self._job(job_id, JobState.NEEDS_REVIEW)
@@ -258,17 +358,29 @@ class EngineService:
             raise Problem("not_approved")
         if fmt not in EXPORT_FORMATS[job.source_type]:
             raise Problem("format_not_allowed")
-        if header and fmt == "csv":
+        if header and fmt not in ("md", "txt"):
             raise Problem("header_not_available")
-        if self.registry.writer is None:
+        page_download = fmt in PAGE_FORMATS
+        if (self.registry.page_writer if page_download else self.registry.writer) is None:
             raise Problem("export_not_available")
+        if page_download and not self._ocr_available():
+            raise Problem("needs_ocr")           # its re-scan reads the pages with OCR
         header_text = export_header_text(date.today().isoformat(), self.engine_version) if header else None
         try:
-            data = self.registry.writer.write(job.doc, job.result, fmt, header=header_text)
-            # The header line is fixed text (label, date, version): everything after it is re-scanned.
-            content = data.split(b"\n", 1)[1] if header_text else data
+            if page_download:
+                data = self.registry.page_writer.write(job.source, job.doc, job.result, list(job.areas), fmt)
+                labels = [f.replacement for f in job.result.findings
+                          if f.replacement and f.status != "kept_by_user"]
+                pieces = [(None, self.registry.page_writer.read_back(data, fmt, labels))]
+            else:
+                data = self.registry.writer.write(job.doc, job.result, fmt, header=header_text)
+                # The header line is fixed text (label, date, version): everything after it is re-scanned.
+                content = data.split(b"\n", 1)[1] if header_text else data
+                pieces = self.registry.writer.read_back(content, fmt)
+            leftover = 0
             with self._lock:
-                leftover = len(self.engine.rescan_export(content, job_id=job_id))
+                for table, text in pieces:
+                    leftover += len(self.engine.rescan_export(text, job_id=job_id, table=table))
         except Exception as exc:                # an export that cannot be checked is not released
             log["error_type"] = type(exc).__name__
             leftover = 1
@@ -373,12 +485,14 @@ class EngineService:
         # Lock closes every open file: the originals held in memory are discarded with their jobs,
         # so no client holding the launch token can read them while the PIN screen shows (SEC-6).
         # Discard first, then lock, so a failure to lock never leaves patient text readable.
-        discarded = self.jobs.clear()
-        forget = getattr(self.engine, "forget", None)
-        if callable(forget):
-            for job_id in discarded:
-                forget(job_id)
-        access.lock()
+        with self._admission:
+            self._vault_session += 1
+            discarded = self.jobs.clear()
+            forget = getattr(self.engine, "forget", None)
+            if callable(forget):
+                for job_id in discarded:
+                    forget(job_id)
+            access.lock()
         log["documents"] = len(discarded)
         return self._status()
 
@@ -453,3 +567,7 @@ def _redacted_highlights(original: str, redacted: str, findings: list) -> list[d
         out.append(_highlight(f, position, position + len(shown)))
         cursor_original, cursor_redacted = f.end, position + len(shown)
     return out
+
+
+def _area_json(area: CoveredArea) -> dict:
+    return {"area_id": area.area_id, "page": area.page, "box": list(area.bbox)}

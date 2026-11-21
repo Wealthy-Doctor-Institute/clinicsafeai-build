@@ -180,6 +180,17 @@ RESTRICTED_ZIP3 = frozenset({
 })
 
 
+# Payers whose brand reads as a person's name to the models ("Oscar", "Molina", "Kaiser
+# Permanente"). In an operational CSV column (payer, insurer, carrier) a model name hit that is
+# exactly one of these is the payer, not a person (D-31). Elsewhere these are names like any other.
+PAYER_NAMES = frozenset(name.casefold() for name in (
+    "Aetna", "Anthem", "Cigna", "Humana", "Kaiser", "Kaiser Permanente", "Molina", "Oscar", "Centene",
+    "Ambetter", "WellCare", "Tricare", "Medicare", "Medicaid", "Medi-Cal", "UnitedHealthcare",
+    "United Healthcare", "Highmark", "Wellmark", "Premera", "Regence", "Optum", "Magellan", "Caremore",
+    "Health Net", "Clover", "Devoted", "Alignment", "Geisinger", "Harvard Pilgrim", "Tufts",
+))
+
+
 # Common clinical abbreviations and section headings (decision D-21). A model sometimes tags them as
 # an organization or a name ("HPI", "CBC"); replacing them takes clinical meaning out of the file
 # without protecting anyone, so a span that is exactly one of these is not a candidate. Two-letter

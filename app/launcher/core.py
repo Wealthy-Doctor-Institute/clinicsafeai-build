@@ -118,13 +118,18 @@ def _json(app, method, path, token=None, payload=None) -> tuple[int, dict]:
         return status, {}
 
 
-def self_test(desk: Desktop, vault: bool, out) -> bool:
+def self_test(desk: Desktop, vault: bool, out, require_text_recognition: bool = False) -> bool:
     checks: list[tuple[str, bool]] = []
     status, health = _json(desk.app, "GET", "/v1/health", desk.token)
     checks.append(("health", status == 200 and health.get("status") in ("ok", "degraded")))
     development = dev_switch("DEID_DEV_UNVERIFIED_MODELS")
     checks.append(("models verified" if health.get("models_verified") else "models not verified (development)",
                    bool(health.get("models_verified")) or development))
+    # Reported, not required: without it pictures and scanned pages can't be read (D-32). A build
+    # that bundles it (scripts/build_launcher.py --tesseract) is checked with --require-text-recognition.
+    reads = bool(health.get("text_recognition"))
+    checks.append(("text recognition" if reads else "text recognition not installed (pictures are not read)",
+                   reads or not require_text_recognition))
     status, page = call(desk.app, "GET", "/")
     checks.append(("review screen", status == 200 and b'id="root"' in page))
     status, state = _json(desk.app, "GET", "/v1/vault", desk.token)
@@ -170,6 +175,8 @@ def _arguments(argv=None) -> argparse.Namespace:
     parser.add_argument("--self-test", action="store_true", help="start, check the engine and the screen, then stop")
     parser.add_argument("--self-test-vault", action="store_true",
                         help="build workflow only (CI=true): also set up a vault and de-identify a synthetic note")
+    parser.add_argument("--require-text-recognition", action="store_true",
+                        help="with --self-test: fail when Tesseract is not found (a build that bundles it)")
     parser.add_argument("--report", metavar="FILE",
                         help="with --self-test: also write the check lines to FILE (a windowed build has no console)")
     parser.add_argument("--close-after", type=float, metavar="SECONDS", help=argparse.SUPPRESS)  # build workflow
@@ -239,6 +246,6 @@ def run_self_test(args) -> int:
         return 1
     try:
         print(f"ok   started on 127.0.0.1 port {port} in {time.monotonic() - started:.0f} s", file=report)
-        return 0 if self_test(desk, args.self_test_vault, report) else 1
+        return 0 if self_test(desk, args.self_test_vault, report, args.require_text_recognition) else 1
     finally:
         desk.stop()

@@ -47,7 +47,10 @@ export function Help() {
       <h2>Your part</h2>
       <ul>
         <li>Items marked <strong>Needs your check</strong> are hidden until you choose Remove or Keep.</li>
-        <li>Select any text the check missed and choose its type to replace it.</li>
+        <li>Click a word, or select any text, that the check missed and choose its type to replace it. Tick
+          "everywhere else" to replace the same words wherever they appear in the file; "Take back" undoes it.</li>
+        <li>For a PDF or a picture, open <strong>Pages</strong> to see each page as it will be shared, and drag over
+          anything else that must not be shared, such as a signature, a photo or handwriting.</li>
         <li>Approve only when you know of no remaining information that could identify the patient. Approval is
           recorded with the time, without any patient details.</li>
       </ul>
@@ -55,8 +58,10 @@ export function Help() {
       <ul>
         <li>The check is automatic and can miss things, especially unusual spellings and details written in free
           text, such as a rare job or a small town. Your review is what makes the result a Safe Harbor candidate.</li>
-        <li>Scanned pages and embedded objects can't be checked yet; files that contain them can't be shared.
-          Pictures are left out of the download.</li>
+        <li>Text in scanned pages and pictures is read on this computer and checked like typed text. Words that
+          can't be read clearly, photos, signatures and handwriting are left out of text downloads and painted over
+          in PDF and picture downloads. Embedded objects and macros can't be checked; files that contain them
+          can't be shared.</li>
         <li>Use only your practice's AI service covered by a Business Associate Agreement, never a personal account.</li>
       </ul>
       <h2>Restore names</h2>

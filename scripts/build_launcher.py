@@ -3,11 +3,17 @@
     python scripts/build_launcher.py                     # dist/ClinicSafeAI (Windows) or dist/ClinicSafeAI.app (macOS)
     python scripts/build_launcher.py --models models     # also copy the checked model folder next to the app
     python scripts/build_launcher.py --zip               # and pack dist/ClinicSafeAI-<system>.zip for hand-over
+    python scripts/build_launcher.py --tesseract "C:\\Program Files\\Tesseract-OCR"   # Windows: bundle text recognition
 
 Needs requirements-build.txt and the review screen built (cd app/ui && npm ci && npm run build).
 Build on the system the app is for: PyInstaller does not cross-build (Windows on Windows, macOS on
 macOS). The models are copied, never downloaded, and the copy is checked against MANIFEST.json the
 same way the app checks it at start-up.
+
+Text recognition (D-32): on Windows, --tesseract copies the Tesseract program, its DLLs, the
+English language data and the output settings into a `tesseract` folder next to ClinicSafeAI.exe,
+where documents/ocr.py looks first; scripts/windows_signing.py then signs those files with the
+rest. On macOS the app uses Tesseract installed with Homebrew (brew install tesseract).
 """
 
 from __future__ import annotations
@@ -48,6 +54,7 @@ def review_screen_problem(ui: Path = UI) -> str | None:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--models", help="model folder with MANIFEST.json to place next to the app")
+    parser.add_argument("--tesseract", help="Windows: Tesseract folder (tesseract.exe, DLLs, tessdata) to bundle")
     parser.add_argument("--zip", action="store_true", help="pack the app (and models) into one zip file")
     parser.add_argument("--zip-only", action="store_true",
                         help="only pack an app built before (after signing it: scripts/windows_signing.py)")
@@ -63,6 +70,11 @@ def main(argv=None) -> int:
     if args.models and not (Path(args.models) / "MANIFEST.json").is_file():
         print(f"No MANIFEST.json in {args.models}; run scripts/fetch_models.py first.", file=sys.stderr)
         return 2
+    if args.tesseract:
+        problem = tesseract_problem(Path(args.tesseract))
+        if problem:
+            print(problem, file=sys.stderr)
+            return 2
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", str(DIST),
                     "--workpath", str(ROOT / "build" / "pyinstaller"), str(SPEC)], check=True, cwd=ROOT)
 
@@ -73,10 +85,49 @@ def main(argv=None) -> int:
         shutil.rmtree(target, ignore_errors=True)
         shutil.copytree(args.models, target, ignore=shutil.ignore_patterns(".cache", "*.lock"))
         _check_models(target)
+    if args.tesseract:
+        copied = bundle_tesseract(Path(args.tesseract), app / "tesseract")
+        print(f"Text recognition bundled: {copied} files in {app / 'tesseract'}")
     print(f"Built {app}")
     if args.zip:
         return _pack(app, bool(args.models))
     return 0
+
+
+TESSDATA = ("eng.traineddata", "osd.traineddata")          # English only (documents/ocr.py LANGUAGE)
+NOTICE = """Tesseract OCR (https://github.com/tesseract-ocr/tesseract), Apache License 2.0.
+Bundled with ClinicSafeAI to read text in pictures and scanned pages on this computer.
+Only the program, its libraries, the English language data and the output settings are included.
+"""
+
+
+def tesseract_problem(folder: Path) -> str | None:
+    """Why `folder` cannot be bundled as the app's text recognition, or None."""
+    if sys.platform != "win32":
+        return "--tesseract is for Windows builds; on macOS install Tesseract with Homebrew (brew install tesseract)."
+    for need in ("tesseract.exe", "tessdata/eng.traineddata", "tessdata/configs/tsv"):
+        if not (folder / need).is_file():
+            return f"{folder} has no {need}: point --tesseract at a Tesseract 5 installation folder."
+    return None
+
+
+def bundle_tesseract(source: Path, target: Path) -> int:
+    """Copy what the app runs: tesseract.exe, the DLLs next to it, the English data and the configs
+    (the "tsv" output setting). Training tools, other languages and the uninstaller are left out."""
+    shutil.rmtree(target, ignore_errors=True)
+    (target / "tessdata" / "configs").mkdir(parents=True)
+    files = [source / "tesseract.exe", *sorted(source.glob("*.dll"))]
+    files += [p for p in sorted(source.iterdir()) if p.is_file() and p.name.upper().startswith(("LICENSE", "COPYING"))]
+    for path in files:
+        shutil.copy2(path, target / path.name)
+    data = [source / "tessdata" / name for name in TESSDATA if (source / "tessdata" / name).is_file()]
+    for path in data:
+        shutil.copy2(path, target / "tessdata" / path.name)
+    configs = sorted(p for p in (source / "tessdata" / "configs").iterdir() if p.is_file())
+    for path in configs:
+        shutil.copy2(path, target / "tessdata" / "configs" / path.name)
+    (target / "NOTICE.txt").write_text(NOTICE, encoding="utf-8")
+    return len(files) + len(data) + len(configs) + 1
 
 
 def _pack(app: Path, with_models: bool) -> int:

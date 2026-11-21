@@ -64,7 +64,7 @@ def _run_with_gate(monkeypatch, tmp_path, status: str, residual: int = 0):
     src.mkdir()
     (src / "note.txt").write_text(NOTE)
     code = cli.main(["deidentify", "--in", str(src), "--out", str(dst), "--engines", "rules"])
-    files = sorted(str(p.relative_to(dst)) for p in dst.rglob("*") if p.is_file() and p.name != "audit.jsonl")
+    files = sorted(p.relative_to(dst).parts for p in dst.rglob("*") if p.is_file() and p.name != "audit.jsonl")
     return code, files, dst
 
 
@@ -80,8 +80,8 @@ def test_cli_blocked_file_is_not_written_and_exits_with_failure(monkeypatch, tmp
 def test_cli_review_file_is_kept_out_of_the_release_folder(monkeypatch, tmp_path):
     code, files, _ = _run_with_gate(monkeypatch, tmp_path, "REVIEW", residual=1)
     assert code == cli.EXIT_REVIEW
-    assert len(files) == 1 and files[0].startswith("needs_review/needs_review_")
-    assert not [f for f in files if f.startswith("deidentified_")]
+    assert len(files) == 1 and files[0][0] == "needs_review" and files[0][1].startswith("needs_review_")
+    assert not [f for f in files if f[0].startswith("deidentified_")]
 
 
 def test_cli_unknown_gate_status_fails_closed(monkeypatch, tmp_path):

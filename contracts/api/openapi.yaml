@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.2.0
+  version: 0.3.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -30,7 +30,7 @@ components:
         state: {$ref: "#/components/schemas/JobState"}
         gate: {$ref: "#/components/schemas/GateState"}
         gate_reasons: {type: object, additionalProperties: {type: integer}}
-        source_type: {type: string, enum: [txt, csv, docx, pdf]}
+        source_type: {type: string, enum: [txt, csv, docx, pdf, xlsx, json, image]}
         unit_count: {type: integer}
         unsupported: {type: array, items: {type: string}}
         warnings: {type: array, items: {type: string}}
@@ -55,6 +55,33 @@ components:
         redacted: {type: string}
         highlights_original: {type: array, items: {$ref: "#/components/schemas/Highlight"}}
         highlights_redacted: {type: array, items: {$ref: "#/components/schemas/Highlight"}}
+    PageView:
+      type: object
+      required: [number, width, height]
+      properties:
+        number: {type: integer, description: "1-based page of a PDF, or frame of a picture file"}
+        width: {type: number}
+        height: {type: number}
+    Box:
+      type: array
+      items: {type: number}
+      minItems: 4
+      maxItems: 4
+      description: "left, top, right, bottom in the page's units (points for PDF, pixels for pictures), from the top-left corner"
+    PageBox:
+      type: object
+      required: [finding_id, page, box]
+      properties:
+        finding_id: {type: string}
+        page: {type: integer}
+        box: {$ref: "#/components/schemas/Box"}
+    CoveredArea:
+      type: object
+      required: [area_id, page, box]
+      properties:
+        area_id: {type: string}
+        page: {type: integer}
+        box: {$ref: "#/components/schemas/Box"}
     VaultState: {type: string, enum: [not_set_up, locked, unlocked]}
     VaultStatus:
       type: object
@@ -95,12 +122,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status, engine_version, contract_version, models_verified]
+                required: [status, engine_version, contract_version, models_verified, text_recognition]
                 properties:
                   status: {type: string, enum: [ok, degraded]}
                   engine_version: {type: string}
                   contract_version: {type: string}
                   models_verified: {type: boolean}
+                  text_recognition: {type: boolean, description: "Pictures can be read (OCR installed); page downloads need it (contract 0.3.0)"}
   /jobs:
     post:
       summary: Upload a file and start processing (R2.2)
@@ -141,15 +169,58 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [units]
+                required: [units, pages, page_boxes, areas]
                 properties:
                   units: {type: array, items: {$ref: "#/components/schemas/UnitView"}}
+                  pages: {type: array, items: {$ref: "#/components/schemas/PageView"}, description: "PDF and picture files only (contract 0.3.0)"}
+                  page_boxes: {type: array, items: {$ref: "#/components/schemas/PageBox"}, description: "Where each item is on its page"}
+                  areas: {type: array, items: {$ref: "#/components/schemas/CoveredArea"}, description: "Areas the reviewer covered by hand"}
+  /jobs/{job_id}/pages/{page}:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: string}}
+      - {name: page, in: path, required: true, schema: {type: integer, minimum: 1}}
+      - {name: version, in: query, required: false, schema: {type: string, enum: [original, shared], default: shared}}
+    get:
+      summary: "One page as a PNG: as uploaded, or as it will be shared (contract 0.3.0)"
+      x-contains-phi: true
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: PNG picture of the page, content: {image/png: {schema: {type: string, format: binary}}}}
+        "404": {$ref: "#/components/responses/Problem"}   # page_not_found, or a file without pages
+  /jobs/{job_id}/areas:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: "Cover an area of a page by hand (contract 0.3.0); painted over in every page download"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [page, box]
+              properties:
+                page: {type: integer, minimum: 1}
+                box: {$ref: "#/components/schemas/Box"}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_area
+  /jobs/{job_id}/areas/{area_id}:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: string}}
+      - {name: area_id, in: path, required: true, schema: {type: string}}
+    delete:
+      summary: Uncover an area the reviewer covered
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "404": {$ref: "#/components/responses/Problem"}   # area_not_found
   /jobs/{job_id}/findings/{finding_id}:
     parameters:
       - {name: job_id, in: path, required: true, schema: {type: string}}
       - {name: finding_id, in: path, required: true, schema: {type: string}}
     post:
-      summary: Resolve a finding (R2.6)
+      summary: Resolve a finding (R2.6), or take back an item the reviewer added (undo, contract 0.3.0)
       requestBody:
         required: true
         content:
@@ -158,7 +229,7 @@ paths:
               type: object
               required: [action]
               properties:
-                action: {type: string, enum: [remove, keep]}
+                action: {type: string, enum: [remove, keep, undo]}
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
@@ -178,6 +249,10 @@ paths:
                 start: {type: integer}
                 end: {type: integer}
                 category: {type: string}
+                everywhere:
+                  type: boolean
+                  default: false
+                  description: "Also mark every other place in the file where the same words appear (contract 0.3.0)"
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
@@ -210,8 +285,8 @@ paths:
               type: object
               required: [format]
               properties:
-                format: {type: string, enum: [md, txt, csv]}
-                header: {type: boolean, default: false, description: "First line per R5.5; md and txt only (422 with csv)"}
+                format: {type: string, enum: [md, txt, csv, xlsx, pdf, png]}
+                header: {type: boolean, default: false, description: "First line per R5.5; md and txt only (422 otherwise)"}
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200":
@@ -220,6 +295,9 @@ paths:
             text/markdown: {schema: {type: string}}
             text/plain: {schema: {type: string}}
             text/csv: {schema: {type: string}}
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {schema: {type: string, format: binary}}
+            application/pdf: {schema: {type: string, format: binary}}
+            image/png: {schema: {type: string, format: binary}}
         "409":
           description: >
             Re-scan found an identifier (code export_blocked). No bytes are returned. The job, whether

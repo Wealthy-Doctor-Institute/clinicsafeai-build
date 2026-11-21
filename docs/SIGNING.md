@@ -23,7 +23,8 @@ Smart App Control does not treat ECC signatures as valid.
 1. `scripts/windows_signing.py list-unsigned` lists every `.exe`, `.dll` and `.pyd` (and any file
    with a PE header) that lacks a valid RSA signature. Files already signed by their publisher,
    such as `python312.dll` (Python Software Foundation) and the Visual C++ runtime (Microsoft),
-   keep their signature.
+   keep their signature. This includes the bundled text recognition in `tesseract/`
+   (`tesseract.exe` and its DLLs, D-32), which its builders do not sign.
 2. `azure/artifact-signing-action@v2` signs that list with SHA-256 and an RFC 3161 timestamp. It
    signs in through OIDC, so no secret is stored. A timestamped signature stays valid after the
    certificate expires.

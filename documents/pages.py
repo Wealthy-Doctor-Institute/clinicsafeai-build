@@ -1,0 +1,84 @@
+"""Pages as pictures: PDF pages rendered with PDFium, picture files opened with Pillow (contract
+0.3.0, D-32). Everything stays in memory.
+
+A PDF page is drawn as pdfminer.six reads it (documents/pdf_adapter.py): its whole media box,
+turned by the page's rotation, without notes, links or form fields, so every position the
+adapter records (points from the top-left corner) is the same spot in the picture. A picture file
+is drawn upright (its orientation tag applied), one frame per page; its positions are pixels.
+
+PDFium may not be used from two threads at once, so every call into it takes `_PDFIUM`.
+"""
+
+from __future__ import annotations
+
+import io
+import threading
+from collections.abc import Iterator
+
+from PIL import Image, ImageOps
+
+_PDFIUM = threading.Lock()
+MAX_PIXELS = 60_000_000          # one page or frame; anything larger is refused, not decoded
+MAX_FRAMES = 200
+
+
+class PictureTooLarge(Exception):
+    pass
+
+
+def pdf_page_count(data: bytes) -> int:
+    import pypdfium2 as pdfium
+
+    with _PDFIUM:
+        pdf = pdfium.PdfDocument(data)
+        try:
+            return len(pdf)
+        finally:
+            pdf.close()
+
+
+def render_pdf_page(data: bytes, number: int, dpi: float) -> Image.Image:
+    """Page `number` (1-based) of a PDF at `dpi`, as pdfminer.six lays it out."""
+    import pypdfium2 as pdfium
+
+    with _PDFIUM:
+        pdf = pdfium.PdfDocument(data)
+        try:
+            page = pdf[number - 1]
+            page.set_cropbox(*page.get_mediabox())            # the area pdfminer.six reads
+            width, height = page.get_size()
+            if width * height * (dpi / 72.0) ** 2 > MAX_PIXELS:
+                raise PictureTooLarge
+            bitmap = page.render(scale=dpi / 72.0, draw_annots=False, may_draw_forms=False)
+            return bitmap.to_pil().convert("RGB")
+        finally:
+            pdf.close()
+
+
+def open_picture(data: bytes) -> Image.Image:
+    """A picture file, checked for size before its pixels are decoded."""
+    Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+    try:
+        picture = Image.open(io.BytesIO(data))
+    except Image.DecompressionBombError:
+        raise PictureTooLarge from None
+    if picture.width * picture.height > MAX_PIXELS:
+        raise PictureTooLarge
+    return picture
+
+
+def picture_frames(picture: Image.Image) -> Iterator[Image.Image]:
+    """Each frame of a picture file (several for a multi-page TIFF), upright, in RGB."""
+    count = getattr(picture, "n_frames", 1)
+    if count > MAX_FRAMES:
+        raise PictureTooLarge
+    for index in range(count):
+        picture.seek(index)
+        yield ImageOps.exif_transpose(picture.copy()).convert("RGB")
+
+
+def picture_frame(data: bytes, number: int) -> Image.Image:
+    for index, frame in enumerate(picture_frames(open_picture(data)), start=1):
+        if index == number:
+            return frame
+    raise IndexError("no such frame")

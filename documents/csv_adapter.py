@@ -33,6 +33,9 @@ _HEADER_CATEGORIES = {
                "homeaddress", "mailingaddress"),
     "CITY": ("city", "town"),
     "ZIP": ("zip", "zipcode", "postalcode", "postcode"),
+    # Ages: the AGE rule keeps 89 and under and writes "90+" above. "aging_bucket" is not an age.
+    "AGE": ("age", "patientage", "ptage", "memberage", "ageyears", "ageinyears", "ageyrs", "currentage",
+            "ageatvisit", "ageatservice", "ageatadmission", "ageatencounter", "ageatdeath"),
     "HEALTH_PLAN": ("memberid", "membernumber", "subscriberid", "policynumber", "insuranceid", "healthplanid",
                     "beneficiaryid", "groupnumber"),
     "SSN": ("ssn", "socialsecuritynumber", "socialsecurity"),
@@ -46,6 +49,11 @@ _HEADER_CATEGORIES = {
     "VEHICLE": ("vin", "licenseplate", "plate"),
 }
 _BY_HEADER = {header: category for category, headers in _HEADER_CATEGORIES.items() for header in headers}
+# The most cells one CSV file may have. Every cell becomes a unit that is detected, reviewed and
+# checked again in the download; a larger export is split into smaller files first (D-31).
+MAX_CELLS = 1_000_000
+TOO_MANY_CELLS = (f"This file has more than {MAX_CELLS:,} cells, more than the app checks in one file. "
+                  "Split it into smaller files.")
 _DELIMITERS = ",;\t|"
 
 
@@ -73,8 +81,15 @@ class CsvAdapter:
             return inv.document()
         for warning in warnings:
             inv.warn(warning)
+        rows: list[list[str]] = []
+        cells = 0
         try:
-            rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=_delimiter(text)))
+            for row in csv.reader(io.StringIO(text, newline=""), delimiter=_delimiter(text)):
+                cells += len(row)
+                if cells > MAX_CELLS:
+                    inv.block(TOO_MANY_CELLS)
+                    return inv.document()
+                rows.append(row)
         except csv.Error:
             inv.block("The rows and columns of this file could not be read.")
             return inv.document()

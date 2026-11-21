@@ -2,7 +2,8 @@
 // R5.4; invariant 7). Uses the synthetic fixtures and their gold values from
 // tests/fixtures/synthetic/generate.py, plus a synthetic referral letter with a full address
 // (tests/e2e/synth_letter.py). For each file: the right release state, hidden content listed but never
-// downloaded, and no gold value left in the download. Synthetic data only.
+// downloaded, and no gold value left in the download (page downloads are read back with text
+// recognition, tests/e2e/read_download.py; Tesseract must be installed). Synthetic data only.
 // Run from app/ui after `npm run build`:  node e2e/formats.mjs   (SHOTS=<folder> saves screenshots)
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -15,15 +16,25 @@ import { approve, markMissed, openBrowser, python, removeAllReviewItems, root, s
 const EXPECT = {
   "note.txt": { state: "review", format: "md" },
   "note_cp1252.txt": { state: "review", format: "md" },
+  "note.md": { state: "review", format: "txt" },
   "patients.csv": { state: "review", format: "csv" },
+  "clinic_list.xlsx": { state: "review", format: "xlsx", hidden: true },
+  "record.json": { state: "review", format: "md" },
   "note.docx": { state: "review", format: "md", hidden: true },
+  "letter_picture.docx": { state: "review", format: "txt" },
   "note_embedded.docx": { state: "blocked" },
-  "note.pdf": { state: "review", format: "md", hidden: true },
-  "note_scanned.pdf": { state: "blocked" },
+  "note.pdf": { state: "review", format: "pdf", hidden: true, warning: true },
+  // Scanned and picture-only pages are read with text recognition (D-32).
+  "note_scanned.pdf": { state: "review", format: "pdf", warning: true },
+  "note_scan.pdf": { state: "review", format: "pdf" },
+  "note_label.pdf": { state: "review", format: "pdf" },
   "note_scan_text_layer.pdf": { state: "review", format: "txt", warning: true },
-  "note_outlined.pdf": { state: "blocked" },
+  "note_outlined.pdf": { state: "review", format: "md", warning: true },
+  "scan.png": { state: "review", format: "png" },
+  "scan.jpg": { state: "review", format: "pdf", hidden: true },
   "referral_letter.txt": { state: "review", format: "txt" },
 };
+const READ = ["pdf", "png", "xlsx"];   // downloads that are not plain text (tests/e2e/read_download.py)
 
 const dir = mkdtempSync(join(tmpdir(), "csa-fixtures-"));
 execFileSync(python, ["-m", "tests.fixtures.synthetic.generate", "--out", dir], { cwd: root });
@@ -91,12 +102,24 @@ try {
     const [download] = await Promise.all([page.waitForEvent("download"),
       page.getByRole("button", { name: "Download for AI" }).click()]);
     assert.match(download.suggestedFilename(), new RegExp(`^deidentified_\\d{4}-\\d{2}-\\d{2}_\\d{4}\\.${expect.format}$`));
-    const content = readFileSync(await download.path(), "utf-8");
-    const left = gold[name].filter((g) => content.includes(g.value));
+    let content;
+    if (READ.includes(expect.format)) {
+      const read = join(dir, `${name}.read.txt`);
+      execFileSync(python, [join("tests", "e2e", "read_download.py"), await download.path(), expect.format, read], { cwd: root });
+      content = readFileSync(read, "utf-8");
+      assert.ok(content.trim().length > 0, `${name}: words read back from the download`);
+    } else {
+      content = readFileSync(await download.path(), "utf-8");
+    }
+    const left = gold[name].filter((g) => content.toLowerCase().includes(g.value.toLowerCase()));
     assert.deepEqual(left, [], `${name}: gold values left in the download`);
     if (name === "referral_letter.txt") {
       // Safe Harbor B: the first three digits stay, and the final check lets them through.
       assert.ok(content.includes(`${zip3}**`), "three-digit ZIP kept in the download");
+    }
+    if (name === "clinic_list.xlsx") {
+      const sheet = readFileSync(await download.path());
+      assert.equal(sheet.subarray(0, 2).toString("latin1"), "PK", "a workbook");
     }
     if (name === "patients.csv") {
       const lines = content.trim().split(/\r?\n/);

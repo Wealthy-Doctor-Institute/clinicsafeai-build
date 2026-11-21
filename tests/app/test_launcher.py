@@ -127,3 +127,17 @@ def test_d28_smart_app_control_block_gets_a_plain_message(monkeypatch):
         desktop.build(ui=False)
     assert raised.value.code == 6
     assert "Smart App Control" in raised.value.message and "Do not turn Smart App Control off" in raised.value.message
+
+
+def test_d32_the_self_test_reports_text_recognition_and_can_require_it(dev, monkeypatch, capsys):
+    from documents import ocr
+
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setattr(ocr, "available", lambda: False)
+    assert core.main(["--self-test", "--rules-only"]) == 0
+    assert "ok   text recognition not installed" in capsys.readouterr().err
+    assert core.main(["--self-test", "--rules-only", "--require-text-recognition"]) == 1
+    assert "FAIL text recognition not installed" in capsys.readouterr().err
+    monkeypatch.setattr(ocr, "available", lambda: True)
+    assert core.main(["--self-test", "--rules-only", "--require-text-recognition"]) == 0
+    assert "ok   text recognition\n" in capsys.readouterr().err

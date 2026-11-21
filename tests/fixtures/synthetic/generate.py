@@ -15,6 +15,7 @@ import argparse
 import io
 import json
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
@@ -264,13 +265,20 @@ class PdfBuilder:
         raw = data.encode("latin-1") if isinstance(data, str) else data
         return self.add(f"<< {dictionary} /Length {len(raw)} >>\nstream\n".encode("latin-1") + raw + b"\nendstream")
 
-    def page(self, content: str, annotations: list[str] | None = None) -> int:
+    def picture(self, picture) -> int:
+        """A real picture (a PIL image) as an image object, for pictures with text in them."""
+        gray = picture.convert("L")
+        return self.stream(f"/Type /XObject /Subtype /Image /Width {gray.width} /Height {gray.height} "
+                           "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+                           zlib.compress(gray.tobytes()))
+
+    def page(self, content: str, annotations: list[str] | None = None, image: int | None = None) -> int:
         stream = self.stream("", content)
         annots = ""
         if annotations:
             annots = " /Annots [" + " ".join(f"{self.add(a)} 0 R" for a in annotations) + "]"
         number = self.add(f"<< /Type /Page /Parent {self.pages_id} 0 R /MediaBox [0 0 612 792] /Contents {stream} 0 R "
-                          f"/Resources << /Font << /F1 {self.font} 0 R >> /XObject << /Im1 {self.image} 0 R >> >>"
+                          f"/Resources << /Font << /F1 {self.font} 0 R >> /XObject << /Im1 {image or self.image} 0 R >> >>"
                           f"{annots} >>")
         self.pages.append(number)
         return number
@@ -368,8 +376,145 @@ def pdf_outlined_text() -> Fixture:
     return Fixture("note_outlined.pdf", pdf.build(), [])
 
 
+# -- Pictures with text in them (OCR, contract 0.3.0) ----------------------------------------------
+def text_picture(lines: list[str], width: int = 1700, size: int = 44, height: int | None = None):
+    """Black text on white, drawn with Pillow's own font, so every system draws it the same way."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.load_default(size=size)
+    step = int(size * 1.6)
+    picture = Image.new("L", (width, height or step * len(lines) + 2 * size), 255)
+    draw = ImageDraw.Draw(picture)
+    for i, line in enumerate(lines):
+        draw.text((size, size + i * step), line, fill=0, font=font)
+    return picture
+
+
+SCAN_LINES = ["Referral note", "Patient: Harriet Vance  MRN: 7730215", "Phone: (614) 555-0193",
+              "Plan: physical therapy twice weekly."]
+SCAN_GOLD = [_gold("Harriet Vance", "PATIENT", "scan"), _gold("7730215", "MRN", "scan"),
+             _gold("(614) 555-0193", "PHONE", "scan")]
+
+
+def pdf_scan() -> Fixture:
+    """Page 1 has a text layer; page 2 is a scanned page (one picture of text, no text layer)."""
+    pdf = PdfBuilder()
+    pdf.page(text_stream(PDF_PAGE_1))
+    scan = pdf.picture(text_picture(SCAN_LINES, width=2550, size=48, height=3300))
+    pdf.page(SCAN_STREAM, image=scan)
+    return Fixture("note_scan.pdf", pdf.build(), list(PDF_GOLD[:4]) + list(SCAN_GOLD))
+
+
+LABEL_LINES = ["Referred by Ottoline Varga"]
+
+
+def pdf_pasted_label() -> Fixture:
+    """A typed note and a picture pasted on the page that shows a name the text layer does not have."""
+    pdf = PdfBuilder()
+    label = pdf.picture(text_picture(LABEL_LINES, width=1100, size=44))
+    pdf.page(text_stream(["Visit summary for knee pain follow up.", "Continue physical therapy twice weekly."])
+             + " q 330 0 0 50 72 560 cm /Im1 Do Q", image=label)
+    return Fixture("note_label.pdf", pdf.build(), [_gold("Ottoline Varga", "PERSON", "picture")])
+
+
+def png_scan() -> Fixture:
+    buffer = io.BytesIO()
+    text_picture(SCAN_LINES, width=1700, size=40).save(buffer, format="PNG")
+    return Fixture("scan.png", buffer.getvalue(), list(SCAN_GOLD))
+
+
+def jpg_photo_of_note() -> Fixture:
+    """A JPEG with the author and date in its EXIF fields."""
+    from PIL import Image
+
+    picture = text_picture(SCAN_LINES, width=1700, size=40).convert("RGB")
+    exif = Image.Exif()
+    exif[0x013B] = "Dana Whitfield"                 # Artist
+    exif[0x0132] = "2026:02:03 09:14:00"            # DateTime
+    buffer = io.BytesIO()
+    picture.save(buffer, format="JPEG", quality=92, exif=exif)
+    return Fixture("scan.jpg", buffer.getvalue(), list(SCAN_GOLD) + [_gold("Dana Whitfield", "PERSON", "exif", True)])
+
+
+XLSX_ROWS = [["Patient name", "MRN", "DOB", "Visit reason", "Charges"],
+             ["Maria Gonzalez", "4482913", 22354, "Follow-up for RA", 120.5],
+             ["Harriet Vance", "7730215", 19410, "Knee pain", 85]]
+XLSX_GOLD = [_gold("Maria Gonzalez", "PATIENT", "cell"), _gold("4482913", "MRN", "cell"),
+             _gold("1961-03-14", "DATE", "cell"), _gold("Harriet Vance", "PATIENT", "cell"),
+             _gold("7730215", "MRN", "cell"), _gold("1953-02-20", "DATE", "cell"),
+             _gold("Alan Reyes", "PERSON", "properties", True), _gold("(419) 555-0147", "PHONE", "comment", True)]
+
+
+def xlsx_table() -> Fixture:
+    """A workbook with a date column (serial numbers in a date style), a comment and properties."""
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    pkg = "http://schemas.openxmlformats.org/package/2006/relationships"
+    rows = []
+    for r, row in enumerate(XLSX_ROWS, start=1):
+        cells = []
+        for c, value in enumerate(row):
+            ref = f"{chr(65 + c)}{r}"
+            if isinstance(value, str):
+                cells.append(f'<c r="{ref}" t="inlineStr"><is><t>{escape(value)}</t></is></c>')
+            else:
+                style = ' s="1"' if c == 2 else ""
+                cells.append(f'<c r="{ref}"{style}><v>{value}</v></c>')
+        rows.append(f'<row r="{r}">{"".join(cells)}</row>')
+    parts = {
+        "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/></Types>',
+        "_rels/.rels": f'<Relationships xmlns="{pkg}"><Relationship Id="rId1" Type="{rel}/officeDocument" '
+        'Target="xl/workbook.xml"/></Relationships>',
+        "xl/workbook.xml": f'<workbook xmlns="{main}" xmlns:r="{rel}"><sheets><sheet name="Clinic list" sheetId="1" '
+        'r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{pkg}"><Relationship Id="rId1" Type="{rel}/worksheet" '
+        f'Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{rel}/styles" Target="styles.xml"/>'
+        '</Relationships>',
+        "xl/styles.xml": f'<styleSheet xmlns="{main}"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/>'
+        '</numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>',
+        "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{main}"><sheetData>{"".join(rows)}</sheetData></worksheet>',
+        "xl/worksheets/_rels/sheet1.xml.rels": f'<Relationships xmlns="{pkg}"><Relationship Id="rId1" '
+        f'Type="{rel}/comments" Target="../comments1.xml"/></Relationships>',
+        "xl/comments1.xml": f'<comments xmlns="{main}"><authors><author>Dana Whitfield</author></authors><commentList>'
+        '<comment ref="A2" authorId="0"><text><r><t>Daughter can be reached at Phone: (419) 555-0147</t></r></text>'
+        '</comment></commentList></comments>',
+        "docProps/core.xml": '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/'
+        'core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Alan Reyes</dc:creator>'
+        '</cp:coreProperties>',
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as package:
+        for name, text in parts.items():
+            package.writestr(name, _XML + text)
+    return Fixture("clinic_list.xlsx", buffer.getvalue(), list(XLSX_GOLD))
+
+
+def json_record() -> Fixture:
+    record = {"patient": {"name": "Maria Gonzalez", "mrn": "4482913", "phone": "(419) 555-0182"},
+              "visits": [{"date": "03/14/2026", "reason": "Follow-up for RA"}], "active": True}
+    gold = [_gold("Maria Gonzalez", "PATIENT", "value"), _gold("4482913", "MRN", "value"),
+            _gold("(419) 555-0182", "PHONE", "value"), _gold("03/14/2026", "DATE", "value")]
+    return Fixture("record.json", json.dumps(record, indent=2).encode(), gold)
+
+
+def md_note() -> Fixture:
+    text = "# Follow-up\n\n" + TXT_NOTE.replace("Patient:", "- Patient:")
+    return Fixture("note.md", text.encode(), [g for g in TXT_GOLD])
+
+
+def docx_with_picture() -> Fixture:
+    """A Word file with a picture of a referral note in it (word/media)."""
+    buffer = io.BytesIO()
+    text_picture(SCAN_LINES, width=1700, size=40).save(buffer, format="PNG")
+    data = minimal_docx("Clinic letter. The referral is in the picture below.", **{"word/media/image1.png": buffer.getvalue()})
+    return Fixture("letter_picture.docx", data, list(SCAN_GOLD))
+
+
 ALL = (txt_note, txt_cp1252, csv_table, docx_note, docx_with_embedded_object, pdf_note, pdf_scanned,
-       pdf_scan_with_text_layer, pdf_outlined_text)
+       pdf_scan_with_text_layer, pdf_outlined_text, pdf_scan, pdf_pasted_label, png_scan, jpg_photo_of_note,
+       xlsx_table, json_record, md_note, docx_with_picture)
 
 
 def main() -> None:

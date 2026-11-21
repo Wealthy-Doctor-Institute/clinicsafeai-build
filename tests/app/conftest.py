@@ -59,6 +59,9 @@ class ReferenceWriter:
         body = "\n".join(result.redacted_units[u.unit_id] for u in doc.units) + "\n" + leak
         return ((header + "\n") if header else "").encode("utf-8") + body.encode("utf-8")
 
+    def read_back(self, data: bytes, fmt: str) -> list[tuple[int | None, bytes]]:
+        return [(None, data)]
+
 
 @pytest.fixture()
 def vault():

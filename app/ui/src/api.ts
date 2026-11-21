@@ -3,7 +3,7 @@
 // in sessionStorage (this tab only) so a reload keeps working; it is not patient data.
 // Responses marked x-contains-phi (/view, /restore) are held in component state only: never in
 // storage, logs or caches.
-import type { DeletedCounts, Health, Job, Problem, Report, RestoreResult, UnitView, VaultStatus } from "./types.ts";
+import type { Box, DeletedCounts, Health, Job, Problem, Report, RestoreResult, VaultStatus, View } from "./types.ts";
 
 const KEY = "clinicsafeai.token";
 let token: string | null = null;
@@ -101,11 +101,17 @@ export const api = {
   },
   job: (id: string) => json<Job>(`/jobs/${encodeURIComponent(id)}`),
   discard: (id: string) => call(`/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  view: async (id: string) => (await json<{ units: UnitView[] }>(`/jobs/${encodeURIComponent(id)}/view`)).units,
-  decide: (id: string, findingId: string, action: "remove" | "keep") =>
+  view: (id: string) => json<View>(`/jobs/${encodeURIComponent(id)}/view`),
+  decide: (id: string, findingId: string, action: "remove" | "keep" | "undo") =>
     post<Job>(`/jobs/${encodeURIComponent(id)}/findings/${encodeURIComponent(findingId)}`, { action }),
-  add: (id: string, unitId: string, start: number, end: number, category: string) =>
-    post<Job>(`/jobs/${encodeURIComponent(id)}/findings`, { unit_id: unitId, start, end, category }),
+  add: (id: string, unitId: string, start: number, end: number, category: string, everywhere = false) =>
+    post<Job>(`/jobs/${encodeURIComponent(id)}/findings`, { unit_id: unitId, start, end, category, everywhere }),
+  /** One page as a picture: as uploaded or as it will be shared. Patient data: shown, never kept. */
+  page: async (id: string, page: number, version: "original" | "shared") =>
+    (await call(`/jobs/${encodeURIComponent(id)}/pages/${page}?version=${version}`)).blob(),
+  cover: (id: string, page: number, box: Box) => post<Job>(`/jobs/${encodeURIComponent(id)}/areas`, { page, box }),
+  uncover: async (id: string, areaId: string) =>
+    (await call(`/jobs/${encodeURIComponent(id)}/areas/${encodeURIComponent(areaId)}`, { method: "DELETE" })).json() as Promise<Job>,
   approve: (id: string) => post<Job>(`/jobs/${encodeURIComponent(id)}/approve`, { attestation: true }),
   /** The engine re-checks the file as written before it returns any bytes (R5.4). */
   export: async (id: string, format: string, header = false) =>

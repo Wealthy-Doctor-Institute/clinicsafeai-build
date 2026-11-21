@@ -62,27 +62,37 @@ def test_r3_6_notes_links_properties_bookmarks_and_xmp_are_hidden_units():
     assert "Email: m.gonzalez@example.org" in [u.text for u in hidden if u.locator.field == "xmp"]
 
 
-def test_r3_5_scanned_page_is_unsupported_and_names_the_page():
+def no_ocr(monkeypatch):
+    from documents import ocr
+
+    monkeypatch.setattr(ocr, "available", lambda: False)
+
+
+def test_r3_5_scanned_page_without_text_recognition_is_unsupported_and_names_the_page(monkeypatch):
+    no_ocr(monkeypatch)
     doc = read(generate.pdf_scanned().data)
     assert len(doc.unsupported) == 1 and "Page 2" in doc.unsupported[0] and "scan" in doc.unsupported[0]
     assert any("Maria Gonzalez" in u.text for u in doc.units)      # the text page is still shown for review
 
 
-def test_r3_5_text_drawn_as_shapes_is_unsupported():
+def test_r3_5_text_drawn_as_shapes_without_text_recognition_is_unsupported(monkeypatch):
+    no_ocr(monkeypatch)
     doc = read(generate.pdf_outlined_text().data)
     assert doc.units == [] and len(doc.unsupported) == 1 and "Page 1" in doc.unsupported[0]
 
 
-def test_r3_5_scan_with_a_text_layer_is_read_with_a_warning_for_that_page():
+def test_r3_5_scan_with_a_text_layer_without_text_recognition_is_read_with_a_warning(monkeypatch):
+    no_ocr(monkeypatch)
     doc = read(generate.pdf_scan_with_text_layer().data)
     assert doc.unsupported == []
     assert any("Maria Gonzalez" in u.text for u in doc.units)
     assert any("Page 1" in w and "text layer" in w for w in doc.warnings)
 
 
-def test_r3_5_text_page_with_a_small_picture_gets_only_the_general_warning():
+def test_r3_5_pictures_without_text_recognition_get_the_general_warning(monkeypatch):
+    no_ocr(monkeypatch)
     doc = read(generate.pdf_note().data)
-    assert len(doc.warnings) == 1 and "ictures" in doc.warnings[0] and "Page" not in doc.warnings[0]
+    assert len(doc.warnings) == 1 and "pictures" in doc.warnings[0] and "Page" not in doc.warnings[0]
 
 
 def test_r3_5_blank_page_and_page_with_a_single_rule_are_not_blocked():

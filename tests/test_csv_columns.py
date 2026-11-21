@@ -105,14 +105,16 @@ def test_identical_cells_are_detected_once(monkeypatch):
     assert seen.count("Seen in clinic today") == 1
 
 
-def test_skipped_columns_are_not_sent_to_the_models(monkeypatch):
+def test_each_operational_value_is_checked_once_and_flags_never(monkeypatch):
     engine = rules_engine()
     seen = []
     real = engine._deid.detect_with_review
     monkeypatch.setattr(engine._deid, "detect_with_review", lambda text: seen.append(text) or real(text))
     doc = CsvAdapter().read(claims_csv(30), "j")
     engine.process_document(doc)
-    assert not [t for t in seen if t in STATUSES or t in PAYERS or t in BUCKETS or t in ("true", "false")]
+    for value in STATUSES + PAYERS + BUCKETS:
+        assert seen.count(value) == 1, value
+    assert not [t for t in seen if t in ("true", "false")]
 
 
 @pytest.mark.parametrize("header,values,expected", [
@@ -258,3 +260,67 @@ def test_a_payer_named_like_a_facility_keeps_the_payer_column_skipped():
     result = engine.process_document(doc)
     assert engine.column_plans("job-u")[0]["action"] == SKIP
     assert "United Healthcare Senior" in result.redacted_units.values()
+
+
+# -- Security review 2026-11-21, finding 1: ages and people in skipped columns ---------------------
+
+def _download(engine, data: bytes, job_id: str) -> list[list[str]]:
+    """The CSV a reviewer downloads: every review item removed, then the export the desktop writes."""
+    from documents.export import CsvWriter
+
+    doc = CsvAdapter().read(data, job_id)
+    result = engine.process_document(doc)
+    for f in [f for f in result.findings if f.status == "review"]:
+        result = engine.apply_decision(result, f.finding_id, "remove")
+    out = CsvWriter().write(doc, result)
+    assert engine.rescan_export(out, job_id=job_id) == [], "the download re-scan passes"
+    return list(csv.reader(io.StringIO(out.decode("utf-8-sig"))))
+
+
+@pytest.mark.parametrize("header", ["age", "Age", "patient_age", "Age (years)", "age_at_visit"])
+def test_ages_over_89_in_a_csv_download_are_written_as_90_plus(header):
+    rows = [f"{a},{i}" for i, a in enumerate([34, 89, 90, 92, 97, 101] * 5)]
+    data = ("\n".join([f"{header},line_count"] + rows) + "\n").encode()
+    got = [r[0] for r in _download(rules_engine(), data, "job-age")[1:]]
+    assert got[:6] == ["34", "89", "90+", "90+", "90+", "90+"]
+
+
+def test_short_whole_numbers_under_an_unknown_header_are_checked():
+    plan = plan_column("yrs", [str(n) for n in [34, 92, 97, 45] * 10])
+    assert plan.action == SCAN, plan
+
+
+def test_an_aging_bucket_is_not_an_age():
+    assert header_category("aging_bucket") is None and header_category("age_bucket") is None
+
+
+def _person_finder(engine, monkeypatch, names):
+    """The models' answer for names, without loading them: rules plus a person tag on `names`."""
+    from deid.pipeline import Span
+
+    real = engine._deid.detect_with_review
+
+    def detect(text):
+        spans, review = real(text)
+        for name in names:
+            at = text.find(name)
+            if at >= 0:
+                spans = spans + [Span(at, at + len(name), "PERSON", 0.99, {"gliner2"}, {"gliner2": 0.99})]
+        return spans, review
+
+    monkeypatch.setattr(engine._deid, "detect_with_review", detect)
+
+
+def test_a_person_in_an_operational_field_is_not_in_the_download(monkeypatch):
+    engine = rules_engine()
+    _person_finder(engine, monkeypatch, ["Harriet Vance", "Molina"])
+    statuses = ["Completed", "Pending", "Harriet Vance"]
+    lines = ["claim_status,payer_name,total_charges"] + [
+        f"{statuses[i % 3]},{'Molina' if i % 2 else 'Health Net Direct Network'},{100 + i}" for i in range(30)]
+    rows = _download(engine, ("\n".join(lines) + "\n").encode(), "job-op")
+    text = "\n".join(",".join(r) for r in rows)
+    assert "Harriet" not in text and "Vance" not in text
+    plans = {p["header"]: p["action"] for p in engine.column_plans("job-op")}
+    assert plans == {"claim_status": SCAN, "payer_name": SKIP, "total_charges": SKIP}
+    assert {r[1] for r in rows[1:]} == {"Molina", "Health Net Direct Network"}    # a known payer stays
+    assert {r[0] for r in rows[1:]} >= {"Completed", "Pending"}

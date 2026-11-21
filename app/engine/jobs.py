@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
-from contracts import CanonicalDocument, DocumentResult, JobState, can_transition
+from contracts import CanonicalDocument, CoveredArea, DocumentResult, JobState, can_transition
 from documents.export import neutral_name
 
 
@@ -28,6 +28,10 @@ class Job:
     result: DocumentResult | None = None
     approved_at: str | None = None           # UTC time of the attestation, for the report (M4)
     processed_at: str | None = None          # UTC time the file was checked, for the report
+    # The uploaded bytes, kept in memory only while the file is open: page downloads and page
+    # pictures are drawn from them (contract 0.3.0). Dropped with the job, as the text is.
+    source: bytes = b""
+    areas: list[CoveredArea] = field(default_factory=list)   # covered by the reviewer, in page downloads
 
 
 class JobStore:

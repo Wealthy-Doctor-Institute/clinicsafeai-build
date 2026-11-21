@@ -51,6 +51,7 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024          # provisional until the spec sets a
 _FORM_OVERHEAD = 64 * 1024                    # multipart boundaries and part headers
 _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_status", "delete_job": "job_deleted",
            "get_view": "view", "resolve_finding": "decision", "add_finding": "finding_added",
+           "get_page": "page_view", "add_area": "area_added", "remove_area": "area_removed",
            "approve": "approve", "export": "download", "report": "report", "report_pdf": "report",
            "restore": "restore",
            "get_vault": "vault_status", "vault_setup": "vault_setup", "vault_unlock": "vault_unlock",
@@ -59,7 +60,7 @@ _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_statu
 _HEADERS = {
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
-    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
                                 "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; "
                                 "form-action 'none'; frame-ancestors 'none'"),
 }
@@ -211,8 +212,31 @@ async def get_view(request: Request) -> Response:
     return JSONResponse(await _call(request, request.app.state.service.view, request.path_params["job_id"]))
 
 
+async def get_page(request: Request) -> Response:
+    version = request.query_params.get("version", "shared")
+    if version not in ("original", "shared"):
+        raise Problem("invalid_request")
+    try:
+        page = int(request.path_params["page"])
+    except ValueError:
+        raise Problem("page_not_found") from None
+    data = await _call(request, request.app.state.service.page_image, request.path_params["job_id"], page, version)
+    return Response(data, media_type="image/png")
+
+
+async def add_area(request: Request) -> Response:
+    body = await _json(request, page=(int, _MISSING), box=(list, _MISSING))
+    return JSONResponse(await _call(request, request.app.state.service.add_area, request.path_params["job_id"],
+                                    body["page"], body["box"]))
+
+
+async def remove_area(request: Request) -> Response:
+    params = request.path_params
+    return JSONResponse(await _call(request, request.app.state.service.remove_area, params["job_id"], params["area_id"]))
+
+
 async def resolve_finding(request: Request) -> Response:
-    body = await _json(request, action=(("remove", "keep"), _MISSING))
+    body = await _json(request, action=(("remove", "keep", "undo"), _MISSING))
     params = request.path_params
     return JSONResponse(await _call(request, request.app.state.service.resolve_finding, params["job_id"],
                                     params["finding_id"], body["action"]))
@@ -220,9 +244,11 @@ async def resolve_finding(request: Request) -> Response:
 
 async def add_finding(request: Request) -> Response:
     body = await _json(request, unit_id=(str, _MISSING), start=(int, _MISSING), end=(int, _MISSING),
-                       category=(str, _MISSING))
-    return JSONResponse(await _call(request, request.app.state.service.add_finding, request.path_params["job_id"],
-                                    body["unit_id"], body["start"], body["end"], body["category"]))
+                       category=(str, _MISSING), everywhere=(bool, False))
+    service = request.app.state.service
+    return JSONResponse(await run_in_threadpool(service.add_finding, request.path_params["job_id"], body["unit_id"],
+                                                body["start"], body["end"], body["category"], request.state.audit,
+                                                body["everywhere"]))
 
 
 async def approve(request: Request) -> Response:
@@ -235,7 +261,8 @@ async def export(request: Request) -> Response:
     body = await _json(request, format=(tuple(MEDIA_TYPES), _MISSING), header=(bool, False))
     data, name, media_type = await _call(request, request.app.state.service.export,
                                          request.path_params["job_id"], body["format"], body["header"])
-    return Response(data, media_type=f"{media_type}; charset=utf-8",
+    text = media_type.startswith("text/")
+    return Response(data, media_type=f"{media_type}; charset=utf-8" if text else media_type,
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
@@ -329,6 +356,9 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
         Route(f"{job}/view", get_view, methods=["GET"]),
         Route(f"{job}/findings/{{finding_id}}", resolve_finding, methods=["POST"]),
         Route(f"{job}/findings", add_finding, methods=["POST"]),
+        Route(f"{job}/pages/{{page}}", get_page, methods=["GET"]),
+        Route(f"{job}/areas", add_area, methods=["POST"]),
+        Route(f"{job}/areas/{{area_id}}", remove_area, methods=["DELETE"]),
         Route(f"{job}/approve", approve, methods=["POST"]),
         Route(f"{job}/export", export, methods=["POST"]),
         Route(f"{job}/report", report, methods=["GET"]),
@@ -385,13 +415,19 @@ def serve(app: Starlette, token: str, out=None, start: bool = True, ui: bool = F
 
 
 def default_registry() -> Registry:
-    """The format adapters and the export writer from documents/ (milestone M2)."""
-    from documents import CsvAdapter, DocumentWriter, DocxAdapter, PdfAdapter, TxtAdapter
+    """The format adapters, the export writer and the page writer from documents/ (M2, D-32)."""
+    from documents import (
+        CsvAdapter, DocumentWriter, DocxAdapter, ImageAdapter, JsonAdapter, PageDownloadWriter, PdfAdapter,
+        TxtAdapter, XlsxAdapter, ocr,
+    )
 
     registry = Registry()
-    for adapter in (TxtAdapter(), CsvAdapter(), DocxAdapter(), PdfAdapter()):
+    for adapter in (TxtAdapter(), CsvAdapter(), DocxAdapter(), PdfAdapter(), XlsxAdapter(), JsonAdapter(),
+                    ImageAdapter()):
         registry.register(adapter)
     registry.writer = DocumentWriter()
+    registry.page_writer = PageDownloadWriter()
+    registry.ocr_available = lambda: ocr.available()     # looked up on each call, as the adapters do
     return registry
 
 

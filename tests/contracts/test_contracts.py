@@ -215,4 +215,4 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.2.0"
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.3.0"

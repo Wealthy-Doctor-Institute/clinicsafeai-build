@@ -4,8 +4,10 @@ Reads the package with the standard library only (zipfile and ElementTree), in m
 text (body, tables, headers, footers, footnotes, endnotes, text boxes) becomes visible units.
 Everything else that holds text becomes a hidden unit: comments, text removed by tracked
 changes, file properties, author names, field codes, picture descriptions, content-control
-lists, links to outside files, and any other XML part. Parts that cannot be read (embedded
-objects, macros, unknown parts) are listed as unsupported, which blocks release.
+lists, links to outside files, and any other XML part. Text in pictures is read with OCR and
+becomes visible "picture" units (D-32); a picture that cannot be read gets a warning. Parts that
+cannot be read (embedded objects, macros, unknown parts) are listed as unsupported, which blocks
+release.
 
 Elements are matched by local name, so the transitional and strict namespaces, DrawingML
 paragraphs and math text are all handled by the same code.
@@ -21,8 +23,10 @@ from xml.etree import ElementTree as ET
 
 from contracts import CanonicalDocument, Locator
 
+from .image_adapter import READABLE_PICTURES, read_embedded_picture
 from .inventory import (
-    IMAGES_NOT_INCLUDED, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE, Inventory, classify_docx_part, unsupported_parts,
+    IMAGES_NOT_INCLUDED, PICTURE_WORDS_UNCLEAR, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE, Inventory,
+    classify_docx_part, unsupported_parts,
 )
 
 MAX_PARTS = 2000
@@ -376,5 +380,22 @@ class DocxAdapter:
             root = root_of(name)
             if root is not None:
                 reader.sweep(root, _Story("other", True))
-        if any(kind == "image" for kind in kinds.values()):
+        self._pictures(package, names, kinds, inv)
+
+    @staticmethod
+    def _pictures(package: zipfile.ZipFile, names: dict, kinds: dict, inv: Inventory) -> None:
+        """Text in pictures is read with OCR and checked like the rest of the file (D-32); the
+        pictures themselves are never in a text download. A picture that cannot be read (a
+        drawing format such as EMF, or no OCR installed) gets the warning instead."""
+        outcomes = []
+        for index, name in enumerate(sorted(n for n, kind in kinds.items() if kind == "image")):
+            if not name.endswith(READABLE_PICTURES):
+                outcomes.append("unread")
+                continue
+            with package.open(names[name]) as stream:
+                data = stream.read(MAX_PART_BYTES + 1)
+            outcomes.append(read_embedded_picture(data, inv, Locator("picture", part="picture", paragraph=index)))
+        if "unread" in outcomes:
             inv.warn(IMAGES_NOT_INCLUDED)
+        if "unclear" in outcomes:
+            inv.warn(PICTURE_WORDS_UNCLEAR)

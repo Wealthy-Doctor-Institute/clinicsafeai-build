@@ -11,9 +11,11 @@ addresses, an aging bucket "120+" as an age over 89, which then hid every date i
   event ("days_since_dos"), which give the exact date back once the export date is known, and
   for code-like identifiers that no header rule names ("patient_ref", a column of 6-digit codes).
 - ``skip``: no identifier can be in the column, so its cells are neither detected nor verified:
-  true/false flags, numbers that are amounts or counts, and operational fields such as a status
-  or the payer, when the column has few distinct values. Every skipped value must keep that
-  shape in the download, or the download re-scan checks it like any other text.
+  true/false flags, numbers that the header or their format names as amounts or counts, and
+  operational fields such as a status or the payer, when the column has few distinct values.
+  The engine checks each distinct operational value once before it trusts the column
+  (`ClinicPrivacyEngine._confirm_skips`). Every skipped value must keep that shape in the
+  download, or the download re-scan checks it like any other text.
 - ``scan``: everything else, detected as before. Identical cells are detected once.
 
 Columns that the adapter already classified from the header (`ContentUnit.column_category`)
@@ -115,13 +117,12 @@ def _is_code_column(key: str, filled: list[str], distinct: set[str]) -> bool:
 
 
 def _is_measure(key: str, filled: list[str]) -> bool:
-    """An amount or count, never an identifier: the header says so, or the values carry decimals
-    or signs, or no value has more than four digits before the decimal point."""
+    """An amount or count, never an identifier: the header says so, or the values are written as
+    money (decimals, signs, thousands separators). Short whole numbers under any other header are
+    checked: an unlabelled column of 92s and 97s can be ages."""
     if key and _MEASURE_HEADER.search(key):
         return True
-    if sum(("." in v) or v[0] in "+-$" or "," in v for v in filled) >= max(1, len(filled) // 10):
-        return True
-    return max(len(re.sub(r"\D", "", v.split(".")[0])) for v in filled) <= 4
+    return sum(("." in v) or v[0] in "+-$" or "," in v for v in filled) >= max(1, len(filled) // 10)
 
 
 def plan_columns(header: list[str], columns: dict[int, list[str]],

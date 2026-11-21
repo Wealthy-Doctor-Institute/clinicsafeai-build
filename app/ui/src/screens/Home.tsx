@@ -10,7 +10,7 @@ export interface OpenFile {
   addedAt: Date;
 }
 
-const ACCEPT = ".txt,.csv,.docx,.pdf";
+const ACCEPT = ".txt,.md,.csv,.docx,.xlsx,.json,.pdf,.png,.jpg,.jpeg,.tif,.tiff";
 
 interface Props {
   files: OpenFile[];
@@ -73,7 +73,7 @@ export function Home({ files, onOpened, onSelect }: Props) {
           ) : (
             <>
               <p className="big">Drop a file here</p>
-              <p className="muted">Text, Word, CSV or PDF with selectable text</p>
+              <p className="muted">Text, Word, Excel, CSV, PDF (typed or scanned) or a picture (PNG, JPEG, TIFF)</p>
               <button className="primary" onClick={() => input.current?.click()}>Choose a file</button>
             </>
           )}
