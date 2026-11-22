@@ -1,9 +1,11 @@
 // Client for the local engine API (contracts/api/openapi.yaml, /v1). The per-launch token arrives in
 // the address fragment (#token=...), which browsers never send to a server. It is kept in memory and
 // in sessionStorage (this tab only) so a reload keeps working; it is not patient data.
-// Responses marked x-contains-phi (/view, /restore) are held in component state only: never in
-// storage, logs or caches.
-import type { Box, DeletedCounts, Health, Job, Problem, Report, RestoreResult, VaultStatus, View } from "./types.ts";
+// Responses marked x-contains-phi (/view, /restore, /restore/file) are held in component state only:
+// never in storage, logs or caches.
+import type {
+  Box, DeletedCounts, Health, Job, Problem, Report, RestoreResult, RestoredFile, VaultStatus, View,
+} from "./types.ts";
 
 const KEY = "clinicsafeai.token";
 let token: string | null = null;
@@ -123,6 +125,16 @@ export const api = {
   report: (id: string) => json<Report>(`/jobs/${encodeURIComponent(id)}/report`),
   reportPdf: async (id: string) => download(await call(`/jobs/${encodeURIComponent(id)}/report.pdf`), "report.pdf"),
   restore: (text: string, pin: string) => post<RestoreResult>("/restore", { text, pin }),
+  /** The same type of file with the names put back (contract 0.4.0). */
+  restoreFile: async (file: File, pin: string): Promise<RestoredFile> => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("pin", pin);
+    const res = await call("/restore/file", { method: "POST", body: form });
+    const { name, blob } = await download(res, "restored");
+    return { name, blob, restored: Number(res.headers.get("X-Restored-Count") ?? 0),
+      unknown: Number(res.headers.get("X-Unknown-Count") ?? 0) };
+  },
   vault: {
     status: () => json<VaultStatus>("/vault"),
     setup: (pin: string, retentionDays: number) =>

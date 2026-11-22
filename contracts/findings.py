@@ -50,6 +50,10 @@ TOKENIZED_CATEGORIES: frozenset[str] = frozenset({
     "ORGANIZATION", "ID", "USERNAME", "BIOMETRIC",
 })
 
+# The token a TokenVault issues (spec 9.1): the category and six Crockford Base32 characters (no I,
+# L, O or U). Restoring a file finds tokens with this pattern (contract 0.4.0).
+TOKEN_PATTERN = r"\[([A-Z_]+)-([0-9A-HJKMNP-TV-Z]{6})\]"
+
 FindingStatus = Literal["auto", "review", "removed_by_user", "kept_by_user", "added_by_user"]
 
 

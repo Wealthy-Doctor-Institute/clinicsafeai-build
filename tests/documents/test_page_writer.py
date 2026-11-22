@@ -32,7 +32,7 @@ def visible(data: bytes, fmt: str) -> str:
 
 
 def test_d32_the_page_writer_implements_the_contract():
-    assert isinstance(WRITER, PageWriter) and WRITER.formats == ("pdf", "png")
+    assert isinstance(WRITER, PageWriter) and WRITER.formats == ("pdf", "png", "jpg", "tiff")
 
 
 def test_d32_a_pdf_download_shows_no_seeded_value_on_typed_or_scanned_pages():
@@ -142,11 +142,12 @@ def test_d32_codes_misread_by_ocr_are_read_as_codes():
 def test_d32_replacements_misread_a_little_are_put_back_and_missed_values_are_not():
     from documents.page_writer import _restore_labels
 
-    labels = ["[MRN-V2ADQM]", "[PATIENT-YZMAFR]", "[PHONE-K921BT]", "[ID-4F8RSZ]"]
+    labels = ["[MRN-V2ADQM]", "[PATIENT-YZMAFR]", "[PHONE-K921BT]", "[ID-4F8RSZ]", "[PATIENT-TVRNHN]"]
     read = ("Patient: (patient-yzmarri MRN: Imen-v2apom)\nPhone: [PHONE-K92lBT]\n"
             "Ref ZQ-77310, MRN 48213977, ID-9KXW7P, Harriet Quill-Ostrander, 1961-03-14")
     fixed = _restore_labels(read, labels)
     assert "[PATIENT-YZMAFR]" in fixed and "MRN: [MRN-V2ADQM]" in fixed and "[PHONE-K921BT]" in fixed
+    assert _restore_labels("Seen (Pa tien t-TvRNHnN) today", labels) == "Seen [PATIENT-TVRNHN] today"
     # Values that are not one of the drawn replacements are left as read, for the re-scan to see.
     for value in ("ZQ-77310", "48213977", "ID-9KXW7P", "Harriet Quill-Ostrander", "1961-03-14"):
         assert value in fixed

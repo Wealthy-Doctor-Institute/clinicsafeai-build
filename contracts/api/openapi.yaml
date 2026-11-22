@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.3.0
+  version: 0.4.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -24,7 +24,7 @@ components:
     JobState: {type: string, enum: [DRAFT, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED]}
     Job:
       type: object
-      required: [job_id, state, gate, source_type, unit_count, unsupported, warnings]
+      required: [job_id, state, gate, source_type, unit_count, unsupported, warnings, export_formats]
       properties:
         job_id: {type: string}
         state: {$ref: "#/components/schemas/JobState"}
@@ -34,6 +34,10 @@ components:
         unit_count: {type: integer}
         unsupported: {type: array, items: {type: string}}
         warnings: {type: array, items: {type: string}}
+        export_formats:
+          type: array
+          description: "Download formats for this file, the same type as the upload first (contract 0.4.0, D-33)"
+          items: {type: string, enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff]}
     Highlight:
       type: object
       required: [finding_id, start, end, category, status]
@@ -285,7 +289,7 @@ paths:
               type: object
               required: [format]
               properties:
-                format: {type: string, enum: [md, txt, csv, xlsx, pdf, png]}
+                format: {type: string, enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff], description: "One of the job's export_formats"}
                 header: {type: boolean, default: false, description: "First line per R5.5; md and txt only (422 otherwise)"}
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
@@ -296,8 +300,12 @@ paths:
             text/plain: {schema: {type: string}}
             text/csv: {schema: {type: string}}
             application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {schema: {type: string, format: binary}}
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document: {schema: {type: string, format: binary}}
+            application/json: {schema: {type: string}}
             application/pdf: {schema: {type: string, format: binary}}
             image/png: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/tiff: {schema: {type: string, format: binary}}
         "409":
           description: >
             Re-scan found an identifier (code export_blocked). No bytes are returned. The job, whether
@@ -354,6 +362,40 @@ paths:
                   restored: {type: integer}
                   unknown_tokens: {type: array, items: {type: string}}
         "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /restore/file:
+    post:
+      summary: >
+        Restore names in a file (contract 0.4.0, D-33): the same type of file comes back with every
+        known code replaced. Text, Markdown, CSV, JSON, Word and Excel keep their content and layout;
+        PDF and pictures are read with OCR and come back as pictures of the pages. Requires the PIN
+        (desktop) or the Re-identifier role (server). Nothing is written to disk.
+      x-contains-phi: true
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary, description: ".txt .md .csv .json .docx .xlsx .pdf .png .jpg .jpeg .tif .tiff"}
+                pin: {type: string, description: "Desktop mode only"}
+      responses:
+        "200":
+          description: >
+            The restored file with a neutral Content-Disposition name (restored_YYYY-MM-DD_NNNN.ext,
+            the upload's type; a picture with several pages comes back as .tiff)
+          headers:
+            X-Restored-Count: {schema: {type: integer}, description: "Codes replaced"}
+            X-Unknown-Count: {schema: {type: integer}, description: "Codes not on this computer, left as they are"}
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "413": {description: File too large (file_too_large), content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "415": {description: Not a type that can be restored (restore_type), content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "422": {description: "File could not be read (restore_unreadable), or a PDF or picture without text recognition (needs_ocr)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /vault:
     get:

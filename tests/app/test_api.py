@@ -15,7 +15,8 @@ from deid.vault.tokens import TOKEN_RE
 from .conftest import FILE_NAME, NOTE, PIN, REVIEW_NOTE, SEEDED, TOKEN, ReferenceTxtAdapter, ReferenceWriter, upload
 
 ROOT = Path(__file__).resolve().parents[2]
-JOB_KEYS = {"job_id", "state", "gate", "gate_reasons", "source_type", "unit_count", "unsupported", "warnings"}
+JOB_KEYS = {"job_id", "state", "gate", "gate_reasons", "source_type", "unit_count", "unsupported", "warnings",
+            "export_formats"}
 NEUTRAL = re.compile(r'attachment; filename="deidentified_\d{4}-\d{2}-\d{2}_(\d{4})\.(md|txt|csv)"')
 
 
@@ -80,6 +81,7 @@ def test_upload_creates_a_job_in_review_state(client):
     assert response.status_code == 201 and set(job) == JOB_KEYS
     assert (job["state"], job["gate"], job["gate_reasons"]) == ("NEEDS_REVIEW", "PASS", {})
     assert (job["source_type"], job["unit_count"], job["unsupported"]) == ("txt", 3, [])
+    assert job["export_formats"] == ["txt", "md"]            # its own type first (D-33)
     assert re.fullmatch(r"[0-9a-f]{32}", job["job_id"])
     assert client.get(f"/v1/jobs/{job['job_id']}").json() == job
     problem(client.get("/v1/jobs/unknown"), 404, "job_not_found")
@@ -252,7 +254,8 @@ def test_r5_2_export_format_rules(client):
     jid = upload(client).json()["job_id"]
     client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "csv"}), 422, "format_not_allowed")
-    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "docx"}), 422, "invalid_request")
+    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "docx"}), 422, "format_not_allowed")
+    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "rtf"}), 422, "invalid_request")
     assert client.get(f"/v1/jobs/{jid}").json()["state"] == "APPROVED"
 
 

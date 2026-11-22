@@ -27,5 +27,6 @@ Standard library only, so every workstream can import contracts without pulling 
 
 ## Versions
 
+- **0.4.0** (2026-11-21, decision D-33): downloads in the upload's own type. `ExportWriter.write(source=)` and the formats `docx` and `json`; `ExportWriter.read_back` for them; `PageWriter.formats` adds `jpg` and `tiff`. `TOKEN_PATTERN` (the token a `TokenVault` issues) and the `FileRestorer` protocol. API: the job's `export_formats` (its own type first), the download formats `docx`, `json`, `jpg` and `tiff`, and `POST /restore/file` (a file with the names put back, in the same type).
 - **0.3.0** (2026-11-21, decision D-32): source types `xlsx`, `json` and `image`; locator kinds `picture` (text read with OCR) and `xlsx_cell`; `ContentUnit.char_boxes`, `Page` and `CanonicalDocument.pages` for files read page by page; `CoveredArea`; the `PageWriter` protocol (PDF and PNG downloads that keep the look of the page) and `ExportWriter.read_back`; `PrivacyEngine.apply_decision` action `undo` and `rescan_export(table=)`. API: `/jobs/{id}/pages/{page}`, `/jobs/{id}/areas`, the view's `pages`, `page_boxes` and `areas`, `everywhere` when adding an item, and the download formats `xlsx`, `pdf` and `png`.
 - **0.2.0**: vault routes, report JSON and PDF, the `export_rescan` path back to review, the export header line.

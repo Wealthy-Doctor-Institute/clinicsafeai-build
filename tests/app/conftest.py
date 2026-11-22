@@ -51,7 +51,7 @@ class ReferenceWriter:
         self.leak_after = leak_after          # number of clean writes before the leak starts
         self.writes = 0
 
-    def write(self, doc, result, fmt: str, header: str | None = None) -> bytes:
+    def write(self, doc, result, fmt: str, header: str | None = None, source: bytes | None = None) -> bytes:
         if header is not None and fmt == "csv":
             raise ValueError("no header on csv")
         self.writes += 1

@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape
 
 from contracts import CanonicalDocument, DocumentResult
 
-EXPORT_EXTENSIONS = ("md", "txt", "csv", "xlsx", "pdf", "png")
+EXPORT_EXTENSIONS = ("md", "txt", "csv", "xlsx", "docx", "json", "pdf", "png", "jpg", "tiff")
 
 
 def neutral_name(number: int, extension: str, day: date | None = None) -> str:
@@ -27,8 +27,14 @@ def neutral_name(number: int, extension: str, day: date | None = None) -> str:
     return f"deidentified_{(day or date.today()).isoformat()}_{number:04d}.{extension}"
 
 
-def _blocks(doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str, object]]:
-    """Visible content in document order: ("paragraph", text) or ("table", rows of cell texts)."""
+def restored_name(number: int, extension: str, day: date | None = None) -> str:
+    """`restored_YYYY-MM-DD_NNNN.<ext>` for a file with the names put back (contract 0.4.0)."""
+    return "restored_" + neutral_name(number, extension, day)[len("deidentified_"):]
+
+
+def _blocks(doc: CanonicalDocument, result: DocumentResult, only=None) -> list[tuple[str, object]]:
+    """Visible content in document order: ("paragraph", text) or ("table", rows of cell texts).
+    `only`, if given, picks the units to include (a Word download puts headers in their own part)."""
     if result.job_id != doc.job_id:
         raise ValueError("result does not belong to this document")
     blocks: list[tuple[str, object]] = []
@@ -47,7 +53,7 @@ def _blocks(doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str, o
             cells.clear()
 
     for unit in doc.units:
-        if unit.hidden:
+        if unit.hidden or (only is not None and not only(unit)):
             continue
         if unit.unit_id not in result.redacted_units:
             raise ValueError("a unit has no redacted text")       # fail closed: never fall back to the original
@@ -242,32 +248,51 @@ def read_back_xlsx(data: bytes) -> list[tuple[int, bytes]]:
 class DocumentWriter:
     """Implements contracts.ExportWriter: picks the writer for the requested format."""
 
-    def __init__(self) -> None:
-        self._writers = {"md": MarkdownWriter(), "txt": TextWriter(), "csv": CsvWriter(), "xlsx": XlsxWriter()}
+    # A download in the uploaded file's own type (D-33) exists only for that type of file.
+    _ONLY_FOR = {"csv": "csv", "xlsx": "xlsx", "docx": "docx", "json": "json"}
 
-    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str, header: str | None = None) -> bytes:
+    def __init__(self) -> None:
+        from .docx_writer import DocxWriter
+        from .json_writer import JsonWriter
+
+        self._writers = {"md": MarkdownWriter(), "txt": TextWriter(), "csv": CsvWriter(), "xlsx": XlsxWriter(),
+                         "docx": DocxWriter(), "json": JsonWriter()}
+
+    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str, header: str | None = None,
+              source: bytes | None = None) -> bytes:
         """`header` (R5.5) is the caller's first line, from contracts.export_header_text(): an HTML
-        comment in Markdown, plain text in .txt, never in a spreadsheet (its columns stay as in the
-        source)."""
+        comment in Markdown, plain text in .txt, never in a file that keeps the source's shape.
+        `source` is the uploaded file; only the JSON writer uses it, for the structure."""
         if fmt not in self._writers:
-            raise ValueError("format must be md, txt, csv or xlsx")
-        if (fmt == "csv") != (doc.source_type == "csv") or (fmt == "xlsx" and doc.source_type != "xlsx"):
+            raise ValueError("format must be md, txt, csv, xlsx, docx or json")
+        if (fmt == "csv") != (doc.source_type == "csv") or self._ONLY_FOR.get(fmt, doc.source_type) != doc.source_type:
             raise ValueError("this format is not available for this kind of file")
-        body = self._writers[fmt].write(doc, result, fmt)
+        if fmt == "json":
+            body = self._writers[fmt].write(doc, result, fmt, source=source)
+        else:
+            body = self._writers[fmt].write(doc, result, fmt)
         if header is None:
             return body
-        if fmt in ("csv", "xlsx"):
-            raise ValueError("a spreadsheet download has no header line")
+        if fmt not in ("md", "txt"):
+            raise ValueError("this download has no header line")
         if not header or "\n" in header or "\r" in header or "--" in header:
             raise ValueError("the header must be one line of plain text")
         line = f"<!-- {header} -->" if fmt == "md" else header
         return (line + "\n").encode("utf-8") + body
 
     def read_back(self, data: bytes, fmt: str) -> list[tuple[int | None, bytes]]:
-        """What the re-scan reads of a written download (contract 0.3.0): the file itself, or one
-        CSV text per sheet of a workbook."""
+        """What the re-scan reads of a written download (contract 0.3.0, 0.4.0): the file itself,
+        one CSV text per sheet of a workbook, or all text of a Word or JSON file read as an upload."""
         if fmt == "xlsx":
             return read_back_xlsx(data)
+        if fmt == "docx":
+            from .docx_writer import read_back_docx
+
+            return read_back_docx(data)
+        if fmt == "json":
+            from .json_writer import read_back_json
+
+            return read_back_json(data)
         if fmt not in ("md", "txt", "csv"):
-            raise ValueError("format must be md, txt, csv or xlsx")
+            raise ValueError("format must be md, txt, csv, xlsx, docx or json")
         return [(None, data)]

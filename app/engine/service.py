@@ -19,17 +19,19 @@ from contracts import (
     JobState, PrivacyEngine, TokenVault, VaultAccess, VaultError, VaultState, export_header_text,
 )
 from deid import audit
+from documents.ocr import OcrUnavailable
 from deid.release import release_gate
 from deid.report import build_report, load_benchmark
 
 from . import report_pdf
 
 from .jobs import Job, JobStore
-from .registry import EXPORT_FORMATS, PAGE_FORMATS, Registry
+from .registry import FORMATS_BY_KIND, PAGE_FORMATS, SINGLE_PAGE_FORMATS, SOURCE_TYPES, Registry, kind_of
 
-MEDIA_TYPES = {"md": "text/markdown", "txt": "text/plain", "csv": "text/csv",
+MEDIA_TYPES = {"md": "text/markdown", "txt": "text/plain", "csv": "text/csv", "json": "application/json",
                "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-               "pdf": "application/pdf", "png": "image/png"}
+               "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+               "pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg", "tiff": "image/tiff"}
 TEXT_FORMATS = ("md", "txt", "csv")
 MAX_AREAS = 500                  # areas a reviewer can cover in one file
 MAX_EVERYWHERE = 2000            # places one "mark every place" can add
@@ -60,8 +62,12 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "invalid_area": (422, "That area could not be used. Please draw it again on the page."),
     "area_not_found": (404, "That covered area is no longer in this file. Please refresh and try again."),
     "too_many_areas": (422, "No more areas can be covered in this file."),
-    "needs_ocr": (422, "PDF and picture downloads need the text recognition component, which is not installed on "
-                       "this computer. Please choose a text download."),
+    "needs_ocr": (422, "Reading PDF pages and pictures needs the text recognition component, which is not "
+                       "installed on this computer. Please choose a text download, or contact support."),
+    "restore_type": (415, "Names can be restored in the types of file this app works with: text, Word, Excel, "
+                          "CSV, PDF and pictures (PNG, JPEG, TIFF). Please choose one of those."),
+    "restore_unreadable": (422, "This file could not be read to restore names. Please check that it opens "
+                                "normally, or paste the text instead."),
     "unknown_category": (422, "Please choose a type for the selected text from the list."),
     "invalid_selection": (422, "That selection could not be used. Please select the text again."),
     "not_ready": (409, "Some items still need your check. Please review them, then approve."),
@@ -178,6 +184,7 @@ class EngineService:
                 raise Problem("unsupported_type")
             log["file_type"] = adapter.source_type
             job = self.jobs.create(adapter.source_type)
+            job.kind = kind_of(file_name) or ""
             session = self._vault_session
         job.processed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         job.source = data
@@ -356,7 +363,7 @@ class EngineService:
         log.update(file_type=job.source_type, gate=job.result.gate)
         if job.state not in (JobState.APPROVED, JobState.EXPORTED):
             raise Problem("not_approved")
-        if fmt not in EXPORT_FORMATS[job.source_type]:
+        if fmt not in self._formats(job):
             raise Problem("format_not_allowed")
         if header and fmt not in ("md", "txt"):
             raise Problem("header_not_available")
@@ -373,7 +380,7 @@ class EngineService:
                           if f.replacement and f.status != "kept_by_user"]
                 pieces = [(None, self.registry.page_writer.read_back(data, fmt, labels))]
             else:
-                data = self.registry.writer.write(job.doc, job.result, fmt, header=header_text)
+                data = self.registry.writer.write(job.doc, job.result, fmt, header=header_text, source=job.source)
                 # The header line is fixed text (label, date, version): everything after it is re-scanned.
                 content = data.split(b"\n", 1)[1] if header_text else data
                 pieces = self.registry.writer.read_back(content, fmt)
@@ -446,6 +453,35 @@ class EngineService:
             raise Problem("pin_required")
         restored_text, restored, unknown = self.vault.restore(text)
         return {"text": restored_text, "restored": restored, "unknown_tokens": unknown}
+
+    def restore_file(self, file_name: str | None, data: bytes, pin: str | None,
+                     log: dict) -> tuple[bytes, str, str, int, int]:
+        """Restore names in a file and return it in the same type (contract 0.4.0, D-33): (bytes,
+        neutral name, media type, codes replaced, codes not on this computer). The PIN is checked
+        before the file is read; nothing is written to disk."""
+        kind = kind_of(file_name)                   # the name is used for its extension only
+        if self.registry.restorer is None:
+            raise Problem("restore_not_available")
+        if kind is None or kind not in self.registry.restorer.kinds:
+            raise Problem("restore_type")
+        log["file_type"] = SOURCE_TYPES[kind]
+        self.restore("", pin, log)                  # the same PIN checks as restoring pasted text
+
+        def lookup(token: str) -> str | None:
+            text, count, _ = self.vault.restore(token)
+            return text if count == 1 else None
+
+        try:
+            out, restored, unknown = self.registry.restorer.restore(data, kind, lookup)
+        except OcrUnavailable:
+            raise Problem("needs_ocr") from None
+        except VaultError as exc:
+            raise Problem.from_vault(exc) from None
+        except Exception as exc:                    # a file that cannot be read is not guessed at
+            log["error_type"] = type(exc).__name__
+            raise Problem("restore_unreadable") from None
+        extension = "tiff" if kind in ("png", "jpg") and out[:4] in (b"II*\x00", b"MM\x00*") else kind
+        return out, self.jobs.next_restored_name(extension), MEDIA_TYPES[extension], restored, len(unknown)
 
     # -- vault (contract 0.2.0; R7.3-R7.5) ------------------------------------------------------
     def _vault(self) -> VaultAccess:
@@ -538,11 +574,20 @@ class EngineService:
         return job
 
     @staticmethod
-    def _job_json(job: Job) -> dict:
+    def _formats(job: Job) -> tuple[str, ...]:
+        """Download formats for this file, its own type first (D-33). A one-picture format is not
+        offered for a file with several pages."""
+        kind = job.kind or {"image": "png"}.get(job.source_type, job.source_type)
+        formats = FORMATS_BY_KIND.get(kind) or FORMATS_BY_KIND.get(job.source_type, ())
+        pages = len(job.doc.pages) if job.doc is not None else 0
+        return tuple(f for f in formats if f not in SINGLE_PAGE_FORMATS or pages == 1)
+
+    @classmethod
+    def _job_json(cls, job: Job) -> dict:
         return {"job_id": job.job_id, "state": job.state.value, "gate": job.result.gate,
                 "gate_reasons": dict(job.result.gate_reasons), "source_type": job.source_type,
                 "unit_count": len(job.doc.units), "unsupported": list(job.doc.unsupported),
-                "warnings": list(job.doc.warnings)}
+                "warnings": list(job.doc.warnings), "export_formats": list(cls._formats(job))}
 
 
 def _highlight(finding, start: int, end: int) -> dict:

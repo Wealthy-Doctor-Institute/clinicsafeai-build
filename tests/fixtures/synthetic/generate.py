@@ -362,10 +362,31 @@ def pdf_scanned() -> Fixture:
     return Fixture("note_scanned.pdf", pdf.build(), list(PDF_GOLD[:4]))
 
 
+def scan_of(lines: list[str], top: int = 720):
+    """A 300 dpi picture of a letter page with `lines` where text_stream() puts them, so an
+    invisible text layer lies over the same words, as after character recognition."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    from pdfminer.fontmetrics import FONT_METRICS
+
+    widths = FONT_METRICS["Helvetica"][1]
+    dpi = 300 / 72
+    font = ImageFont.load_default(size=int(11 * dpi))
+    picture = Image.new("L", (int(612 * dpi), int(792 * dpi)), 255)
+    draw = ImageDraw.Draw(picture)
+    for i, line in enumerate(lines):
+        x = 72.0
+        for ch in line:                       # each letter where Helvetica puts it, as an OCR layer would
+            draw.text((x * dpi, (792 - top + 18 * i) * dpi), ch, fill=0, font=font, anchor="ls")
+            x += widths.get(ch, 556) * 11 / 1000
+    return picture
+
+
 def pdf_scan_with_text_layer() -> Fixture:
     """A scanned page that carries an invisible text layer from character recognition."""
     pdf = PdfBuilder()
-    pdf.page(SCAN_STREAM + " " + text_stream(PDF_PAGE_1, invisible=True))
+    scan = pdf.picture(scan_of(PDF_PAGE_1))
+    pdf.page(SCAN_STREAM + " " + text_stream(PDF_PAGE_1, invisible=True), image=scan)
     return Fixture("note_scan_text_layer.pdf", pdf.build(), list(PDF_GOLD[:4]))
 
 

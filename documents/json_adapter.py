@@ -1,8 +1,10 @@
 """JSON adapter (contract 0.3.0, decision D-32), in memory.
 
 Every value becomes one visible text unit, "path: value", in file order, so the detectors see each
-value with its key ("patient.mrn: 4482913"); keys are checked like the values. A download is
-Markdown or plain text with one line per value. Duplicate keys are kept, not merged.
+value with its key ("patient/mrn: 4482913"); keys are checked like the values. Keys are joined
+with "/" (as in a JSON Pointer), not ".", because "patient.ph" reads as a web address. A download
+is JSON with the same structure (json_writer.py), or Markdown or plain text with one line per
+value. Duplicate keys are kept, not merged.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from .csv_adapter import MAX_CELLS, TOO_MANY_CELLS
 from .inventory import TOO_LARGE, UNREADABLE_ENCODING, UNREADABLE_FILE, Inventory
 
 MAX_DEPTH = 64
+SEPARATOR = "/"                       # between the keys of a path
 TOO_DEEP = "This file is nested too deeply to check."
 
 
@@ -75,7 +78,7 @@ class JsonAdapter:
             if not value:
                 self._add(path, "{}", inv)
             for key, item in value:
-                self._walk(item, f"{path}.{key}" if path else key, depth + 1, inv)
+                self._walk(item, f"{path}{SEPARATOR}{key}" if path else key, depth + 1, inv)
         elif isinstance(value, list):
             if not value:
                 self._add(path, "[]", inv)

@@ -14,7 +14,8 @@ Turns files into `contracts.CanonicalDocument` and turns approved results into A
 | XLSX adapter (cell units with sheet, row and column; formulas, comments, properties and sheet names hidden) and JSON adapter (values with key paths) | R3.1, D-32 | `DocumentAdapter` |
 | Page downloads: PDF and PNG drawn from the original pixels, read back with OCR | R5.2-R5.4, D-32 | `PageWriter` |
 | Hidden-content inventory and unsupported list | R3.6, R3.7 | `CanonicalDocument.unsupported` |
-| Export writers: `.md` (documents), `.txt`, `.csv` (CSV input), `.xlsx` (workbook input); neutral file names | R5.2, R5.3 | `ExportWriter` |
+| Export writers: `.md`, `.txt`, `.csv` (CSV input), `.xlsx` (workbook input), `.docx` (Word input, rebuilt from redacted units), `.json` (JSON input, same structure); neutral file names | R5.2, R5.3, D-33 | `ExportWriter` |
+| Restore names in a file: same type back; text, CSV, JSON, Word and Excel in place, PDF and pictures with OCR | R7.2, D-33 | `FileRestorer` |
 | Synthetic fixture generator for all four formats, with a gold file of seeded identifiers | Spec 13 | `tests/fixtures/synthetic/` |
 
 ## Layout
@@ -31,7 +32,10 @@ documents/
   json_adapter.py   # JsonAdapter: one unit per value, "key.path: value"
   ocr.py            # Tesseract through standard input and output; words, confidence, boxes
   pages.py          # page pictures: PDF pages drawn with PDFium (pypdfium2), picture frames with Pillow
-  page_writer.py    # PageDownloadWriter: PDF and PNG downloads painted from the original pixels
+  page_writer.py    # PageDownloadWriter: PDF, PNG, JPEG and TIFF downloads painted from the original pixels
+  docx_writer.py    # DocxWriter: a new Word file from the redacted units
+  json_writer.py    # JsonWriter: the uploaded JSON structure with the redacted values
+  restore.py        # FileRestore: codes back to the stored details, in the same type of file
   inventory.py      # Inventory (builds the CanonicalDocument), hidden content, unsupported parts
   export.py         # DocumentWriter, MarkdownWriter, TextWriter, CsvWriter, XlsxWriter, neutral_name()
 ```

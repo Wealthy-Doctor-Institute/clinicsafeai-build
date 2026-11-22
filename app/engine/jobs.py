@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from contracts import CanonicalDocument, CoveredArea, DocumentResult, JobState, can_transition
-from documents.export import neutral_name
+from documents.export import neutral_name, restored_name
 
 
 class InvalidTransition(Exception):
@@ -23,6 +23,7 @@ class InvalidTransition(Exception):
 class Job:
     job_id: str
     source_type: str
+    kind: str = ""                           # from the extension: txt, md, png, jpg, ... (D-33)
     state: JobState = JobState.DRAFT
     doc: CanonicalDocument | None = None
     result: DocumentResult | None = None
@@ -78,6 +79,16 @@ class JobStore:
                 raise ValueError("no report numbers left today")
             self._report_count += 1
             return f"report_{today.isoformat()}_{self._report_count:04d}.pdf"
+
+    def next_restored_name(self, extension: str) -> str:
+        """Neutral name for a restored file, `restored_YYYY-MM-DD_NNNN.<ext>` (contract 0.4.0)."""
+        today = date.today()
+        with self._lock:
+            if today.isoformat() != getattr(self, "_restore_day", None):
+                self._restore_day, self._restore_count = today.isoformat(), 0
+            name = restored_name(self._restore_count + 1, extension, today)
+            self._restore_count += 1
+            return name
 
     def next_export_name(self, extension: str) -> str:
         """Neutral download name from documents.export.neutral_name (R5.3, invariant 9). The

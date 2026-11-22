@@ -175,8 +175,8 @@ def test_d32_formulas_and_drawing_text_are_hidden_content():
 # -- JSON and Markdown -----------------------------------------------------------------------------
 def test_d32_json_values_are_read_with_their_keys_in_file_order():
     doc = JsonAdapter().read(generate.json_record().data, "j")
-    assert [u.text for u in doc.units][:3] == ["patient.name: Maria Gonzalez", "patient.mrn: 4482913",
-                                               "patient.phone: (419) 555-0182"]
+    assert [u.text for u in doc.units][:3] == ["patient/name: Maria Gonzalez", "patient/mrn: 4482913",
+                                               "patient/phone: (419) 555-0182"]
     assert "active: true" in text_of(doc)
 
 

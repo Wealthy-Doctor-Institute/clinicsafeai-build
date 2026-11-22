@@ -121,9 +121,10 @@ try {
   await page.getByRole("button", { name: "I understand" }).click();
   await page.getByLabel(/Add a first line/).check();
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download for AI" }).click()]);
-  assert.match(download.suggestedFilename(), /^deidentified_\d{4}-\d{2}-\d{2}_\d{4}\.md$/, "neutral file name");
+  // A text file downloads as text, its own type (D-33); the first line is plain text there.
+  assert.match(download.suggestedFilename(), /^deidentified_\d{4}-\d{2}-\d{2}_\d{4}\.txt$/, "neutral file name");
   const content = readFileSync(await download.path(), "utf-8");
-  assert.match(content.split("\n")[0], /^<!-- Safe Harbor candidate, \d{4}-\d{2}-\d{2}, engine [\w.+-]+ -->$/);
+  assert.match(content.split("\n")[0], /^Safe Harbor candidate, \d{4}-\d{2}-\d{2}, engine [\w.+-]+$/);
   for (const value of [...SEEDED, missed]) assert.ok(!content.includes(value), `download hides ${value}`);
   const patient = content.match(/\[PATIENT-[0-9A-Z]{6}\]/g) ?? [];
   assert.ok(patient.length >= 3 && new Set(patient).size === 1, "one code for every mention of the patient");

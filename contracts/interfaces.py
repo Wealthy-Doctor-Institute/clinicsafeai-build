@@ -5,6 +5,7 @@
 | DocumentAdapter  | Dev 2          | documents/          | Dev 3 (app/engine) |
 | ExportWriter     | Dev 2          | documents/          | Dev 3 (app/engine) |
 | PageWriter       | Dev 2          | documents/          | Dev 3 (app/engine) |
+| FileRestorer     | Dev 2          | documents/          | Dev 3 Restore names |
 | PrivacyEngine    | Dev 1          | deid/               | Dev 3 (app/engine) |
 | TokenVault       | Dev 1          | deid/vault/         | Dev 1 engine, Dev 3 Restore names |
 | VaultAccess      | Dev 1          | deid/vault/         | Dev 3 (app/engine) |
@@ -14,7 +15,7 @@ Integration tests in tests/integration/ exercise these boundaries end to end.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Protocol, runtime_checkable
 
 from .document import Box, CanonicalDocument, CoveredArea, SourceType
@@ -38,20 +39,26 @@ class ExportWriter(Protocol):
     """Writes the approved redacted output in an AI-ready format (R5.2)."""
 
     def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str,
-              header: str | None = None) -> bytes:
-        """fmt is "md", "txt", "csv" or "xlsx". Uses result.redacted_units only; never original text.
+              header: str | None = None, source: bytes | None = None) -> bytes:
+        """fmt is "md", "txt", "csv", "xlsx", "docx" or "json". Uses result.redacted_units only;
+        never original text.
 
         `header` is the optional first line (R5.5), built by the caller with
         `contracts.export_header_text()`. The writer puts it on a line of its own before the
-        content: as `<!-- header -->` for "md", as plain text for "txt". A header with "csv" or
-        "xlsx" raises ValueError, because a spreadsheet download keeps exactly the source columns
-        (R5.2). The caller re-scans everything after that first line (R5.4)."""
+        content: as `<!-- header -->` for "md", as plain text for "txt". A header with any other
+        format raises ValueError, because those downloads keep the shape of the source (R5.2). The
+        caller re-scans everything after that first line (R5.4).
+
+        `source` is the uploaded file. Only "json" uses it, for the shape (objects, lists, numbers)
+        the redacted values go back into; a value is taken from the source only where the redacted
+        text shows it unchanged (contract 0.4.0)."""
         ...
 
     def read_back(self, data: bytes, fmt: str) -> list[tuple[int | None, bytes]]:
         """What the re-scan reads of a written download (R5.4), as (table, UTF-8 text) pairs: the
-        file itself for "md", "txt" and "csv" (table None), and one CSV text per sheet for "xlsx"
-        (table = sheet index, contract 0.3.0)."""
+        file itself for "md", "txt" and "csv" (table None), one CSV text per sheet for "xlsx"
+        (table = sheet index, contract 0.3.0), and all text of a "docx" or "json" file read as an
+        upload is (contract 0.4.0)."""
         ...
 
 
@@ -64,7 +71,7 @@ class PageWriter(Protocol):
     are painted over, and in each picture area of a page (`Page.pictures`) only the words read from
     it stay visible. The result has pages only: no text layer, no metadata, no form fields."""
 
-    formats: tuple[str, ...]                 # ("pdf", "png")
+    formats: tuple[str, ...]                 # ("pdf", "png", "jpg", "tiff")
 
     def item_boxes(self, doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str, int, Box]]:
         """Where each item is on its page, as (finding id, page, box), one box per line of the item."""
@@ -107,6 +114,21 @@ class PrivacyEngine(Protocol):
         """Final scan of the written export (R5.4). Any finding blocks the save. With the job, a
         CSV export is checked cell by cell under that job's column plans (D-27); `table` names the
         sheet of a spreadsheet read back as CSV (ExportWriter.read_back, contract 0.3.0)."""
+        ...
+
+
+@runtime_checkable
+class FileRestorer(Protocol):
+    """Puts the stored details back into a file, such as an AI service's answer, and returns a file
+    of the same type (contract 0.4.0, D-33). Works in memory; the result holds patient data and
+    goes only to the person who entered the PIN."""
+
+    kinds: tuple[str, ...]                   # "txt", "md", "csv", "json", "docx", "xlsx", "pdf", "png", ...
+
+    def restore(self, data: bytes, kind: str, lookup: Callable[[str], str | None]) -> tuple[bytes, int, list[str]]:
+        """Replace every token (`contracts.TOKEN_PATTERN`) that `lookup` knows. Returns (file,
+        tokens replaced, tokens not known). Raises ValueError for a file it cannot read. A PDF or a
+        picture is read with OCR; without it the call raises, as PageWriter.read_back does."""
         ...
 
 

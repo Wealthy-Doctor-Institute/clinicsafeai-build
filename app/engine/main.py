@@ -53,7 +53,7 @@ _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_statu
            "get_view": "view", "resolve_finding": "decision", "add_finding": "finding_added",
            "get_page": "page_view", "add_area": "area_added", "remove_area": "area_removed",
            "approve": "approve", "export": "download", "report": "report", "report_pdf": "report",
-           "restore": "restore",
+           "restore": "restore", "restore_file": "restore",
            "get_vault": "vault_status", "vault_setup": "vault_setup", "vault_unlock": "vault_unlock",
            "vault_lock": "vault_lock", "vault_pin": "vault_pin", "vault_recover": "vault_recover",
            "vault_retention": "vault_retention", "delete_patient": "patient_deleted"}
@@ -164,7 +164,8 @@ async def _json(request: Request, **spec) -> dict:
     return out
 
 
-async def _upload(request: Request, limit: int) -> tuple[str | None, bytes]:
+async def _upload(request: Request, limit: int, fields: tuple[str, ...] = ()) -> tuple[str | None, bytes, dict]:
+    """The one uploaded file, kept in memory (invariant 4), and the named text fields."""
     try:
         declared = int(request.headers.get("content-length", ""))
     except ValueError:
@@ -172,16 +173,22 @@ async def _upload(request: Request, limit: int) -> tuple[str | None, bytes]:
     if declared > limit + _FORM_OVERHEAD:
         raise Problem("file_too_large")
     try:
-        form = await request.form(max_files=1, max_fields=1)
+        form = await request.form(max_files=1, max_fields=1 + len(fields))
     except Exception:
         raise Problem("invalid_request") from None
     upload = form.get("file")
     if not isinstance(upload, UploadFile):
         raise Problem("invalid_request")
+    values = {}
+    for name in fields:
+        value = form.get(name)
+        if value is not None and not isinstance(value, str):
+            raise Problem("invalid_request")
+        values[name] = value
     data = await upload.read()
     if len(data) > limit:
         raise Problem("file_too_large")
-    return upload.filename, data
+    return upload.filename, data, values
 
 
 def _call(request: Request, method, *args):
@@ -194,7 +201,7 @@ async def health(request: Request) -> Response:
 
 
 async def create_job(request: Request) -> Response:
-    name, data = await _upload(request, request.app.state.max_upload_bytes)
+    name, data, _ = await _upload(request, request.app.state.max_upload_bytes)
     job = await _call(request, request.app.state.service.create_job, name, data)
     return JSONResponse(job, status_code=201)
 
@@ -284,6 +291,17 @@ async def restore(request: Request) -> Response:
     return JSONResponse(await _call(request, request.app.state.service.restore, body["text"], body["pin"]))
 
 
+async def restore_file(request: Request) -> Response:
+    """A file with the names put back, in the same type (contract 0.4.0). Patient data: the bytes
+    go to the browser only, which saves them where the physician chooses."""
+    name, data, fields = await _upload(request, request.app.state.max_upload_bytes, ("pin",))
+    out, file_name, media_type, restored, unknown = await _call(
+        request, request.app.state.service.restore_file, name, data, fields["pin"])
+    return Response(out, media_type=media_type, headers={
+        "Content-Disposition": f'attachment; filename="{file_name}"',
+        "X-Restored-Count": str(restored), "X-Unknown-Count": str(unknown)})
+
+
 # -- vault (contract 0.2.0). PINs, passphrases and patient codes are never logged or echoed. ------
 _ANY = object   # validated by the vault itself, so a wrong type gets the vault's own error code
 
@@ -364,6 +382,7 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
         Route(f"{job}/report", report, methods=["GET"]),
         Route(f"{job}/report.pdf", report_pdf, methods=["GET"]),
         Route("/v1/restore", restore, methods=["POST"]),
+        Route("/v1/restore/file", restore_file, methods=["POST"]),
         Route("/v1/vault", get_vault, methods=["GET"]),
         Route("/v1/vault/setup", vault_setup, methods=["POST"]),
         Route("/v1/vault/unlock", vault_unlock, methods=["POST"]),
@@ -415,10 +434,10 @@ def serve(app: Starlette, token: str, out=None, start: bool = True, ui: bool = F
 
 
 def default_registry() -> Registry:
-    """The format adapters, the export writer and the page writer from documents/ (M2, D-32)."""
+    """The format adapters, the writers and the file restorer from documents/ (M2, D-32, D-33)."""
     from documents import (
-        CsvAdapter, DocumentWriter, DocxAdapter, ImageAdapter, JsonAdapter, PageDownloadWriter, PdfAdapter,
-        TxtAdapter, XlsxAdapter, ocr,
+        CsvAdapter, DocumentWriter, DocxAdapter, FileRestore, ImageAdapter, JsonAdapter, PageDownloadWriter,
+        PdfAdapter, TxtAdapter, XlsxAdapter, ocr,
     )
 
     registry = Registry()
@@ -427,6 +446,7 @@ def default_registry() -> Registry:
         registry.register(adapter)
     registry.writer = DocumentWriter()
     registry.page_writer = PageDownloadWriter()
+    registry.restorer = FileRestore()
     registry.ocr_available = lambda: ocr.available()     # looked up on each call, as the adapters do
     return registry
 

@@ -14,6 +14,16 @@ export interface Job {
   unit_count: number;
   unsupported: string[];
   warnings: string[];
+  /** Download formats for this file, its own type first (contract 0.4.0). */
+  export_formats: string[];
+}
+
+/** A file with the names put back (contract 0.4.0): patient data, saved by the browser only. */
+export interface RestoredFile {
+  name: string;
+  blob: Blob;
+  restored: number;
+  unknown: number;
 }
 
 export interface Highlight {

@@ -35,6 +35,9 @@ READ_BACK_DPI = 300
 MAX_PICTURE_SIDE = 3000           # picture files: larger pictures are scaled down in downloads
 PREVIEW_SIDE = 1400
 LABEL_FILL = 0.9                  # a replacement's drawn height, as a share of its box height
+TYPED_FILL = 0.86                 # font size for a box of typed text (a PDF text layer), as a share of the line
+SHRINK = (1.0, 0.88, 0.76, 0.66)  # smaller sizes tried before a replacement gives up its code
+LIGHT_SQUEEZE = 0.92
 MIN_SQUEEZE = 0.75                # a replacement is squeezed to no less than this share of its width
 COVER = (217, 217, 217)           # a replaced item, with its replacement written in it
 AREA = (70, 70, 70)               # an area the reviewer covered
@@ -50,6 +53,9 @@ _CONFUSED = str.maketrans({"O": "0", "I": "1", "L": "1", "U": "V"})
 # that was missed cannot be taken for a replacement.
 _LOOSE = re.compile(r"(?<![0-9A-Za-z])(?:[\[(|{!]\s?)?([A-Za-z]{2,14})\s?[-~=_\u2010-\u2015]\s?([0-9A-Za-z]{4,8})"
                     r"(?:\s?[\])|}!])?")
+# Then the same with a space read between letters ("Pa tien t-TvRN HnN"), which small type gets.
+_SPACED = re.compile(r"(?<![0-9A-Za-z])(?:[\[(|{!]\s?)?([A-Za-z](?: ?[A-Za-z]){1,13})\s?[-~=_\u2010-\u2015]\s?"
+                     r"([0-9A-Za-z](?: ?[0-9A-Za-z]){3,7})(?:\s?[\])|}!])?")
 _EDGE = "Il1i|!jJ"
 _LOOK_ALIKE = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "J": "1", "U": "V",
                              "S": "5", "Z": "2", "B": "8", "G": "6"})
@@ -117,13 +123,25 @@ def _font(size: int):
     return ImageFont.load_default(size=max(6, size))
 
 
-def _fitted_font(text: str, height: int):
-    """The font whose drawn text (brackets included) is about LABEL_FILL of the box height, so a
+def _fitted_font(text: str, height: int, fill: float = LABEL_FILL, typed: bool = False):
+    """The font whose drawn text (brackets included) is about `fill` of the box height, so a
     replacement is as large as the words around it and can be read back."""
+    if typed:                                  # a typed line's box: size the font by the line, as the text is
+        return _font(max(6, int(height * fill)))
     probe = _font(max(6, height))
     top, bottom = probe.getbbox(text)[1::2]
     drawn = max(1, bottom - top)
-    return _font(max(6, int(height * LABEL_FILL * max(6, height) / drawn)))
+    return _font(max(6, int(height * fill * max(6, height) / drawn)))
+
+
+def _typed(unit) -> bool:
+    """A box read with OCR is as tall as the letters; a typed character's box is a whole line
+    (ascent to descent), so there the font is sized by the line, as the text around it is."""
+    return unit.locator.kind != "picture"
+
+
+def _fill(unit) -> float:
+    return TYPED_FILL if _typed(unit) else LABEL_FILL
 
 
 def _paint(picture: Image.Image, scale: float, doc: CanonicalDocument, result: DocumentResult,
@@ -155,7 +173,7 @@ def _paint(picture: Image.Image, scale: float, doc: CanonicalDocument, result: D
             if i == 0 and f.replacement:
                 # The replacement may need more room than the original: the box grows into the blank
                 # space to its right, up to the next character drawn on that line.
-                font = _fitted_font(f.replacement, int((box[3] - box[1]) * scale))
+                font = _fitted_font(f.replacement, int((box[3] - box[1]) * scale), _fill(unit), _typed(unit))
                 needed = (draw.textlength(f.replacement, font=font) + 4) / scale
                 if needed > box[2] - box[0]:
                     after = [b[0] for b in drawn if b[0] >= box[2] - 0.5 and b[1] < box[3] and b[3] > box[1]]
@@ -164,21 +182,26 @@ def _paint(picture: Image.Image, scale: float, doc: CanonicalDocument, result: D
             spot = px(box, 1.0)
             draw.rectangle(spot, fill=COVER)
             if i == 0 and f.replacement:
-                _label(picture, spot, f.replacement, f"[{f.category}]")
+                _label(picture, spot, f.replacement, f"[{f.category}]", _fill(unit), _typed(unit))
     for area in areas:
         if area.page == number:
             draw.rectangle(px(area.bbox), fill=AREA)
 
 
-def _label(picture: Image.Image, spot: tuple[int, int, int, int], text: str, short: str) -> None:
+def _label(picture: Image.Image, spot: tuple[int, int, int, int], text: str, short: str,
+           fill: float = LABEL_FILL, typed: bool = False) -> None:
     """Write the replacement in its box, squeezed to the box's width when needed (down to
-    MIN_SQUEEZE). When it does not fit, the short tag ("[MRN]") is tried; else the box stays plain."""
+    MIN_SQUEEZE) and then smaller (SHRINK), so its code stays readable for Restore names. When it
+    still does not fit, the short tag ("[MRN]") is tried; else the box stays plain."""
     width, height = spot[2] - spot[0] - 2, spot[3] - spot[1]
     draw = ImageDraw.Draw(picture)
-    for label in (text, short):
-        font = _fitted_font(label, height)
+    # A smaller font reads back better than a squeezed one: a light squeeze at each size first.
+    tries = ([(text, fill * k, LIGHT_SQUEEZE) for k in SHRINK] + [(text, fill * k, MIN_SQUEEZE) for k in SHRINK]
+             + [(short, fill, MIN_SQUEEZE)])
+    for label, size, squeeze in tries:
+        font = _fitted_font(label, height, size, typed)
         natural = draw.textlength(label, font=font)
-        if natural <= 0 or width / natural < MIN_SQUEEZE:
+        if natural <= 0 or width / natural < squeeze:
             continue
         top, bottom = font.getbbox(label)[1::2]
         tile = Image.new("RGB", (max(1, int(natural) + 2), height), COVER)
@@ -187,6 +210,24 @@ def _label(picture: Image.Image, spot: tuple[int, int, int, int], text: str, sho
             tile = tile.resize((max(1, width), height))
         picture.paste(tile, (spot[0] + 1, spot[1]))
         return
+
+
+def save_pages(frames: list[Image.Image], fmt: str) -> bytes:
+    """Pages as one file of pictures only: no text layer, no EXIF, XMP or text chunks, and a fixed
+    date in a PDF, so nothing but the pixels is in it."""
+    buffer = io.BytesIO()
+    if fmt == "png":
+        return _png(frames[0])
+    if fmt == "jpg":
+        frames[0].convert("RGB").save(buffer, format="JPEG", quality=92)
+    elif fmt == "tiff":
+        frames[0].save(buffer, format="TIFF", save_all=True, append_images=frames[1:], compression="tiff_lzw")
+    elif fmt == "pdf":
+        frames[0].save(buffer, format="PDF", save_all=True, append_images=frames[1:], resolution=OUTPUT_DPI,
+                       quality=90, creationDate=_FIXED_DATE, modDate=_FIXED_DATE)
+    else:
+        raise ValueError("format must be pdf, png, jpg or tiff")
+    return buffer.getvalue()
 
 
 def _png(picture: Image.Image) -> bytes:
@@ -225,22 +266,24 @@ def _restore_labels(text: str, labels: Sequence[str]) -> str:
         if _CODE.fullmatch(m.group(0).strip()) and m.group(0).strip() in labels:
             return m.group(0)
         best = None
+        read_name, read_code = m.group(1).replace(" ", ""), m.group(2).replace(" ", "")
         for label, name, code in known:
-            name_slips = min(_slips(v.upper(), name) for v in _variants(m.group(1), front=True))
-            code_slips = min(_slips(v.upper().translate(_LOOK_ALIKE), code) for v in _variants(m.group(2), front=False))
+            name_slips = min(_slips(v.upper(), name) for v in _variants(read_name, front=True))
+            code_slips = min(_slips(v.upper().translate(_LOOK_ALIKE), code) for v in _variants(read_code, front=False))
             if name_slips <= MAX_NAME_SLIPS and code_slips <= MAX_CODE_SLIPS:
                 score = (code_slips, name_slips)
                 if best is None or score < best[0]:
                     best = (score, label)
         return best[1] if best else m.group(0)
 
-    return _LOOSE.sub(put_back, text)
+    return _SPACED.sub(put_back, _LOOSE.sub(put_back, text))
 
 
 class PageDownloadWriter:
     """Implements contracts.PageWriter for PDF and picture files."""
 
-    formats = ("pdf", "png")
+    formats = ("pdf", "png", "jpg", "tiff")
+    single_page = ("png", "jpg")                 # one picture; a TIFF holds every page (D-33)
 
     def item_boxes(self, doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str, int, Box]]:
         return item_boxes(doc, result)
@@ -258,19 +301,14 @@ class PageDownloadWriter:
               areas: list[CoveredArea], fmt: str) -> bytes:
         if result.job_id != doc.job_id:
             raise ValueError("result does not belong to this document")
-        if fmt not in self.formats or not doc.pages or (fmt == "png" and len(doc.pages) != 1):
+        if fmt not in self.formats or not doc.pages or (fmt in self.single_page and len(doc.pages) != 1):
             raise ValueError("this format is not available for this file")
         frames = []
         for page in doc.pages:
             picture, scale = _page_picture(source, doc, page.number, OUTPUT_DPI, MAX_PICTURE_SIDE)
             _paint(picture, scale, doc, result, areas, page.number)
             frames.append(picture)
-        if fmt == "png":
-            return _png(frames[0])
-        buffer = io.BytesIO()
-        frames[0].save(buffer, format="PDF", save_all=True, append_images=frames[1:], resolution=OUTPUT_DPI,
-                       quality=90, creationDate=_FIXED_DATE, modDate=_FIXED_DATE)
-        return buffer.getvalue()
+        return save_pages(frames, fmt)
 
     def read_back(self, data: bytes, fmt: str, labels: Sequence[str] = ()) -> bytes:
         if not ocr.available():
@@ -278,10 +316,10 @@ class PageDownloadWriter:
         if fmt == "pdf":
             texts = [ocr.read_back(pages.render_pdf_page(data, n, READ_BACK_DPI))
                      for n in range(1, pages.pdf_page_count(data) + 1)]
-        elif fmt == "png":
+        elif fmt in ("png", "jpg", "tiff"):
             texts = [ocr.read_back(frame) for frame in pages.picture_frames(pages.open_picture(data))]
         else:
-            raise ValueError("format must be pdf or png")
+            raise ValueError("format must be pdf, png, jpg or tiff")
         text = "\n\n".join(texts)
         text = _CODE.sub(lambda m: f"[{m.group(1).upper()}-{m.group(2).upper().translate(_CONFUSED)}]", text)
         return _restore_labels(text, labels).encode("utf-8")

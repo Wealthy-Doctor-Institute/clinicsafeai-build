@@ -13,28 +13,30 @@ import { join } from "node:path";
 
 import { approve, markMissed, openBrowser, python, removeAllReviewItems, root, setUpVault, shooter, startEngine } from "./harness.mjs";
 
+// Every file downloads in its own type, which is also the format offered first (D-33).
 const EXPECT = {
-  "note.txt": { state: "review", format: "md" },
-  "note_cp1252.txt": { state: "review", format: "md" },
-  "note.md": { state: "review", format: "txt" },
+  "note.txt": { state: "review", format: "txt" },
+  "note_cp1252.txt": { state: "review", format: "txt" },
+  "note.md": { state: "review", format: "md" },
   "patients.csv": { state: "review", format: "csv" },
   "clinic_list.xlsx": { state: "review", format: "xlsx", hidden: true },
-  "record.json": { state: "review", format: "md" },
-  "note.docx": { state: "review", format: "md", hidden: true },
-  "letter_picture.docx": { state: "review", format: "txt" },
+  "record.json": { state: "review", format: "json" },
+  "note.docx": { state: "review", format: "docx", hidden: true },
+  "letter_picture.docx": { state: "review", format: "docx" },
   "note_embedded.docx": { state: "blocked" },
   "note.pdf": { state: "review", format: "pdf", hidden: true, warning: true },
   // Scanned and picture-only pages are read with text recognition (D-32).
   "note_scanned.pdf": { state: "review", format: "pdf", warning: true },
   "note_scan.pdf": { state: "review", format: "pdf" },
   "note_label.pdf": { state: "review", format: "pdf" },
-  "note_scan_text_layer.pdf": { state: "review", format: "txt", warning: true },
-  "note_outlined.pdf": { state: "review", format: "md", warning: true },
+  "note_scan_text_layer.pdf": { state: "review", format: "pdf", warning: true },
+  // Text drawn as shapes, with no words to read: its page comes back blank.
+  "note_outlined.pdf": { state: "review", format: "pdf", warning: true, blank: true },
   "scan.png": { state: "review", format: "png" },
-  "scan.jpg": { state: "review", format: "pdf", hidden: true },
+  "scan.jpg": { state: "review", format: "jpg", hidden: true },
   "referral_letter.txt": { state: "review", format: "txt" },
 };
-const READ = ["pdf", "png", "xlsx"];   // downloads that are not plain text (tests/e2e/read_download.py)
+const READ = ["pdf", "png", "jpg", "tiff", "xlsx", "docx"];   // not plain text (tests/e2e/read_download.py)
 
 const dir = mkdtempSync(join(tmpdir(), "csa-fixtures-"));
 execFileSync(python, ["-m", "tests.fixtures.synthetic.generate", "--out", dir], { cwd: root });
@@ -98,7 +100,9 @@ try {
       await page.getByRole("button", { name: "I understand" }).click();
       reminderSeen = true;
     }
-    await page.locator(".card", { hasText: "Share with your AI service" }).locator("select").selectOption(expect.format);
+    const select = page.locator(".card", { hasText: "Share with your AI service" }).locator("select");
+    assert.equal(await select.inputValue(), expect.format, `${name}: its own type is offered first`);
+    await select.selectOption(expect.format);
     const [download] = await Promise.all([page.waitForEvent("download"),
       page.getByRole("button", { name: "Download for AI" }).click()]);
     assert.match(download.suggestedFilename(), new RegExp(`^deidentified_\\d{4}-\\d{2}-\\d{2}_\\d{4}\\.${expect.format}$`));
@@ -107,7 +111,7 @@ try {
       const read = join(dir, `${name}.read.txt`);
       execFileSync(python, [join("tests", "e2e", "read_download.py"), await download.path(), expect.format, read], { cwd: root });
       content = readFileSync(read, "utf-8");
-      assert.ok(content.trim().length > 0, `${name}: words read back from the download`);
+      assert.ok(expect.blank || content.trim().length > 0, `${name}: words read back from the download`);
     } else {
       content = readFileSync(await download.path(), "utf-8");
     }

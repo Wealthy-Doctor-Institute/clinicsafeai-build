@@ -34,19 +34,21 @@ interface Pending {
   at: { left: number; top: number };   // where the box opens, next to the selection
 }
 
-const MD: [string, string] = ["md", "Markdown (.md)"];
-const TXT: [string, string] = ["txt", "Plain text (.txt)"];
-const PDF: [string, string] = ["pdf", "PDF, looks like the pages (.pdf)"];
-const FORMATS: Record<string, [string, string][]> = {
-  txt: [MD, TXT],
-  docx: [MD, TXT],
-  pdf: [MD, TXT, PDF],
-  csv: [["csv", "Spreadsheet (.csv)"]],
-  xlsx: [["xlsx", "Spreadsheet (.xlsx)"], MD, TXT],
-  json: [MD, TXT],
-  image: [MD, TXT, ["png", "Picture (.png)"], PDF],
+// Names of the download formats; the engine says which ones a file has, its own type first (D-33).
+const FORMAT_NAMES: Record<string, string> = {
+  md: "Markdown (.md)",
+  txt: "Plain text (.txt)",
+  csv: "Spreadsheet (.csv)",
+  xlsx: "Excel workbook (.xlsx)",
+  docx: "Word document (.docx)",
+  json: "Same structure as your file (.json)",
+  pdf: "PDF, looks like the pages (.pdf)",
+  png: "Picture (.png)",
+  jpg: "Picture (.jpg)",
+  tiff: "Picture (.tiff)",
 };
-const PAGE_FORMATS = ["pdf", "png"];
+const formatsOf = (j: Job | null): string[] => j?.export_formats?.length ? j.export_formats : ["md"];
+const PAGE_FORMATS = ["pdf", "png", "jpg", "tiff"];
 const TEXT_ONLY = ["md", "txt"];          // formats that take the optional first line
 const WORD = /[\p{L}\p{N}@._'’-]/u;       // characters a hovered or clicked word is made of
 
@@ -148,7 +150,14 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
   const [revision, setRevision] = useState(0);
   const [canReadPictures, setCanReadPictures] = useState(true);
   const [attest, setAttest] = useState(false);
-  const [format, setFormat] = useState("md");
+  const [format, setFormat] = useState("");
+  const picked = useRef(false);            // the physician chose a format: keep it when the file reloads
+  useEffect(() => {
+    if (!canReadPictures && PAGE_FORMATS.includes(format)) {
+      const first = formatsOf(job).find((f) => !PAGE_FORMATS.includes(f));
+      if (first) setFormat(first);
+    }
+  }, [canReadPictures, format, job]);
   const [header, setHeader] = useState(false);
   const [report, setReport] = useState<Report | null>(null);
   const [busy, setBusy] = useState(false);
@@ -171,7 +180,7 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
     setPageBoxes(v.page_boxes ?? []);
     setAreas(v.areas ?? []);
     setRevision((r) => r + 1);
-    setFormat((f) => ((FORMATS[j.source_type] ?? FORMATS.txt).some(([x]) => x === f) ? f : (FORMATS[j.source_type] ?? FORMATS.txt)[0][0]));
+    setFormat((f) => (picked.current && formatsOf(j).includes(f) ? f : formatsOf(j)[0]));
     return v.units;
   }, [jobId, apply]);
 
@@ -551,12 +560,15 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
                 <>
                   <label>
                     Format
-                    <select value={format} onChange={(e) => setFormat(e.target.value)}>
-                      {(FORMATS[job.source_type] ?? FORMATS.txt).map(([v, l]) => (
-                        <option key={v} value={v} disabled={PAGE_FORMATS.includes(v) && !canReadPictures}>{l}</option>
+                    <select value={format} onChange={(e) => { picked.current = true; setFormat(e.target.value); }}>
+                      {formatsOf(job).map((v) => (
+                        <option key={v} value={v} disabled={PAGE_FORMATS.includes(v) && !canReadPictures}>
+                          {FORMAT_NAMES[v] ?? v}
+                        </option>
                       ))}
                     </select>
                   </label>
+                  {format === formatsOf(job)[0] && <p className="muted small">The same type as your file.</p>}
                   {PAGE_FORMATS.includes(format) && (
                     <p className="muted small">
                       Built from pictures of the pages: replaced items and the areas you covered are painted over,

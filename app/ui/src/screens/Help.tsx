@@ -66,8 +66,17 @@ export function Help() {
       </ul>
       <h2>Restore names</h2>
       <p>
-        Paste the AI answer into Restore names and enter your PIN. The codes are replaced with the stored details,
-        which are kept encrypted on this computer.
+        Paste the AI answer into Restore names, or choose the file it gave you, and enter your PIN. The codes are
+        replaced with the stored details, which are kept encrypted on this computer. A file comes back as the same
+        type of file: text, Word, Excel, CSV, PDF or a picture. In a PDF or a picture the details are written over
+        the codes that can be read, and the pages come back as pictures. Dates and ages were shortened, not coded, so
+        they stay as they are in the answer.
+      </p>
+      <h2>Download types</h2>
+      <p>
+        The download is offered first in the same type as your file: a Word file gives a Word file, an Excel workbook a
+        workbook, a PDF a PDF and a picture a picture. Word and Excel downloads hold the text and tables only, without
+        formatting, comments or pictures. Markdown and plain text are always available too.
       </p>
     </div>
   );

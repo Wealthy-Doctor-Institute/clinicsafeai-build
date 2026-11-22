@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { approve, openBrowser, python, removeAllReviewItems, root, setUpVault, shooter, startEngine } from "./harness.mjs";
+import { approve, openBrowser, PIN, python, removeAllReviewItems, root, setUpVault, shooter, startEngine } from "./harness.mjs";
 
 // Plain words no check reports, but that could point to the patient in a small town.
 const NOTE = [
@@ -108,9 +108,23 @@ try {
   await approve(page);
   await page.getByRole("button", { name: "I understand" }).click();
   const [text] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download for AI" }).click()]);
+  assert.match(text.suggestedFilename(), /^deidentified_\d{4}-\d{2}-\d{2}_\d{4}\.txt$/, "a text file downloads as text");
   const content = readFileSync(await text.path(), "utf-8");
   assert.ok(!content.includes("tractor"), "marked word replaced in every place");
   assert.equal(content.split("moped").length - 1, 2, "taken-back word kept");
+
+  // -- Restore names in the downloaded file: the same type comes back (D-33) --------------------------
+  await page.locator("nav.nav").getByRole("button", { name: "Restore names" }).click();
+  await page.getByLabel("Or a file").setInputFiles({ name: "answer.txt", mimeType: "text/plain",
+    buffer: Buffer.from(content) });
+  await page.getByLabel("PIN").fill(PIN);
+  const [restoredFile] = await Promise.all([page.waitForEvent("download"),
+    page.getByRole("button", { name: "Restore file" }).click()]);
+  assert.match(restoredFile.suggestedFilename(), /^restored_\d{4}-\d{2}-\d{2}_\d{4}\.txt$/);
+  const restoredText = readFileSync(await restoredFile.path(), "utf-8");
+  assert.equal(restoredText.split("tractor").length - 1, 2, "both places restored");
+  await page.getByText(/codes replaced\./).waitFor();
+  await shot(page, "restored-file");
 
   // -- pages: cover an area, uncover it, cover again, download the PDF ------------------------------
   await page.locator("nav.nav").getByRole("button", { name: "Files" }).click();
@@ -168,7 +182,7 @@ try {
   assert.deepEqual(errors, [], "no errors in the page");
   assert.deepEqual(refused, [], "no request refused");
   console.log("e2e marking passed: hover and click a word, every place, one place, take back, pages, cover, " +
-    "uncover, PDF download read back");
+    "uncover, PDF download read back, file restored in its own type");
 } finally {
   await browser.close();
   child.kill();
