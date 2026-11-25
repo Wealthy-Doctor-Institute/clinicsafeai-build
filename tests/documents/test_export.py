@@ -21,7 +21,9 @@ def marked(doc) -> DocumentResult:
 def test_r5_3_neutral_name_format_and_limits():
     assert neutral_name(7, "md", date(2026, 11, 10)) == "deidentified_2026-11-10_0007.md"
     assert re.fullmatch(r"deidentified_\d{4}-\d{2}-\d{2}_0042\.csv", neutral_name(42, "csv"))
-    for number, extension in ((0, "md"), (10000, "md"), (1, "docx"), (1, "../x"), (True, "md"), ("1", "md")):
+    assert neutral_name(3, "docx", date(2026, 11, 24)) == "deidentified_2026-11-24_0003.docx"
+    assert neutral_name(4, "pdf", date(2026, 11, 24)) == "deidentified_2026-11-24_0004.pdf"
+    for number, extension in ((0, "md"), (10000, "md"), (1, "xlsx"), (1, "../x"), (True, "md"), ("1", "md")):
         with pytest.raises(ValueError):
             neutral_name(number, extension)
 

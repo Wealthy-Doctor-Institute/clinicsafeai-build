@@ -13,12 +13,12 @@ import { join } from "node:path";
 import { approve, markMissed, openBrowser, python, removeAllReviewItems, root, setUpVault, shooter, startEngine } from "./harness.mjs";
 
 const EXPECT = {
-  "note.txt": { state: "review", format: "md" },
+  "note.txt": { state: "review", format: "txt" },
   "note_cp1252.txt": { state: "review", format: "md" },
   "patients.csv": { state: "review", format: "csv" },
-  "note.docx": { state: "review", format: "md", hidden: true },
+  "note.docx": { state: "review", format: "docx", hidden: true },
   "note_embedded.docx": { state: "blocked" },
-  "note.pdf": { state: "review", format: "md", hidden: true },
+  "note.pdf": { state: "review", format: "pdf", hidden: true },
   "note_scanned.pdf": { state: "blocked" },
   "note_scan_text_layer.pdf": { state: "review", format: "txt", warning: true },
   "note_outlined.pdf": { state: "blocked" },
@@ -91,7 +91,10 @@ try {
     const [download] = await Promise.all([page.waitForEvent("download"),
       page.getByRole("button", { name: "Download for AI" }).click()]);
     assert.match(download.suggestedFilename(), new RegExp(`^deidentified_\\d{4}-\\d{2}-\\d{2}_\\d{4}\\.${expect.format}$`));
-    const content = readFileSync(await download.path(), "utf-8");
+    // Word and PDF downloads (D-25) are read back with the upload adapters, as the re-scan does.
+    const content = ["docx", "pdf"].includes(expect.format)
+      ? execFileSync(python, [join("tests", "e2e", "read_download.py"), await download.path(), expect.format], { cwd: root }).toString("utf-8")
+      : readFileSync(await download.path(), "utf-8");
     const left = gold[name].filter((g) => content.includes(g.value));
     assert.deepEqual(left, [], `${name}: gold values left in the download`);
     if (name === "referral_letter.txt") {

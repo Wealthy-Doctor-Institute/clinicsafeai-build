@@ -188,9 +188,9 @@ def test_m1_flow_review_approve_export_delete(client):
     problem(client.delete(f"/v1/jobs/{jid}"), 404, "job_not_found")
 
 
-def test_r5_4_d22_a_kept_item_the_final_check_finds_is_never_approved(client, monkeypatch):
-    """D-22: keeping an item the download re-scan would find no longer leads to a stopped download
-    with no explanation. It stays a review item (final_check) until it is removed."""
+def test_r5_4_d25_a_kept_item_stays_kept_and_downloads(client, monkeypatch):
+    """D-25 (replaces D-22): the reviewer keeps an item the second check still reports. It leaves
+    the list, the file can be approved, and the download re-scan permits the kept text."""
     import re
 
     from deid.pipeline import Deidentifier
@@ -204,17 +204,13 @@ def test_r5_4_d22_a_kept_item_the_final_check_finds_is_never_approved(client, mo
     job, item = review_job(client)
     jid = job["job_id"]
     kept = client.post(f"/v1/jobs/{jid}/findings/{item['finding_id']}", json={"action": "keep"}).json()
-    assert (kept["state"], kept["gate"], kept["gate_reasons"]) == ("NEEDS_REVIEW", "REVIEW", {"final_check": 1})
+    assert (kept["state"], kept["gate"], kept["gate_reasons"]) == ("NEEDS_REVIEW", "PASS", {})
     view = client.get(f"/v1/jobs/{jid}/view").json()
     again = next(h for u in view["units"] for h in u["highlights_original"] if h["finding_id"] == item["finding_id"])
-    assert (again["status"], again["review_reason"]) == ("review", "final_check")
-    body = problem(client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True}), 409, "not_ready")
-    assert body["reasons"] == {"final_check": 1}
-
-    client.post(f"/v1/jobs/{jid}/findings/{item['finding_id']}", json={"action": "remove"})
+    assert again["status"] == "kept_by_user"
     assert client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True}).status_code == 200
     saved = client.post(f"/v1/jobs/{jid}/export", json={"format": "md"})
-    assert saved.status_code == 200 and "alicia" not in saved.text
+    assert saved.status_code == 200 and "alicia" in saved.text
 
 
 def test_r2_6_only_review_items_can_be_decided(client):
@@ -252,7 +248,8 @@ def test_r5_2_export_format_rules(client):
     jid = upload(client).json()["job_id"]
     client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "csv"}), 422, "format_not_allowed")
-    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "docx"}), 422, "invalid_request")
+    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "docx"}), 422, "format_not_allowed")
+    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "xlsx"}), 422, "invalid_request")
     assert client.get(f"/v1/jobs/{jid}").json()["state"] == "APPROVED"
 
 

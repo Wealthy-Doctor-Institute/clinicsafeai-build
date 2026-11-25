@@ -47,7 +47,7 @@ _GATES = {"PASS": "Ready to share", "REVIEW": "Needs your check", "BLOCK": "Can'
 _RULES = {"dates_to_year": "Dates reduced to the year", "age_over_89": "Ages over 89 shown as 90+, year withheld",
           "zip3_restricted_000": "ZIP codes reduced to 3 digits, 000 for small areas"}
 _REASONS = {"low_confidence": "might be identifying", "lowercase_name": "lower-case name",
-            "verifier": "found by the second check", "final_check": "kept, but found by the final check",
+            "verifier": "found by the second check",
             "unsupported_content": "content that can't be read", "timeout": "check took too long",
             "detector_error": "check failed", "export_rescan": "found in a download"}
 

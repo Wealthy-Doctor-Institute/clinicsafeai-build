@@ -38,7 +38,7 @@ then set up the vault with the demo PIN and keep the recovery passphrase on pape
 | 5 | Select a word the check did not mark, pick a category, **Replace it** | The physician has the last word; added items are replaced everywhere |
 | 6 | **Show report** | Every Safe Harbor identifier A to R, what was done, the benchmark recall for this engine version, the checks run |
 | 7 | Tick the attestation, **Approve**, read the AI-service reminder | Nothing is "HIPAA compliant" by label: a named reviewer approves a Safe Harbor candidate |
-| 8 | **Download for AI** as .md with the first line. Open the file | A neutral file name, random codes, re-scanned as it was written |
+| 8 | **Download for AI** in the same format as the file (Word gives Word, PDF gives PDF), or .md with the first line. Open the file | A neutral file name, random codes, re-scanned as it was written |
 | 9 | Copy part of the file, edit a sentence as if it were the AI's answer, open **Restore names**, paste, enter the PIN | The codes turn back into the real names, on this computer only |
 | 10 | Drop **3 Clinic letter with comments.docx**, open **hidden content** | Comments, tracked changes and author names are listed and never exported |
 | 11 | Drop **6 Scanned page (blocked).pdf** | Fail closed: a page it cannot read is never shared. No Approve button |
