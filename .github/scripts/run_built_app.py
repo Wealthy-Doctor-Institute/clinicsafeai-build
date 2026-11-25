@@ -3,7 +3,9 @@
 The built app is a windowed program: on Windows it has no console, so the self-test writes its
 lines to a report file, which is printed here. Exit code: the app's own.
 
-    python .github/scripts/run_built_app.py --home <empty folder> [--window] -- <app arguments>
+    python .github/scripts/run_built_app.py --home <empty folder> [--window] [--app <program>] -- <app arguments>
+
+--app runs an installed copy (the installer workflow) instead of the one in dist/.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", required=True)
     parser.add_argument("--window", action="store_true")
+    parser.add_argument("--app", help="the program to start (default: the build in dist/)")
     parser.add_argument("rest", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     rest = [a for a in args.rest if a != "--"]
@@ -36,7 +39,8 @@ def main() -> int:
     if not args.window:
         rest += ["--report", str(report)]
     env = {**os.environ, "CLINICSAFEAI_HOME": args.home}
-    done = subprocess.run([str(built_app()), *rest], env=env, timeout=1200, check=False)
+    program = Path(args.app) if args.app else built_app()
+    done = subprocess.run([str(program), *rest], env=env, timeout=1200, check=False)
     if report.is_file():
         print(report.read_text(encoding="utf-8"))
     print(f"exit code {done.returncode}")

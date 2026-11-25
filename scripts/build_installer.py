@@ -1,0 +1,124 @@
+"""Build the one-file installer for this system (spec R1.1, R1.4, R1.5; decision D-26).
+
+    python scripts/build_launcher.py --models models      # first: the app with its checked models
+    python scripts/build_installer.py                      # then: the installer in dist/installer/
+
+Windows: dist/installer/ClinicSafeAI-Setup-<version>.exe, made with Inno Setup 6 (ISCC.exe on PATH,
+in "C:\\Program Files (x86)\\Inno Setup 6", or given with --iscc). If the program and models do not
+fit in one 2 GB setup file, the setup is split into Setup.exe plus .bin files kept together.
+
+macOS: dist/installer/ClinicSafeAI-<version>.dmg with ClinicSafeAI.app (the models inside the app,
+where the launcher looks for them) and a link to Applications, so the physician drags one icon.
+
+Nothing is downloaded. The models are checked against MANIFEST.json before they are packed, the
+same check the app runs at every start. Build on the system the installer is for.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / "dist"
+OUT = DIST / "installer"
+ISS = ROOT / "packaging" / "windows" / "ClinicSafeAI.iss"
+
+
+def version() -> str:
+    sys.path.insert(0, str(ROOT))
+    from deid import __version__
+
+    return __version__
+
+
+def check_models(folder: Path) -> None:
+    sys.path.insert(0, str(ROOT))
+    from deid import models
+
+    if not (folder / models.MANIFEST_NAME).is_file():
+        raise SystemExit(f"No {models.MANIFEST_NAME} in {folder}: build the app with --models first.")
+    for entry in models._entries(folder / models.MANIFEST_NAME):
+        path = Path(str(entry.get("path", "")))
+        if path.name and (folder / path.name).is_dir():
+            models.verify_model_dir(str(folder / path.name))
+    print(f"Models checked against {folder / models.MANIFEST_NAME}")
+
+
+def find_iscc(given: str | None) -> str:
+    candidates = [given] if given else []
+    candidates += [shutil.which("ISCC") or "", shutil.which("iscc") or "",
+                   str(Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Inno Setup 6" / "ISCC.exe"),
+                   str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Inno Setup 6" / "ISCC.exe")]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    raise SystemExit("Inno Setup 6 not found. Install it (choco install innosetup) or pass --iscc <path to ISCC.exe>.")
+
+
+def windows(iscc: str, ver: str) -> list[Path]:
+    app = DIST / "ClinicSafeAI"
+    if not (app / "ClinicSafeAI.exe").is_file():
+        raise SystemExit("dist/ClinicSafeAI/ClinicSafeAI.exe not found: run scripts/build_launcher.py --models models first.")
+    check_models(app / "models")
+    OUT.mkdir(parents=True, exist_ok=True)
+    for old in OUT.glob("ClinicSafeAI-Setup-*"):
+        old.unlink()
+    command = [iscc, "/Q", f"/DAppVersion={ver}", f"/DSourceDir={app}", f"/DOutputDir={OUT}", str(ISS)]
+    done = subprocess.run(command, cwd=ISS.parent)
+    if done.returncode != 0:
+        # The usual reason is size: one setup file holds at most about 2 GB. Split it instead.
+        print("One setup file was not possible; building Setup.exe with .bin parts.", file=sys.stderr)
+        subprocess.run(command[:-1] + ["/DSpan=1", str(ISS)], cwd=ISS.parent, check=True)
+    files = sorted(OUT.glob("ClinicSafeAI-Setup-*"))
+    if not any(f.suffix.lower() == ".exe" for f in files):
+        raise SystemExit("Inno Setup did not write the installer.")
+    return files
+
+
+def macos(ver: str) -> list[Path]:
+    app = DIST / "ClinicSafeAI.app"
+    models = DIST / "models"
+    if not app.is_dir():
+        raise SystemExit("dist/ClinicSafeAI.app not found: run scripts/build_launcher.py --models models first.")
+    check_models(models)
+    stage = DIST / "dmg"
+    shutil.rmtree(stage, ignore_errors=True)
+    stage.mkdir(parents=True)
+    staged_app = stage / app.name
+    subprocess.run(["ditto", str(app), str(staged_app)], check=True)          # keeps the bundle's links
+    subprocess.run(["ditto", str(models), str(staged_app / "Contents" / "Resources" / "models")], check=True)
+    check_models(staged_app / "Contents" / "Resources" / "models")
+    (stage / "Applications").symlink_to("/Applications")
+    OUT.mkdir(parents=True, exist_ok=True)
+    dmg = OUT / f"ClinicSafeAI-{ver}.dmg"
+    dmg.unlink(missing_ok=True)
+    subprocess.run(["hdiutil", "create", "-volname", "ClinicSafeAI", "-srcfolder", str(stage), "-fs", "HFS+",
+                    "-format", "UDZO", "-imagekey", "zlib-level=9", "-ov", str(dmg)], check=True)
+    shutil.rmtree(stage, ignore_errors=True)
+    return [dmg]
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--iscc", help="path to Inno Setup's ISCC.exe (Windows)")
+    args = parser.parse_args(argv)
+    ver = version()
+    if sys.platform == "win32":
+        files = windows(find_iscc(args.iscc), ver)
+    elif sys.platform == "darwin":
+        files = macos(ver)
+    else:
+        print("Installers are built on Windows (Setup.exe) and macOS (.dmg).", file=sys.stderr)
+        return 2
+    for f in files:
+        print(f"Built {f} ({f.stat().st_size / 1e9:.2f} GB)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

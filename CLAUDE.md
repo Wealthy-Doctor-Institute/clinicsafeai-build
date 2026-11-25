@@ -72,9 +72,10 @@ DEID_MODELS_DIR=models python scripts/benchmark_file.py   # rewrite benchmark/<v
 cd app/ui && npm ci && npm test && npm run build && npm run e2e   # review screen: unit tests, build, end-to-end flow and every file type
 python -m app.launcher                                    # one-click launcher window (uses models/ at the repository root)
 python scripts/build_launcher.py --models models --zip    # built app for this system (needs requirements-build.txt); see app/launcher/README.md
+python scripts/build_installer.py                         # after build_launcher.py --models models: Setup.exe (Inno Setup 6) or .dmg in dist/installer/ (D-26)
 ```
 
-The Tauri desktop shell and the installers are added in M5 (spec section 12).
+The clinic installers (one file per system, D-26) are built by `.github/workflows/installers.yml`; physician guide `docs/install/INSTALL.md`. The Tauri desktop shell is added in M5 (spec section 12).
 
 ## Current state (2026-11-14)
 

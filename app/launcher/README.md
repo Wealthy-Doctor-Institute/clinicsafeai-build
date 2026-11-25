@@ -52,6 +52,20 @@ with `--self-test-vault` (rules only, then with the verified models found next t
 closes the window,
 and uploads the app with its models folder for seven days.
 
+## Installers for clinics (D-26)
+
+Physicians get one file and no terminal: `ClinicSafeAI-Setup-<version>.exe` (Windows) or
+`ClinicSafeAI-<version>.dmg` (macOS). Build them on the matching system after the app:
+
+```bash
+python scripts/build_launcher.py --models models
+python scripts/build_installer.py          # Windows needs Inno Setup 6: choco install innosetup
+```
+
+Or run the **installers** workflow from the Actions tab (a tag `v*` also makes a draft release).
+It installs each file on a clean runner and runs the installed app's self-test before upload. The
+guide to send with the file is `docs/install/INSTALL.md`.
+
 ## Self-test
 
 ```bash

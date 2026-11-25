@@ -1,0 +1,132 @@
+name: installers
+
+# One-file installers for the clinic (spec R1.1, R1.4, R1.5; decision D-26): ClinicSafeAI-Setup-<v>.exe
+# for Windows and ClinicSafeAI-<v>.dmg for macOS (Apple silicon), each with the checked models inside.
+# Each installer is installed on the runner and the installed app runs its self-test before upload.
+# Run it from the Actions tab ("Run workflow"), or push a tag v* to also attach the files to a draft
+# GitHub release. Synthetic data only; only the "Fetch the pinned models" step uses the network.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "scripts/build_installer.py"
+      - "scripts/build_launcher.py"
+      - "app/launcher/**"
+      - ".github/workflows/installers.yml"
+      - ".github/scripts/run_built_app.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HF_HUB_DISABLE_TELEMETRY: "1"
+
+jobs:
+  build:
+    name: installer (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -r requirements-dev.txt -r requirements-build.txt
+      - name: Review screen build
+        working-directory: app/ui
+        run: |
+          npm ci
+          npm run build
+      - name: Cache the pinned models
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: models-${{ runner.os }}-${{ hashFiles('model_pins.json', 'requirements*.txt') }}
+      - name: Fetch the pinned models (network, once per cache key)
+        shell: bash
+        run: |
+          if [ ! -f models/MANIFEST.json ]; then python scripts/fetch_models.py --out models; fi
+      - name: Build the app with the models next to it (PyInstaller)
+        run: python scripts/build_launcher.py --models models
+      - name: Inno Setup (Windows)
+        if: runner.os == 'Windows'
+        run: choco install innosetup -y --no-progress
+      - name: Build the installer
+        run: python scripts/build_installer.py
+
+      - name: Install it silently and self-test the installed app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"     # build machines have no BitLocker
+        run: |
+          $setup = Get-ChildItem dist/installer/ClinicSafeAI-Setup-*.exe | Select-Object -First 1
+          $target = Join-Path $env:RUNNER_TEMP "csa-install"
+          $run = Start-Process -FilePath $setup.FullName -Wait -PassThru `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$target`""
+          if ($run.ExitCode -ne 0) { throw "setup exit code $($run.ExitCode)" }
+          if (-not (Test-Path (Join-Path $target "models/MANIFEST.json"))) { throw "models not installed" }
+          if (-not (Test-Path (Join-Path $env:APPDATA "Microsoft/Windows/Start Menu/Programs/ClinicSafeAI.lnk"))) { throw "no Start-menu shortcut" }
+          python .github/scripts/run_built_app.py --home (Join-Path $env:RUNNER_TEMP "home-installed") --app (Join-Path $target "ClinicSafeAI.exe") -- --self-test-vault
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Open the disk image, copy the app out and self-test it (macOS)
+        if: runner.os == 'macOS'
+        env:
+          DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"     # build machines have no FileVault
+        run: |
+          dmg=$(ls dist/installer/ClinicSafeAI-*.dmg | head -n 1)
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/csa-dmg" "$dmg"
+          test -L "$RUNNER_TEMP/csa-dmg/Applications"
+          mkdir -p "$RUNNER_TEMP/Applications"
+          ditto "$RUNNER_TEMP/csa-dmg/ClinicSafeAI.app" "$RUNNER_TEMP/Applications/ClinicSafeAI.app"
+          hdiutil detach "$RUNNER_TEMP/csa-dmg"
+          test -f "$RUNNER_TEMP/Applications/ClinicSafeAI.app/Contents/Resources/models/MANIFEST.json"
+          python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-installed" --app "$RUNNER_TEMP/Applications/ClinicSafeAI.app/Contents/MacOS/ClinicSafeAI" -- --self-test-vault
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClinicSafeAI-installer-${{ runner.os }}
+          path: dist/installer/
+          retention-days: 30
+          compression-level: 0
+
+  release:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+      - name: Attach the installers to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l installers/*/
+          # GitHub release files are limited to 2 GB each; a larger file stays in the workflow artifacts.
+          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft \
+            --title "ClinicSafeAI ${GITHUB_REF_NAME}" \
+            --notes "Installers for Windows (Setup.exe) and macOS (.dmg). Unsigned until decision D-4; see docs/install/INSTALL.md." \
+            installers/*/* || echo "::warning::Some files could not be attached; download them from the workflow artifacts."
