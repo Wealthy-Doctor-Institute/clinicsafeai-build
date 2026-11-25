@@ -7,12 +7,13 @@ tests, and approval from every workstream owner (see contracts/README.md).
 Spec references: docs/design/PHASE1_SPEC.md sections 6 (data model), 8 (report), 10 (API).
 """
 
-CONTRACT_VERSION = "0.2.0"
+CONTRACT_VERSION = "0.3.0"
 
 from .document import CanonicalDocument, ContentUnit, Locator, LocatorKind, SourceType  # noqa: E402
 from .findings import (  # noqa: E402
     CATEGORIES,
     SAFE_HARBOR_IDENTIFIERS,
+    EXPORT_FORMATS,
     TOKENIZED_CATEGORIES,
     DocumentResult,
     Finding,
@@ -21,14 +22,16 @@ from .findings import (  # noqa: E402
 )
 from .jobs import ALLOWED_TRANSITIONS, EXPORT_RESCAN_REASON, GateState, JobState, can_transition  # noqa: E402
 from .vault import VAULT_ERROR_CODES, VAULT_ERROR_STATUS, VaultError, VaultState  # noqa: E402
-from .interfaces import DocumentAdapter, ExportWriter, PrivacyEngine, TokenVault, VaultAccess  # noqa: E402
+from .interfaces import (  # noqa: E402
+    DocumentAdapter, ExportNotPossible, ExportWriter, PrivacyEngine, TokenVault, VaultAccess,
+)
 
 __all__ = [
     "CONTRACT_VERSION",
     "CanonicalDocument", "ContentUnit", "Locator", "LocatorKind", "SourceType",
     "CATEGORIES", "SAFE_HARBOR_IDENTIFIERS", "TOKENIZED_CATEGORIES",
-    "DocumentResult", "Finding", "FindingStatus", "export_header_text",
+    "DocumentResult", "EXPORT_FORMATS", "Finding", "FindingStatus", "export_header_text",
     "ALLOWED_TRANSITIONS", "EXPORT_RESCAN_REASON", "GateState", "JobState", "can_transition",
     "VAULT_ERROR_CODES", "VAULT_ERROR_STATUS", "VaultError", "VaultState",
-    "DocumentAdapter", "ExportWriter", "PrivacyEngine", "TokenVault", "VaultAccess",
+    "DocumentAdapter", "ExportNotPossible", "ExportWriter", "PrivacyEngine", "TokenVault", "VaultAccess",
 ]

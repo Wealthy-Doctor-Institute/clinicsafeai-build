@@ -90,9 +90,9 @@ Related documents:
 ### R5. Approval and export
 
 - **R5.1** Approve requires: gate `PASS`, all review items resolved, attestation ticked ("I know of no remaining information that could identify the patient").
-- **R5.2** Export formats: `.md` (default for TXT, DOCX, PDF), `.txt` (option), `.csv` (for CSV input, same columns).
+- **R5.2** Export formats [D-25]: the same type as the source by default (`.txt` for TXT, `.docx` for DOCX, `.pdf` for PDF, `.csv` for CSV with the same columns); `.md` and `.txt` as options for DOCX and PDF. `.docx` and `.pdf` downloads are new files built from the redacted text only.
 - **R5.3** Export file name: `deidentified_YYYY-MM-DD_NNNN.<ext>`, never derived from the source name.
-- **R5.4** The exported bytes must be re-scanned (rules + verifier) before saving; any finding blocks the save and returns the job to REVIEW.
+- **R5.4** The exported file must be re-scanned (rules + verifier) as written before saving (`.docx` and `.pdf` read back with the upload adapter); any finding blocks the save and returns the job to REVIEW. Text the reviewer kept is not a finding where it appears whole [D-25].
 - **R5.5** Optional first line (default off) [D-7]: `<!-- Safe Harbor candidate, YYYY-MM-DD, engine X.Y.Z -->`; never names clinic, reviewer or patient.
 - **R5.6** Copy to clipboard is allowed only after approval and shows a one-time note about clipboard history and sync.
 - **R5.7** Before export, show the AI-service reminder (section 7.4).

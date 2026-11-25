@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.2.0
+  version: 0.3.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -205,8 +205,8 @@ paths:
               type: object
               required: [format]
               properties:
-                format: {type: string, enum: [md, txt, csv]}
-                header: {type: boolean, default: false, description: "First line per R5.5; md and txt only (422 with csv)"}
+                format: {type: string, enum: [txt, md, csv, docx, pdf], description: "Allowed per source type: contracts.EXPORT_FORMATS (D-25); the first is the same type as the source"}
+                header: {type: boolean, default: false, description: "First line per R5.5; first paragraph in docx and pdf (422 with csv)"}
       responses:
         "200":
           description: File bytes with a neutral Content-Disposition name (deidentified_YYYY-MM-DD_NNNN.ext)
@@ -214,9 +214,11 @@ paths:
             text/markdown: {schema: {type: string}}
             text/plain: {schema: {type: string}}
             text/csv: {schema: {type: string}}
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document: {schema: {type: string, format: binary}}
+            application/pdf: {schema: {type: string, format: binary}}
         "409":
           description: >
-            Re-scan found an identifier (code export_blocked). No bytes are returned. The job, whether
+            Re-scan found an identifier (code export_blocked). Text the reviewer kept is not a finding (D-25). No bytes are returned. The job, whether
             APPROVED or already EXPORTED, returns to NEEDS_REVIEW with gate REVIEW and gate_reasons
             {export_rescan: n}; it can be approved again only after the reviewer removes, keeps or
             adds an item and the gate is PASS.

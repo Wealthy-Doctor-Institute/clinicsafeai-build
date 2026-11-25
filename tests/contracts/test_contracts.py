@@ -215,4 +215,36 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.2.0"
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.3.0"
+
+
+# -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
+def test_r5_2_d25_default_download_is_the_same_type_as_the_source():
+    assert set(contracts.EXPORT_FORMATS) == {"txt", "docx", "pdf", "csv"}
+    for source_type, formats in contracts.EXPORT_FORMATS.items():
+        assert formats[0] == source_type                                  # default: same type in, same type out
+        assert len(set(formats)) == len(formats)
+    assert contracts.EXPORT_FORMATS["csv"] == ("csv",)                     # CSV keeps exactly the source columns
+    for source_type in ("txt", "docx", "pdf"):
+        assert "csv" not in contracts.EXPORT_FORMATS[source_type]
+
+
+def test_r5_2_d25_api_lists_every_download_format_and_its_media_type():
+    export = _api()["paths"]["/jobs/{job_id}/export"]["post"]
+    enum = export["requestBody"]["content"]["application/json"]["schema"]["properties"]["format"]["enum"]
+    assert set(enum) == {f for formats in contracts.EXPORT_FORMATS.values() for f in formats}
+    media = export["responses"]["200"]["content"]
+    assert "application/pdf" in media
+    assert "application/vnd.openxmlformats-officedocument.wordprocessingml.document" in media
+
+
+def test_r5_4_d25_rescan_takes_the_result_so_kept_text_is_permitted():
+    import inspect
+    params = inspect.signature(PrivacyEngine.rescan_export).parameters
+    assert list(params) == ["self", "data", "result"]
+    assert params["result"].default is None
+
+
+def test_r5_2_d25_export_not_possible_is_a_value_error_the_service_can_tell_apart():
+    assert issubclass(contracts.ExportNotPossible, ValueError)
+    assert contracts.ExportNotPossible is not ValueError
