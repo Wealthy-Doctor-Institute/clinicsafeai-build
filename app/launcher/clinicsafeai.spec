@@ -77,6 +77,6 @@ coll = COLLECT(exe, a.binaries, a.datas, name="ClinicSafeAI", upx=False)   # noq
 if sys.platform == "darwin":
     app = BUNDLE(                                        # noqa: F821
         coll, name="ClinicSafeAI.app", icon=str(ASSETS / "icon.icns"), bundle_identifier="ai.clinicsafe.desktop",
-        info_plist={"CFBundleDisplayName": "ClinicSafeAI", "CFBundleShortVersionString": "1.1.0",
+        info_plist={"CFBundleDisplayName": "ClinicSafeAI", "CFBundleShortVersionString": "1.2.0",
                     "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "12.0"},
     )

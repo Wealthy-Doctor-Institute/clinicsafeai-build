@@ -180,6 +180,9 @@ def _arguments(argv=None) -> argparse.Namespace:
     parser.add_argument("--report", metavar="FILE",
                         help="with --self-test: also write the check lines to FILE (a windowed build has no console)")
     parser.add_argument("--close-after", type=float, metavar="SECONDS", help=argparse.SUPPRESS)  # build workflow
+    # Build workflow only (CI=true): with --headless, write the start-up line (port and per-launch
+    # token) to FILE, because a windowed Windows build has no console for the end-to-end tests to read.
+    parser.add_argument("--handshake-file", metavar="FILE", help=argparse.SUPPRESS)
     parser.add_argument("--rules-only", action="store_true",
                         help="development only, with DEID_DEV_UNVERIFIED_MODELS=1: rules without the models")
     return parser.parse_args(argv)
@@ -215,9 +218,16 @@ def main(argv=None) -> int:
 
 
 def run_headless(args) -> int:
+    out = None
+    if args.handshake_file:
+        if os.environ.get("CI") != "true":
+            print("--handshake-file runs only in the build workflow (CI=true): it writes the launch token to a file.",
+                  file=sys.stderr)
+            return 2
+        out = open(args.handshake_file, "w", encoding="utf-8")
     try:
         desk = prepare(rules_only=args.rules_only, status=lambda m: print(m + "...", file=sys.stderr, flush=True))
-        desk.start(ui=True, open_browser=not args.no_browser)
+        desk.start(out=out, ui=True, open_browser=not args.no_browser)
     except StartError as exc:
         print(exc.message, file=sys.stderr)
         return exc.code

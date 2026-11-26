@@ -5,8 +5,8 @@ without an internet connection.
 
 | Your computer | The file you receive |
 |---|---|
-| Windows 10 or 11 | `ClinicSafeAI-Setup-1.1.0.exe` |
-| Mac with Apple silicon (M1 or later), macOS 12 or later | `ClinicSafeAI-1.1.0.dmg` |
+| Windows 10 or 11 | `ClinicSafeAI-Setup-1.2.0.exe` |
+| Mac with Apple silicon (M1 or later), macOS 12 or later | `ClinicSafeAI-1.2.0.dmg` |
 
 ## Before you start (once)
 
@@ -22,18 +22,19 @@ You also need about 6 GB of free space.
 
 ## Windows
 
-1. Double-click `ClinicSafeAI-Setup-1.1.0.exe`.
+1. Double-click `ClinicSafeAI-Setup-1.2.0.exe`.
 2. If a blue window says "Windows protected your PC", click **More info**, then **Run anyway**.
    This appears only the first time.
 3. Wait while it installs. ClinicSafeAI starts by itself when it is done.
 4. Next time, double-click the **ClinicSafeAI** icon on your desktop.
 
-If you received two files (`...Setup-1.1.0.exe` and `...Setup-1.1.0-1.bin`), keep them in the same
+If you received two files (`...Setup-1.2.0.exe` and `...Setup-1.2.0-1.bin`), keep them in the same
 folder and double-click the `.exe`.
 
 ## Mac
 
-1. Double-click `ClinicSafeAI-1.1.0.dmg`.
+1. Double-click `ClinicSafeAI-1.2.0.dmg`. If you received it with a second file
+   (`ClinicSafeAI-1.2.0.002.dmgpart`), keep both in the same folder first.
 2. In the window that opens, drag the **ClinicSafeAI** icon onto the **Applications** folder.
 3. Open your Applications folder and double-click **ClinicSafeAI**.
 4. If the Mac says it cannot check the app: open **System Settings**, then **Privacy & Security**,
@@ -41,9 +42,8 @@ folder and double-click the `.exe`.
 
 ## First start
 
-The first start takes up to a minute. A small window says what it is doing, then opens
-ClinicSafeAI in your web browser. Nothing is sent over the internet: the page comes from this
-computer only.
+The first start takes up to a minute. The ClinicSafeAI window opens and says what it is doing, then
+shows the app. Nothing is sent over the internet: everything runs on this computer.
 
 1. Choose a PIN (6 or more characters) and how long names are kept.
 2. Write down the recovery passphrase it shows and keep it somewhere safe. It is the only way back
@@ -51,15 +51,17 @@ computer only.
 
 ## Using it
 
-1. Drop a file: text, Word, PDF or CSV.
+1. In **New file**, drop a file (text, Word, Excel, PDF or CSV), or choose **Paste text** and paste
+   the note.
 2. Check each item marked **Needs your check**: **Remove** replaces it, **Keep** leaves it as it is.
    Either way it leaves the list.
 3. Read the version to share, tick the confirmation and click **Approve**.
-4. Click **Download for AI**. You get the same kind of file you dropped (Word gives Word, PDF gives
-   PDF). Upload that file to your AI service.
+4. Click **Download for AI** and choose where to save it. You get the same kind of file you dropped
+   (Word gives Word, Excel gives Excel, PDF gives PDF). Upload that file to your AI service.
 5. To put the real names back into the AI's answer, paste it into **Restore names** and enter your PIN.
 
-Closing the small ClinicSafeAI window stops the app and locks it.
+**History** lists the files you checked (no names or text, only what happened), and **Test lab**
+checks the app on invented notes. Closing the ClinicSafeAI window stops the app and locks it.
 
 ## Updating and removing
 
@@ -73,7 +75,7 @@ in ClinicSafeAI before you remove it.
 ## For clinic IT
 
 - Windows silent install, per user, no administrator rights:
-  `ClinicSafeAI-Setup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
+  `ClinicSafeAI-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
 - Program folder: `%LOCALAPPDATA%\Programs\ClinicSafeAI` (Windows), `/Applications/ClinicSafeAI.app` (Mac).
 - Saved names (encrypted vault): `%LOCALAPPDATA%\ClinicSafeAI` (Windows),
   `~/Library/Application Support/ClinicSafeAI` (Mac). The key is in Windows Credential Manager or
@@ -81,3 +83,8 @@ in ClinicSafeAI before you remove it.
 - The app listens on 127.0.0.1 only and makes no network connections.
 - The installers are not code-signed yet (decision D-4), which is why Windows and macOS ask once
   before the first start.
+- Every release lists the SHA-256 of each file in `SHA256SUMS.txt`. Check a download before
+  installing: `Get-FileHash ClinicSafeAI-Setup-1.2.0.exe -Algorithm SHA256` (Windows) or
+  `shasum -a 256 ClinicSafeAI-1.2.0.dmg` (Mac), and compare with the list.
+- The app window uses Microsoft Edge WebView2 (part of Windows 10 and 11). Without it, ClinicSafeAI
+  opens in the web browser instead.

@@ -97,3 +97,10 @@ def test_launcher_scripts_use_the_project_environment():
     command = (folder / "ClinicSafeAI.command").read_text(encoding="utf-8")
     assert "pythonw.exe\" -m app.launcher" in cmd and ".venv/bin/python -m app.launcher" in command
     assert command.startswith("#!/bin/bash")
+
+
+def test_r1_2_the_handshake_file_is_refused_outside_the_build_workflow(dev, monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("CI", raising=False)
+    target = tmp_path / "hello.json"
+    assert core.main(["--headless", "--no-browser", "--rules-only", "--handshake-file", str(target)]) == 2
+    assert not target.exists() and "CI=true" in capsys.readouterr().err
