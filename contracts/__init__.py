@@ -7,7 +7,7 @@ tests, and approval from every workstream owner (see contracts/README.md).
 Spec references: docs/design/PHASE1_SPEC.md sections 6 (data model), 8 (report), 10 (API).
 """
 
-CONTRACT_VERSION = "0.3.0"
+CONTRACT_VERSION = "0.4.0"
 
 from .document import CanonicalDocument, ContentUnit, Locator, LocatorKind, SourceType  # noqa: E402
 from .findings import (  # noqa: E402
@@ -25,6 +25,11 @@ from .vault import VAULT_ERROR_CODES, VAULT_ERROR_STATUS, VaultError, VaultState
 from .interfaces import (  # noqa: E402
     DocumentAdapter, ExportNotPossible, ExportWriter, PrivacyEngine, TokenVault, VaultAccess,
 )
+from .workspace import (  # noqa: E402
+    DEFAULT_HISTORY_RETENTION_DAYS, DEFAULT_PREFERENCES, DENSITIES, HISTORY_COUNTS, HISTORY_FIELDS,
+    HISTORY_RETENTION_DAYS, HISTORY_SOURCES, LANGUAGES, TASK_ID, TESTLAB_CORPORA, TESTLAB_NOTES,
+    validate_history_record, validate_preferences,
+)
 
 __all__ = [
     "CONTRACT_VERSION",
@@ -34,4 +39,7 @@ __all__ = [
     "ALLOWED_TRANSITIONS", "EXPORT_RESCAN_REASON", "GateState", "JobState", "can_transition",
     "VAULT_ERROR_CODES", "VAULT_ERROR_STATUS", "VaultError", "VaultState",
     "DocumentAdapter", "ExportNotPossible", "ExportWriter", "PrivacyEngine", "TokenVault", "VaultAccess",
+    "DEFAULT_HISTORY_RETENTION_DAYS", "DEFAULT_PREFERENCES", "DENSITIES", "HISTORY_COUNTS", "HISTORY_FIELDS",
+    "HISTORY_RETENTION_DAYS", "HISTORY_SOURCES", "LANGUAGES", "TASK_ID", "TESTLAB_CORPORA", "TESTLAB_NOTES",
+    "validate_history_record", "validate_preferences",
 ]

@@ -103,6 +103,7 @@ EXPORT_FORMATS: dict[str, tuple[str, ...]] = {
     "docx": ("docx", "md", "txt"),
     "pdf": ("pdf", "md", "txt"),
     "csv": ("csv",),
+    "xlsx": ("xlsx", "txt", "md"),          # contract 0.4.0: one worksheet per source sheet
 }
 
 

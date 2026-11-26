@@ -12,8 +12,8 @@ from typing import Literal
 
 from .findings import CATEGORIES
 
-SourceType = Literal["txt", "csv", "docx", "pdf"]
-LocatorKind = Literal["text", "page_block", "docx_part", "csv_cell", "metadata"]
+SourceType = Literal["txt", "csv", "docx", "pdf", "xlsx"]
+LocatorKind = Literal["text", "page_block", "docx_part", "csv_cell", "xlsx_cell", "metadata"]
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,8 @@ class Locator:
     kind: LocatorKind
     page: int | None = None                                   # PDF, 1-based
     bbox: tuple[float, float, float, float] | None = None     # PDF block coordinates
-    part: str | None = None      # DOCX: body, header1, footer1, comments, tracked_insert, tracked_delete, core_props
+    part: str | None = None      # DOCX: body, header1, footer1, comments, tracked_insert, tracked_delete, core_props;
+                                 # XLSX: "sheet1", "sheet2"... by position, never the sheet name from the file
     paragraph: int | None = None
     table: int | None = None
     row: int | None = None
@@ -81,6 +82,9 @@ class CanonicalDocument:
         for u in self.units:
             if u.locator.kind == "csv_cell" and (u.locator.row is None or u.locator.col is None):
                 problems.append(f"{u.unit_id}: csv_cell locator needs row and col")
+            if u.locator.kind == "xlsx_cell" and (u.locator.row is None or u.locator.col is None
+                                                  or u.locator.table is None):
+                problems.append(f"{u.unit_id}: xlsx_cell locator needs table (sheet), row and col")
             if u.locator.kind == "page_block" and u.locator.page is None:
                 problems.append(f"{u.unit_id}: page_block locator needs page")
             if u.locator.kind == "metadata" and u.locator.field is None:

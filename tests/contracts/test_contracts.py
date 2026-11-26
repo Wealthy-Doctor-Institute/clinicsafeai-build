@@ -215,17 +215,17 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.3.0"
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.4.0"
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
 def test_r5_2_d25_default_download_is_the_same_type_as_the_source():
-    assert set(contracts.EXPORT_FORMATS) == {"txt", "docx", "pdf", "csv"}
+    assert set(contracts.EXPORT_FORMATS) == {"txt", "docx", "pdf", "csv", "xlsx"}
     for source_type, formats in contracts.EXPORT_FORMATS.items():
         assert formats[0] == source_type                                  # default: same type in, same type out
         assert len(set(formats)) == len(formats)
     assert contracts.EXPORT_FORMATS["csv"] == ("csv",)                     # CSV keeps exactly the source columns
-    for source_type in ("txt", "docx", "pdf"):
+    for source_type in ("txt", "docx", "pdf", "xlsx"):
         assert "csv" not in contracts.EXPORT_FORMATS[source_type]
 
 
@@ -248,3 +248,59 @@ def test_r5_4_d25_rescan_takes_the_result_so_kept_text_is_permitted():
 def test_r5_2_d25_export_not_possible_is_a_value_error_the_service_can_tell_apart():
     assert issubclass(contracts.ExportNotPossible, ValueError)
     assert contracts.ExportNotPossible is not ValueError
+
+
+# -- contract 0.4.0: Excel files, task history, preferences, Test lab (D-27, D-29) --
+def _record(**changes):
+    record = {"task_id": "T-7K3Q9FA2", "created_at": "2026-11-25T22:00:00+00:00",
+              "updated_at": "2026-11-25T22:05:00+00:00", "source": "xlsx", "state": "EXPORTED", "gate": "PASS",
+              "entities": 12, "by_category": {"PATIENT": 3, "DATE": 9}, "review_open": 0, "kept": 1, "removed": 2,
+              "added": 1, "residual": 0, "downloads": 1, "last_format": "xlsx", "approved": True,
+              "engine_version": "1.2.0"}
+    record.update(changes)
+    return record
+
+
+def test_xlsx_is_a_source_type_with_an_xlsx_download_first():
+    assert contracts.EXPORT_FORMATS["xlsx"][0] == "xlsx"
+    media = _api()["paths"]["/jobs/{job_id}/export"]["post"]["responses"]["200"]["content"]
+    assert "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" in media
+
+
+def test_an_xlsx_cell_locator_needs_its_sheet_row_and_column():
+    from contracts import CanonicalDocument, ContentUnit, Locator
+    good = CanonicalDocument("j", "xlsx", "0" * 64, [ContentUnit("u1", "x", Locator("xlsx_cell", part="sheet1",
+                                                                                       table=0, row=0, col=0))])
+    bad = CanonicalDocument("j", "xlsx", "0" * 64, [ContentUnit("u1", "x", Locator("xlsx_cell", row=0, col=0))])
+    assert good.validate() == [] and bad.validate()
+
+
+def test_invariant_3_a_history_record_has_only_fixed_shape_fields():
+    assert contracts.validate_history_record(_record()) == []
+    for changes in ({"file_name": "smith.docx"}, {"task_id": "smith-john"}, {"source": "Smith letter"},
+                    {"by_category": {"PATIENT": "John Smith"}}, {"by_category": {"Smith": 1}},
+                    {"engine_version": "John Smith 1"}, {"entities": -1}, {"approved": "yes"},
+                    {"last_format": "exe"}, {"created_at": "yesterday"}):
+        assert contracts.validate_history_record(_record(**changes)), changes
+
+
+def test_history_and_preferences_routes_are_in_the_api():
+    api = _api()
+    paths, schemas = api["paths"], api["components"]["schemas"]
+    for path in ("/history", "/history/{task_id}/audit", "/preferences", "/testlab/runs", "/testlab/runs/{run_id}",
+                 "/testlab/sample"):
+        assert path in paths
+    assert set(schemas["HistoryRecord"]["required"]) == contracts.HISTORY_FIELDS
+    assert schemas["HistoryRecord"]["additionalProperties"] is False
+    assert set(schemas["Preferences"]["properties"]) == set(contracts.DEFAULT_PREFERENCES)
+    assert "x-contains-phi" not in paths["/history"]["get"]
+
+
+def test_preferences_are_validated_and_completed():
+    prefs = contracts.validate_preferences({"language": "zh-CN", "default_formats": {"docx": "md"}})
+    assert prefs["language"] == "zh-CN" and prefs["default_formats"]["docx"] == "md"
+    assert prefs["default_formats"]["pdf"] == "pdf" and prefs["history_retention_days"] == 30
+    for bad in ({"language": "fr"}, {"default_formats": {"csv": "docx"}}, {"history_retention_days": 0},
+                {"history_retention_days": True}, {"clipboard_warning": "no"}, {"theme": "dark"}):
+        with pytest.raises(ValueError):
+            contracts.validate_preferences(bad)

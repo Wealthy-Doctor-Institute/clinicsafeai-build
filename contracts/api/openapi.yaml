@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.3.0
+  version: 0.4.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -30,7 +30,7 @@ components:
         state: {$ref: "#/components/schemas/JobState"}
         gate: {$ref: "#/components/schemas/GateState"}
         gate_reasons: {type: object, additionalProperties: {type: integer}}
-        source_type: {type: string, enum: [txt, csv, docx, pdf]}
+        source_type: {type: string, enum: [txt, csv, docx, pdf, xlsx]}
         unit_count: {type: integer}
         unsupported: {type: array, items: {type: string}}
         warnings: {type: array, items: {type: string}}
@@ -76,6 +76,73 @@ components:
         message: {type: string, description: "Plain-language text for the physician; no PHI"}
         reasons: {type: object, additionalProperties: {type: integer}}
         retry_after_seconds: {type: integer, description: "With pin_locked: how long until the PIN can be tried again"}
+    HistoryRecord:
+      type: object
+      description: >
+        Facts about one task, never its content (contract 0.4.0, contracts/workspace.py). Every
+        field has a fixed shape, so no file name, text, detected value or patient code can be stored.
+      required: [task_id, created_at, updated_at, source, state, gate, entities, by_category, review_open,
+                 kept, removed, added, residual, downloads, last_format, approved, engine_version]
+      additionalProperties: false
+      properties:
+        task_id: {type: string, pattern: "^T-[0-9A-HJKMNP-TV-Z]{8}$", description: "Random task code, not the job id"}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        source: {type: string, enum: [txt, csv, docx, pdf, xlsx, paste]}
+        state: {type: string, enum: [DRAFT, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED, DISCARDED]}
+        gate: {$ref: "#/components/schemas/GateState"}
+        entities: {type: integer, minimum: 0, description: "Items found, including items the reviewer added"}
+        by_category: {type: object, additionalProperties: {type: integer, minimum: 0}}
+        review_open: {type: integer, minimum: 0, description: "Items still waiting for the reviewer"}
+        kept: {type: integer, minimum: 0}
+        removed: {type: integer, minimum: 0}
+        added: {type: integer, minimum: 0}
+        residual: {type: integer, minimum: 0, description: "Items the second check or the download re-scan still found"}
+        downloads: {type: integer, minimum: 0}
+        last_format: {type: [string, "null"], enum: [txt, md, csv, docx, pdf, xlsx, null]}
+        approved: {type: boolean}
+        engine_version: {type: string}
+    Preferences:
+      type: object
+      additionalProperties: false
+      properties:
+        language: {type: string, enum: [en, zh-CN], default: en}
+        density: {type: string, enum: [standard, compact], default: standard}
+        clipboard_warning: {type: boolean, default: true}
+        history_retention_days: {type: integer, minimum: 1, maximum: 365, default: 30}
+        default_formats:
+          type: object
+          description: "Download format chosen first for each file type; one of contracts.EXPORT_FORMATS[type]"
+          additionalProperties: {type: string, enum: [txt, md, csv, docx, pdf, xlsx]}
+    TestLabRun:
+      type: object
+      description: "Accuracy check on synthetic notes only (no patient data); scores as deid/evaluate.py"
+      required: [run_id, state, corpus, notes, done]
+      properties:
+        run_id: {type: string}
+        state: {type: string, enum: [running, done, failed]}
+        corpus: {type: string, enum: [original, holdout]}
+        notes: {type: integer}
+        done: {type: integer}
+        result:
+          type: [object, "null"]
+          properties:
+            identifiers: {type: integer}
+            replaced: {type: integer}
+            held_for_review: {type: integer}
+            missed: {type: integer}
+            strict_recall: {type: number}
+            char_precision: {type: number}
+            ms_per_note: {type: number}
+            by_category:
+              type: object
+              additionalProperties:
+                type: object
+                properties: {identifiers: {type: integer}, replaced: {type: integer}, held: {type: integer}, missed: {type: integer}}
+            missed_examples:
+              type: array
+              description: "Synthetic values only"
+              items: {type: object, properties: {category: {type: string}, value: {type: string}, context: {type: string}}}
   responses:
     Problem:
       description: Refused; the code says why
@@ -113,6 +180,7 @@ paths:
               required: [file]
               properties:
                 file: {type: string, format: binary}
+                origin: {type: string, enum: [file, paste], default: file, description: "paste: text the physician pasted, sent as a .txt file (0.4.0); recorded in history as the source"}
       responses:
         "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "415": {description: Unsupported file type, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
@@ -205,8 +273,8 @@ paths:
               type: object
               required: [format]
               properties:
-                format: {type: string, enum: [txt, md, csv, docx, pdf], description: "Allowed per source type: contracts.EXPORT_FORMATS (D-25); the first is the same type as the source"}
-                header: {type: boolean, default: false, description: "First line per R5.5; first paragraph in docx and pdf (422 with csv)"}
+                format: {type: string, enum: [txt, md, csv, docx, pdf, xlsx], description: "Allowed per source type: contracts.EXPORT_FORMATS (D-25); the first is the same type as the source"}
+                header: {type: boolean, default: false, description: "First line per R5.5; first paragraph in docx and pdf (422 with csv and xlsx)"}
       responses:
         "200":
           description: File bytes with a neutral Content-Disposition name (deidentified_YYYY-MM-DD_NNNN.ext)
@@ -216,6 +284,7 @@ paths:
             text/csv: {schema: {type: string}}
             application/vnd.openxmlformats-officedocument.wordprocessingml.document: {schema: {type: string, format: binary}}
             application/pdf: {schema: {type: string, format: binary}}
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {schema: {type: string, format: binary}}
         "409":
           description: >
             Re-scan found an identifier (code export_blocked). Text the reviewer kept is not a finding (D-25). No bytes are returned. The job, whether
@@ -409,3 +478,78 @@ paths:
         "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
         "422": {$ref: "#/components/responses/Problem"}   # invalid_token
         "423": {$ref: "#/components/responses/Problem"}   # vault_locked, pin_locked
+  /history:
+    get:
+      summary: Task history, newest first (contract 0.4.0). Metadata only, never content
+      parameters:
+        - {name: state, in: query, required: false, schema: {type: string}}
+        - {name: q, in: query, required: false, schema: {type: string}, description: "Matches the task code or the source type only"}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, retention_days]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/HistoryRecord"}}
+                  retention_days: {type: integer}
+    delete:
+      summary: Clear the whole history on this workstation
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {deleted: {type: integer}}}}}}
+  /history/{task_id}/audit:
+    parameters: [{name: task_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Audit report of one task as JSON, with a neutral name (audit_YYYY-MM-DD_NNNN.json); no PHI
+      responses:
+        "200": {description: JSON attachment, content: {application/json: {schema: {type: object}}}}
+        "404": {$ref: "#/components/responses/Problem"}   # task_not_found
+  /preferences:
+    get:
+      summary: Settings of this workstation (contract 0.4.0)
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Preferences"}}}}
+    put:
+      summary: Change settings; missing keys keep their current value
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/Preferences"}}}
+      responses:
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/Preferences"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_preferences
+  /testlab/runs:
+    post:
+      summary: Start an accuracy check on synthetic notes (contract 0.4.0); one run at a time
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [corpus, notes]
+              properties:
+                corpus: {type: string, enum: [original, holdout]}
+                notes: {type: integer, minimum: 4, maximum: 40}
+                seed: {type: integer, minimum: 1, maximum: 999999}
+      responses:
+        "202": {description: Started, content: {application/json: {schema: {$ref: "#/components/schemas/TestLabRun"}}}}
+        "409": {$ref: "#/components/responses/Problem"}   # testlab_busy
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_request
+  /testlab/runs/{run_id}:
+    parameters: [{name: run_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Progress and result of a Test lab run
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/TestLabRun"}}}}
+        "404": {$ref: "#/components/responses/Problem"}
+  /testlab/sample:
+    post:
+      summary: One synthetic note to try the review with (no patient data)
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {corpus: {type: string, enum: [original, holdout]}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, required: [text], properties: {text: {type: string}}}}}}
