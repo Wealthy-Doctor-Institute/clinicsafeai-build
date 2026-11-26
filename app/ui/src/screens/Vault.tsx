@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 
 import { api, ApiError } from "../api.ts";
 import type { VaultStatus } from "../types.ts";
@@ -180,7 +180,9 @@ function Recover({ onDone, onCancel }: { onDone: (status: VaultStatus) => void; 
 }
 
 /** R7.4: change the PIN, the retention period, and delete one patient's records. */
-export function Settings({ status, onChange }: { status: VaultStatus; onChange: (s: VaultStatus) => void }) {
+export function Settings({ status, onChange, before, title = "Settings" }: {
+  status: VaultStatus; onChange: (s: VaultStatus) => void; before?: ReactNode; title?: string;
+}) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [days, setDays] = useState(String(status.retention_days ?? ""));
@@ -206,9 +208,10 @@ export function Settings({ status, onChange }: { status: VaultStatus; onChange: 
 
   return (
     <div className="page narrow settings">
-      <h1>Settings</h1>
+      <h1>{title}</h1>
       {error && <div className="banner stop" role="alert">{error}</div>}
       {notice && <div className="banner ok" role="status">{notice}</div>}
+      {before}
 
       <section className="card">
         <h3>Change PIN</h3>

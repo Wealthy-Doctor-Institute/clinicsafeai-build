@@ -14,6 +14,8 @@ interface Props {
   jobId: string;
   fileName: string;
   session: { reminderSeen: boolean; clipboardNoteSeen: boolean };
+  defaultFormat?: string;        // workstation preference (contract 0.4.0), if it is allowed for this file
+  clipboardWarning?: boolean;
   onSession: (s: Partial<Props["session"]>) => void;
   onJob: (job: Job) => void;
   onClose: (discarded: boolean) => void;
@@ -39,7 +41,9 @@ const FORMATS: Record<string, [string, string][]> = {
   docx: [["docx", "Word (.docx), same as the original"], ["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]],
   pdf: [["pdf", "PDF (.pdf), same as the original"], ["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]],
   csv: [["csv", "Spreadsheet (.csv), same as the original"]],
+  xlsx: [["xlsx", "Excel (.xlsx), same as the original"], ["txt", "Plain text (.txt)"], ["md", "Markdown (.md)"]],
 };
+const NO_HEADER = new Set(["csv", "xlsx"]);   // spreadsheets keep exactly the source columns
 
 /** Same table row: cells of one spreadsheet row, or of one row of a Word table. */
 const STEPS = ["Check", "Approve", "Share"];
@@ -48,6 +52,7 @@ function sameRow(a: UnitView, b: UnitView): boolean {
   const x = a.locator;
   const y = b.locator;
   if (x.kind === "csv_cell" && y.kind === "csv_cell") return x.row === y.row;
+  if (x.kind === "xlsx_cell" && y.kind === "xlsx_cell") return x.table === y.table && x.row === y.row;
   return x.kind === "docx_part" && y.kind === "docx_part" && x.part === y.part && x.table != null &&
     x.table === y.table && x.row != null && x.row === y.row;
 }
@@ -86,7 +91,7 @@ function selectionInUnit(): Pending | null {
   return { unitId: a.unit, start, end, text: sliceCodePoints(a.text, start, end) };
 }
 
-export function Review({ jobId, fileName, session, onSession, onJob, onClose }: Props) {
+export function Review({ jobId, fileName, session, defaultFormat, clipboardWarning = true, onSession, onJob, onClose }: Props) {
   const [job, setJob] = useState<Job | null>(null);
   const [units, setUnits] = useState<UnitView[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -111,9 +116,10 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
     const [j, v] = await Promise.all([api.job(jobId), api.view(jobId)]);
     apply(j);
     setUnits(v);
-    setFormat((FORMATS[j.source_type] ?? FORMATS.txt)[0][0]);
+    const choices = (FORMATS[j.source_type] ?? FORMATS.txt).map(([value]) => value);
+    setFormat(defaultFormat && choices.includes(defaultFormat) ? defaultFormat : choices[0]);
     return v;
-  }, [jobId, apply]);
+  }, [jobId, apply, defaultFormat]);
 
   useEffect(() => {
     load().catch((e: unknown) => setError(e instanceof ApiError ? e.message : String(e)));
@@ -181,8 +187,8 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
   });
 
   const download = () => run(async () => {
-    const { name, blob } = await api.export(jobId, format, header && format !== "csv");
-    saveFile(name, blob);
+    const { name, blob } = await api.export(jobId, format, header && !NO_HEADER.has(format));
+    await saveFile(name, blob);
     setNotice(`Saved as ${name}. Upload this file to your AI service.`);
     apply(await api.job(jobId));
   });
@@ -193,14 +199,14 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
 
   const reportPdf = () => run(async () => {
     const { name, blob } = await api.reportPdf(jobId);
-    saveFile(name, blob);
+    await saveFile(name, blob);
     setNotice(`Report saved as ${name}. It contains no patient details.`);
   });
 
   const copy = () => run(async () => {
     const { blob } = await api.export(jobId, format === "csv" ? "csv" : "txt");
     await navigator.clipboard.writeText(await blob.text());
-    setNotice(session.clipboardNoteSeen ? "Copied." :
+    setNotice(session.clipboardNoteSeen || !clipboardWarning ? "Copied." :
       "Copied. Your computer may keep a clipboard history or sync it to other devices; clear it when you are done.");
     onSession({ clipboardNoteSeen: true });
     apply(await api.job(jobId));
@@ -412,7 +418,7 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
                       {(FORMATS[job.source_type] ?? FORMATS.txt).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                     </select>
                   </label>
-                  {format !== "csv" && (
+                  {!NO_HEADER.has(format) && (
                     <label className="check small">
                       <input type="checkbox" checked={header} onChange={(e) => setHeader(e.target.checked)} />
                       Add a first line: "Safe Harbor candidate", the date and the engine version
