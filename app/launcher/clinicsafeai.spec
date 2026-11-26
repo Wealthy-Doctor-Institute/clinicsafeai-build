@@ -26,7 +26,8 @@ for package in ("app", "deid", "documents", "contracts"):
 # Libraries with data files, binaries or entry points that a plain import scan misses.
 for package in ("presidio_analyzer", "spacy", "thinc", "en_core_web_lg", "gliner2", "openmed", "transformers",
                 "tokenizers", "safetensors", "sqlcipher3", "keyring", "argon2", "pdfminer", "jieba", "pysbd",
-                "langcodes", "tldextract", "phonenumbers", "spacy_legacy", "spacy_loggers"):
+                "langcodes", "tldextract", "phonenumbers", "spacy_legacy", "spacy_loggers",
+                "webview", "clr_loader", "pythonnet"):        # the app window (native.py, D-27)
     try:
         d, b, h = collect_all(package)
     except Exception:                                   # a package that is not installed is skipped
@@ -48,7 +49,8 @@ import openmed                                           # noqa: E402
 _openmed_list = Path(openmed.__file__).resolve().parents[1] / "models.jsonl"
 if _openmed_list.is_file():
     datas.append((str(_openmed_list), "."))
-hiddenimports += ["keyring.backends.Windows", "keyring.backends.macOS", "uvicorn.lifespan.on",
+hiddenimports += ["webview.platforms.edgechromium" if sys.platform == "win32" else "webview.platforms.cocoa",
+                  "keyring.backends.Windows", "keyring.backends.macOS", "uvicorn.lifespan.on",
                   "uvicorn.protocols.http.h11_impl", "uvicorn.protocols.websockets.auto", "uvicorn.loops.auto"]
 
 a = Analysis(                                            # noqa: F821

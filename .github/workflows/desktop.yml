@@ -128,6 +128,13 @@ jobs:
           DEID_DEV_UNVERIFIED_MODELS: "1"
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
         run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-window" --window -- --rules-only --no-browser --close-after 5
+      - name: App window shows the review screen (WebView2 on Windows, WKWebView on macOS; D-27)
+        shell: bash
+        env:
+          DEID_DEV_UNVERIFIED_MODELS: "1"
+          DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
+          DEID_DEV_MEMORY_KEYSTORE: "1"
+        run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-native" -- --self-test-window --rules-only
       - name: Upload the app with its models (ready to unzip and start)
         uses: actions/upload-artifact@v4
         continue-on-error: true
