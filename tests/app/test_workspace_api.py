@@ -36,7 +36,8 @@ def _no_content(blob: str):
 
 # -- history -------------------------------------------------------------------------------------
 def test_history_follows_a_task_from_upload_to_download(wclient):
-    jid = upload(wclient).json()["job_id"]
+    created = upload(wclient).json()
+    jid = created["job_id"]
     items = wclient.get("/v1/history").json()["items"]
     assert len(items) == 1 and items[0]["state"] == "NEEDS_REVIEW" and items[0]["source"] == "txt"
     assert items[0]["entities"] >= 4 and items[0]["by_category"]["PATIENT"] >= 1
@@ -44,7 +45,7 @@ def test_history_follows_a_task_from_upload_to_download(wclient):
     assert wclient.post(f"/v1/jobs/{jid}/export", json={"format": "md"}).status_code == 200
     record = wclient.get("/v1/history").json()["items"][0]
     assert record["state"] == "EXPORTED" and record["approved"] and record["downloads"] == 1
-    assert record["last_format"] == "md" and record["task_id"] != jid
+    assert record["last_format"] == "md" and record["task_id"] != jid and record["task_id"] == created["task_id"]
     assert validate_history_record(record) == []
 
 

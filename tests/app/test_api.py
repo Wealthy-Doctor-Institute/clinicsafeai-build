@@ -15,7 +15,8 @@ from deid.vault.tokens import TOKEN_RE
 from .conftest import FILE_NAME, NOTE, PIN, REVIEW_NOTE, SEEDED, TOKEN, ReferenceTxtAdapter, ReferenceWriter, upload
 
 ROOT = Path(__file__).resolve().parents[2]
-JOB_KEYS = {"job_id", "state", "gate", "gate_reasons", "source_type", "unit_count", "unsupported", "warnings"}
+JOB_KEYS = {"job_id", "state", "gate", "gate_reasons", "source_type", "unit_count", "unsupported", "warnings",
+            "task_id"}                  # task_id: contract 0.4.0
 NEUTRAL = re.compile(r'attachment; filename="deidentified_\d{4}-\d{2}-\d{2}_(\d{4})\.(md|txt|csv)"')
 
 

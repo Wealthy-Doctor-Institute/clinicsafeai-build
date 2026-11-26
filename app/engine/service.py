@@ -496,12 +496,11 @@ class EngineService:
             raise Problem("wrong_state")
         return job
 
-    @staticmethod
-    def _job_json(job: Job) -> dict:
+    def _job_json(self, job: Job) -> dict:
         return {"job_id": job.job_id, "state": job.state.value, "gate": job.result.gate,
                 "gate_reasons": dict(job.result.gate_reasons), "source_type": job.source_type,
                 "unit_count": len(job.doc.units), "unsupported": list(job.doc.unsupported),
-                "warnings": list(job.doc.warnings)}
+                "warnings": list(job.doc.warnings), "task_id": self.history.task_of(job.job_id)}
 
 
 def _highlight(finding, start: int, end: int) -> dict:
