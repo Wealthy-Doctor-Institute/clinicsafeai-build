@@ -36,7 +36,7 @@ _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".e
 _NO_TEXT = ("[content_types].xml", "xl/styles.xml", "xl/calcchain.xml", "docprops/thumbnail.jpeg",
             "docprops/thumbnail.emf", "docprops/thumbnail.wmf")
 _NO_TEXT_PREFIXES = ("xl/theme/", "xl/printersettings/", "customxml/itemprops")
-_SWEEP_PREFIXES = ("xl/drawings/", "xl/charts/", "xl/tables/", "xl/pivotcache/", "xl/pivottables/",
+_SWEEP_PREFIXES = ("xl/drawings/", "xl/charts/", "xl/chartsheets/", "xl/tables/", "xl/pivotcache/", "xl/pivottables/",
                    "xl/externallinks/", "xl/querytables/", "xl/slicers/", "xl/slicercaches/", "xl/timelines/",
                    "xl/timelinecaches/", "xl/namedsheetviews/", "xl/richdata/", "xl/metadata.xml",
                    "xl/connections.xml", "xl/customproperties/", "customxml/item", "docmetadata/")
@@ -153,6 +153,7 @@ class _Workbook:
         self.shared: list[str] = []
         self.date_styles: set[int] = set()
         self.any_hidden = False
+        self.read_parts: set[str] = set()
 
     def root(self, lower: str) -> ET.Element | None:
         info = self.names.get(lower)
@@ -190,6 +191,14 @@ class _Workbook:
         sheets = self.workbook()
         for index, (part, hidden) in enumerate(sheets):
             self.sheet(index, part, hidden)
+        # A worksheet part the workbook does not list is still read: all of its text, hidden.
+        for name in sorted(n for n, k in kinds.items() if k == "read" and n.startswith("xl/worksheets/")
+                           and n not in self.read_parts):
+            root = self.root(name)
+            if root is not None:
+                self.any_hidden = True
+                for piece in root.itertext():
+                    inv.metadata("other_part", piece)
         comment_parts = sorted(n for n, k in kinds.items() if k == "read" and n.startswith(("xl/comments",
                                                                                               "xl/threadedcomments/")))
         for name in comment_parts:
@@ -288,6 +297,7 @@ class _Workbook:
         return out
 
     def sheet(self, index: int, part: str, sheet_hidden: bool) -> None:
+        self.read_parts.add(part)
         root = self.root(part)
         if root is None:
             return

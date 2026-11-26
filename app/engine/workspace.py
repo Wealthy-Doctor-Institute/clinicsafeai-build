@@ -92,7 +92,10 @@ class HistoryStore:
 
     def _save(self) -> None:
         if self.path is not None:
-            _write_atomic(self.path, {"version": 1, "records": list(self._records.values())})
+            try:
+                _write_atomic(self.path, {"version": 1, "records": list(self._records.values())})
+            except OSError:                              # a full or read-only disk: kept in memory, work goes on
+                pass
 
     def _purge(self) -> None:
         cutoff = datetime.now(timezone.utc) - timedelta(days=int(self.retention_days()))

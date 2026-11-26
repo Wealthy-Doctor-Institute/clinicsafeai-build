@@ -115,3 +115,17 @@ def test_xlsx_can_also_be_downloaded_as_text_and_markdown():
     text = DocumentWriter().write(doc, result, "txt").decode()
     assert "RHEUMATOID ARTHRITIS" in text and "HIDDEN ROW PERSON" not in text
     assert "| MRN | NAME |" in DocumentWriter().write(doc, result, "md").decode()
+
+
+def test_r3_6_a_worksheet_the_workbook_does_not_list_is_still_read_as_hidden_content():
+    sheets, extra, shared = generate.xlsx_parts()
+    orphan = generate._xl_sheet([(1, [generate._xl_cell("A1", "Orphan contact Phone: (419) 555-0166")], False)])
+    extra["xl/worksheets/sheet9.xml"] = orphan
+    doc = XlsxAdapter().read(generate.build_xlsx(sheets, extra, shared), "j")
+    found = units_with(doc, "(419) 555-0166")
+    assert found and all(u.hidden for u in found)
+
+
+def test_a_chart_sheet_is_read_as_hidden_content_not_refused():
+    assert classify_part("xl/chartsheets/sheet1.xml") == "sweep"
+    assert classify_part("xl/macrosheets/sheet1.xml") == "unsupported"      # Excel 4 macros block release
