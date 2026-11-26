@@ -7,6 +7,8 @@ Every method takes `log`, a dict of PHI-free fields for the audit event of the c
 
 from __future__ import annotations
 
+import json
+import re
 import threading
 from dataclasses import asdict
 from datetime import date, datetime, timezone
@@ -23,9 +25,14 @@ from . import report_pdf
 
 from .jobs import Job, JobStore
 from .registry import EXPORT_FORMATS, Registry
+from .testlab import TestLab, sample_text
+from .workspace import HistoryStore, PreferencesStore
 
 MEDIA_TYPES = {"md": "text/markdown", "txt": "text/plain", "csv": "text/csv", "pdf": "application/pdf",
-               "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+               "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+               "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+_READ_BACK = ("docx", "pdf", "xlsx")             # downloads read back with the upload adapter (R5.4)
+_NEUTRAL_SHEET = re.compile(r"Sheet\d{1,4}")     # the only hidden text an .xlsx download may hold
 
 # code -> (HTTP status, plain-language message that says what to do next; spec 7.3). No PHI.
 PROBLEMS: dict[str, tuple[int, str]] = {
@@ -35,7 +42,7 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "method_not_allowed": (405, "That action is not available. Please restart the app and try again."),
     "invalid_request": (422, "That request could not be read. Please try again."),
     "file_too_large": (413, "This file is too large to check. Please split it into smaller files and try again."),
-    "unsupported_type": (415, "This type of file is not supported yet. Please use a text, Word, CSV or PDF file."),
+    "unsupported_type": (415, "This type of file is not supported yet. Please use a text, Word, Excel, CSV or PDF file."),
     "unreadable_file": (415, "This file could not be read. Please check that it opens normally, then try again."),
     "job_not_found": (404, "This file is no longer open. Please add it again."),
     "finding_not_found": (404, "That item is no longer in this file. Please refresh and try again."),
@@ -68,6 +75,12 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "invalid_token": (422, "Please enter a patient code, for example [PATIENT-7K3Q9F]."),
     "vault_not_available": (501, "The vault is not available in this mode."),
     "internal_error": (500, "Something went wrong while checking this file. Please try again or contact support."),
+    # workspace (contract 0.4.0)
+    "task_not_found": (404, "That task is no longer in the history. Please refresh the list."),
+    "invalid_preferences": (422, "That setting could not be saved. Please check the values and try again."),
+    "testlab_busy": (409, "A test is already running. Please wait for it to finish."),
+    "testlab_not_found": (404, "That test result is no longer available. Please run the test again."),
+    "testlab_not_available": (501, "The test lab is not available in this mode."),
 }
 
 
@@ -102,7 +115,8 @@ class EngineService:
     def __init__(self, engine: PrivacyEngine, vault: TokenVault, registry: Registry, token: str,
                  pin_check: Callable[[str], bool] | None = None,
                  models_verified: Callable[[], bool] = lambda: False, engine_version: str = "",
-                 vault_access: VaultAccess | None = None):
+                 vault_access: VaultAccess | None = None, history: HistoryStore | None = None,
+                 preferences: PreferencesStore | None = None, lab_engine: Callable[[], object] | None = None):
         self.engine = engine
         self.vault = vault
         self.access = vault_access
@@ -113,6 +127,10 @@ class EngineService:
         self.engine_version = engine_version
         self.jobs = JobStore()
         self._lock = threading.Lock()        # one engine call at a time (single reviewer per engine)
+        self.preferences = preferences if preferences is not None else PreferencesStore()
+        self.history = history if history is not None else HistoryStore(
+            retention_days=lambda: self.preferences.get()["history_retention_days"])
+        self.lab = TestLab(lab_engine, self._lock)
 
     # -- status ------------------------------------------------------------------------------
     def health(self, log: dict) -> dict:
@@ -121,7 +139,7 @@ class EngineService:
                 "contract_version": CONTRACT_VERSION, "models_verified": verified}
 
     # -- jobs --------------------------------------------------------------------------------
-    def create_job(self, file_name: str | None, data: bytes, log: dict) -> dict:
+    def create_job(self, file_name: str | None, data: bytes, log: dict, origin: str = "file") -> dict:
         if self.access is not None and self.access.state() is not VaultState.UNLOCKED:
             # No codes can be issued: the openapi route answers 423 for both states.
             not_set_up = self.access.state() is VaultState.NOT_SET_UP
@@ -149,6 +167,8 @@ class EngineService:
         blocked = job.result.gate == GateState.BLOCK.value
         self.jobs.transition(job, JobState.BLOCKED if blocked else JobState.NEEDS_REVIEW)
         log.update(audit.from_document_result(job.result, job.source_type))
+        source = "paste" if origin == "paste" and job.source_type == "txt" else job.source_type
+        self.history.start(job.job_id, source, job.result, self.engine_version or "0.0.0", job.state.value)
         return self._job_json(job)
 
     def get_job(self, job_id: str, log: dict) -> dict:
@@ -159,6 +179,7 @@ class EngineService:
     def delete_job(self, job_id: str, log: dict) -> None:
         job = self._job(job_id)
         self.jobs.delete(job_id)
+        self.history.discard(job_id, job.state.value)
         forget = getattr(self.engine, "forget", None)
         if callable(forget):
             forget(job_id)
@@ -193,6 +214,7 @@ class EngineService:
         except ValueError:
             raise Problem("not_a_review_item") from None
         self.jobs.transition(job, JobState.NEEDS_REVIEW)
+        self.history.update(job_id, job.result, job.state.value)
         log.update(file_type=job.source_type, gate=job.result.gate)
         return self._job_json(job)
 
@@ -208,6 +230,7 @@ class EngineService:
         except ValueError:
             raise Problem("invalid_selection") from None
         self.jobs.transition(job, JobState.NEEDS_REVIEW)
+        self.history.update(job_id, job.result, job.state.value)
         log.update(file_type=job.source_type, gate=job.result.gate)
         return self._job_json(job)
 
@@ -220,6 +243,7 @@ class EngineService:
             raise Problem("attestation_required")
         self.jobs.transition(job, JobState.APPROVED)
         job.approved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.history.update(job_id, state=job.state.value, approved=True)
         log["approved"] = True
         return self._job_json(job)
 
@@ -233,7 +257,7 @@ class EngineService:
             raise Problem("not_approved")
         if fmt not in EXPORT_FORMATS[job.source_type]:
             raise Problem("format_not_allowed")
-        if header and fmt == "csv":
+        if header and fmt in ("csv", "xlsx"):
             raise Problem("header_not_available")
         if self.registry.writer is None:
             raise Problem("export_not_available")
@@ -262,27 +286,33 @@ class EngineService:
             job.approved_at = None              # the attestation no longer stands
             job.result.gate = GateState.REVIEW.value
             job.result.gate_reasons = {EXPORT_RESCAN_REASON: leftover}
+            self.history.update(job_id, job.result, job.state.value, approved=False)
             raise Problem("export_blocked", {"verifier": leftover})
         try:
             name = self.jobs.next_export_name(fmt)
         except ValueError:                      # the daily numbering of download names is used up
             raise Problem("export_not_available") from None
         self.jobs.transition(job, JobState.EXPORTED)
+        self.history.update(job_id, job.result, job.state.value, download=fmt)
         return data, name, MEDIA_TYPES[fmt]
 
     def _written_text(self, data: bytes, fmt: str, header_text: str | None) -> bytes:
         """Text of the download as written, for the re-scan (R5.4). The fixed header line (label,
         date, version) is left out; everything else is scanned. A Word or PDF download is read back
-        with the adapter that reads uploads; anything it hides or cannot read stops the download."""
-        if fmt not in ("docx", "pdf"):
+        with the adapter that reads uploads; anything it hides or cannot read stops the download. The
+        one hidden text an Excel download may hold is its neutral sheet names (Sheet1, Sheet2...)."""
+        if fmt not in _READ_BACK:
             return data.split(b"\n", 1)[1] if header_text else data
         adapter = self.registry.adapter_for(f"download.{fmt}")
         if adapter is None:
             raise ValueError("no reader for this download format")
         written = adapter.read(data, "export")
-        if written.unsupported or written.validate() or any(u.hidden for u in written.units):
+        hidden = [u for u in written.units if u.hidden]
+        if fmt == "xlsx":
+            hidden = [u for u in hidden if not (u.locator.field == "sheet_name" and _NEUTRAL_SHEET.fullmatch(u.text))]
+        if written.unsupported or written.validate() or hidden:
             raise ValueError("the download holds content that cannot be checked")
-        texts = [u.text for u in written.units]
+        texts = [u.text for u in written.units if not u.hidden]
         if header_text:
             if not texts or texts[0].strip() != header_text:
                 raise ValueError("the header line is not where it was written")
@@ -395,6 +425,67 @@ class EngineService:
         counts = self._do(access.delete_patient, token)
         log["documents"] = counts.get("documents", 0)
         return counts
+
+    # -- workspace (contract 0.4.0): history, preferences, Test lab. No PHI in any of these. --------
+    def history_list(self, state: str | None, query: str | None, log: dict) -> dict:
+        items = self.history.list(state, query)
+        log["documents"] = len(items)
+        return {"items": items, "retention_days": self.preferences.get()["history_retention_days"]}
+
+    def history_clear(self, log: dict) -> dict:
+        deleted = self.history.clear()
+        log["documents"] = deleted
+        return {"deleted": deleted}
+
+    def history_audit(self, task_id: str, log: dict) -> tuple[bytes, str]:
+        record = self.history.get(task_id) if isinstance(task_id, str) else None
+        if record is None:
+            raise Problem("task_not_found")
+        report = {
+            "report": "ClinicSafeAI task audit report",
+            "contains": "Facts about one task only: no patient details, file names, text or codes.",
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "engine_version": self.engine_version, "contract_version": CONTRACT_VERSION,
+            "models_verified": bool(self.models_verified()), "task": record,
+        }
+        try:
+            name = self.history.next_audit_name()
+        except ValueError:
+            raise Problem("export_not_available") from None
+        return json.dumps(report, indent=2, sort_keys=True).encode("utf-8"), name
+
+    def preferences_get(self, log: dict) -> dict:
+        return self.preferences.get()
+
+    def preferences_put(self, changes: dict, log: dict) -> dict:
+        try:
+            return self.preferences.update(changes)
+        except ValueError:
+            raise Problem("invalid_preferences") from None
+
+    def testlab_start(self, corpus_name: str, notes: int, seed: int | None, log: dict) -> dict:
+        if not self.lab.available:
+            raise Problem("testlab_not_available")
+        try:
+            run = self.lab.start(corpus_name, notes, seed)
+        except RuntimeError:
+            raise Problem("testlab_busy") from None
+        except ValueError:
+            raise Problem("invalid_request") from None
+        log["documents"] = notes
+        return run
+
+    def testlab_get(self, run_id: str, log: dict) -> dict:
+        run = self.lab.get(run_id)
+        if run is None:
+            raise Problem("testlab_not_found")
+        return run
+
+    def testlab_sample(self, corpus_name: str, log: dict) -> dict:
+        try:
+            return {"text": sample_text(corpus_name)}
+        except ValueError:
+            raise Problem("invalid_request") from None
 
     # -- helpers -----------------------------------------------------------------------------
     def _job(self, job_id: str, state: JobState | None = None) -> Job:

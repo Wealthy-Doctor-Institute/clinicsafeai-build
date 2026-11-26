@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from contracts import EXPORT_FORMATS, DocumentAdapter, ExportWriter
 
-EXTENSIONS = {".txt": "txt", ".csv": "csv", ".docx": "docx", ".pdf": "pdf"}
+EXTENSIONS = {".txt": "txt", ".csv": "csv", ".docx": "docx", ".pdf": "pdf", ".xlsx": "xlsx"}
 __all__ = ["EXPORT_FORMATS", "EXTENSIONS", "Registry"]      # download formats: contracts.EXPORT_FORMATS (D-25)
 
 

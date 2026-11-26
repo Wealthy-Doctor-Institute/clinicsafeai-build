@@ -18,7 +18,7 @@ from xml.sax.saxutils import escape
 
 from contracts import EXPORT_FORMATS, CanonicalDocument, DocumentResult, ExportNotPossible
 
-EXPORT_EXTENSIONS = ("txt", "md", "csv", "docx", "pdf")
+EXPORT_EXTENSIONS = ("txt", "md", "csv", "docx", "pdf", "xlsx")
 
 
 def neutral_name(number: int, extension: str, day: date | None = None) -> str:
@@ -304,12 +304,86 @@ class PdfWriter:
         return bytes(out)
 
 
+_SHEET_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+_XL_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_PLAIN_NUMBER = re.compile(r"-?(?:0|[1-9]\d{0,14})(?:\.\d{1,15})?")
+
+
+def _column_letters(index: int) -> str:
+    letters = ""
+    index += 1
+    while index:
+        index, rest = divmod(index - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def _xml_text(text: str) -> str:
+    return (_NOT_XML.sub("", text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;"))
+
+
+class XlsxWriter:
+    """Excel workbook built from the redacted cells (contract 0.4.0): one worksheet per visible source
+    sheet, cells in their rows and columns. Never an edited copy of the source, so no formula,
+    comment, hidden sheet, defined name, property, picture or macro can carry over; sheets are named
+    Sheet1, Sheet2 and so on, not with the source names. Plain numbers stay numbers; everything
+    else is text. No styles, so a date reduced to its year shows as that year."""
+
+    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str = "xlsx") -> bytes:
+        tables = [content for kind, content in _blocks(doc, result) if kind == "table"]
+        paragraphs = [[content] for kind, content in _blocks(doc, result) if kind == "paragraph"]
+        if paragraphs:
+            tables.append(paragraphs)
+        if not tables:
+            tables = [[]]
+        sheets = {}
+        for n, rows in enumerate(tables, 1):
+            body = []
+            for r, row in enumerate(rows, 1):
+                cells = []
+                for c, value in enumerate(row):
+                    if not value:
+                        continue
+                    ref = f"{_column_letters(c)}{r}"
+                    if _PLAIN_NUMBER.fullmatch(value):
+                        cells.append(f'<c r="{ref}"><v>{value}</v></c>')
+                    else:
+                        cells.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{_xml_text(value)}</t></is></c>')
+                body.append(f'<row r="{r}">{"".join(cells)}</row>')
+            sheets[f"xl/worksheets/sheet{n}.xml"] = (
+                _XML_DECL + f'<worksheet xmlns="{_XL_NS}"><sheetData>{"".join(body)}</sheetData></worksheet>')
+        overrides = "".join(f'<Override PartName="/{name}" ContentType="{_SHEET_CT}.worksheet+xml"/>' for name in sheets)
+        parts = {
+            "[Content_Types].xml": (
+                _XML_DECL + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                f'<Override PartName="/xl/workbook.xml" ContentType="{_SHEET_CT}.sheet.main+xml"/>{overrides}</Types>'),
+            "_rels/.rels": (
+                _XML_DECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+                'officeDocument" Target="xl/workbook.xml"/></Relationships>'),
+            "xl/workbook.xml": (
+                _XML_DECL + f'<workbook xmlns="{_XL_NS}" xmlns:r="{_REL_NS}"><sheets>'
+                + "".join(f'<sheet name="Sheet{n}" sheetId="{n}" r:id="rId{n}"/>' for n in range(1, len(sheets) + 1))
+                + "</sheets></workbook>"),
+            "xl/_rels/workbook.xml.rels": (
+                _XML_DECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                + "".join(f'<Relationship Id="rId{n}" Type="{_REL_NS}/worksheet" Target="worksheets/sheet{n}.xml"/>'
+                          for n in range(1, len(sheets) + 1)) + "</Relationships>"),
+            **sheets,
+        }
+        return _zip(parts)
+
+
 class DocumentWriter:
     """Implements contracts.ExportWriter: picks the writer for the requested format."""
 
     def __init__(self) -> None:
         self._writers = {"md": MarkdownWriter(), "txt": TextWriter(), "csv": CsvWriter(),
-                         "docx": DocxWriter(), "pdf": PdfWriter()}
+                         "docx": DocxWriter(), "pdf": PdfWriter(), "xlsx": XlsxWriter()}
 
     def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str, header: str | None = None) -> bytes:
         """`header` (R5.5) is the caller's first line, from contracts.export_header_text(): an HTML
@@ -321,8 +395,8 @@ class DocumentWriter:
         if fmt not in EXPORT_FORMATS.get(doc.source_type, ()):
             raise ValueError("this format is not available for this kind of file")
         if header is not None:
-            if fmt == "csv":
-                raise ValueError("a CSV download has no header line")
+            if fmt in ("csv", "xlsx"):
+                raise ValueError("a spreadsheet download has no header line")
             if not header or "\n" in header or "\r" in header or "--" in header:
                 raise ValueError("the header must be one line of plain text")
         if fmt in ("docx", "pdf"):

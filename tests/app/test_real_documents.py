@@ -31,10 +31,11 @@ def send(client, fixture, extension):
 
 def test_m2_default_registry_has_an_adapter_for_every_file_type_and_a_writer():
     registry = default_registry()
-    for extension, source_type in ((".txt", "txt"), (".csv", "csv"), (".docx", "docx"), (".pdf", "pdf")):
+    for extension, source_type in ((".txt", "txt"), (".csv", "csv"), (".docx", "docx"), (".pdf", "pdf"),
+                                   (".xlsx", "xlsx")):
         adapter = registry.adapter_for("note" + extension.upper())
         assert isinstance(adapter, DocumentAdapter) and adapter.source_type == source_type
-    assert set(EXPORT_FORMATS) == {"txt", "csv", "docx", "pdf"}
+    assert set(EXPORT_FORMATS) == {"txt", "csv", "docx", "pdf", "xlsx"}
     assert isinstance(registry.writer, ExportWriter)
     assert registry.adapter_for("scan.png") is None and registry.adapter_for("note.doc") is None
 
@@ -110,3 +111,41 @@ def test_r5_3_download_names_come_from_neutral_name_and_stop_at_the_limit():
     with pytest.raises(ValueError):
         store.next_export_name("md")
     assert store._export_count == 9999
+
+
+# -- Excel (contract 0.4.0) ----------------------------------------------------------------------
+def test_xlsx_upload_review_approve_and_download_as_a_new_workbook(client):
+    from documents.xlsx_adapter import XlsxAdapter
+    fixture = generate.xlsx_workbook()
+    job = send(client, fixture, "xlsx").json()
+    assert job["source_type"] == "xlsx" and job["unsupported"] == [] and job["state"] == "NEEDS_REVIEW", job
+    jid = job["job_id"]
+    for item in [h for u in client.get(f"/v1/jobs/{jid}/view").json()["units"]
+                 for h in u["highlights_original"] if h["status"] == "review"]:
+        client.post(f"/v1/jobs/{jid}/findings/{item['finding_id']}", json={"action": "remove"})
+    assert client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True}).status_code == 200
+    download = client.post(f"/v1/jobs/{jid}/export", json={"format": "xlsx"})
+    assert download.status_code == 200, download.text
+    assert download.headers["content-type"].startswith("application/vnd.openxmlformats-officedocument.spreadsheetml")
+    assert re.search(r'filename="deidentified_\d{4}-\d{2}-\d{2}_\d{4}\.xlsx"', download.headers["content-disposition"])
+    back = XlsxAdapter().read(download.content, "read-back")
+    text = TOKEN_RE.sub("", " ".join(u.text for u in back.units))
+    for gold in fixture.gold:
+        assert gold["value"] not in text, gold
+    assert "Rheumatoid arthritis" in text and "Gout" in text
+    assert NAME not in download.headers["content-disposition"]
+
+
+def test_xlsx_with_macros_is_blocked(client):
+    job = send(client, generate.xlsx_with_macros(), "xlsx").json()
+    assert job["state"] == "BLOCKED" and job["gate"] == "BLOCK"
+
+
+def test_xlsx_download_has_no_header_line(client):
+    jid = send(client, generate.xlsx_workbook(), "xlsx").json()["job_id"]
+    for item in [h for u in client.get(f"/v1/jobs/{jid}/view").json()["units"]
+                 for h in u["highlights_original"] if h["status"] == "review"]:
+        client.post(f"/v1/jobs/{jid}/findings/{item['finding_id']}", json={"action": "remove"})
+    client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
+    response = client.post(f"/v1/jobs/{jid}/export", json={"format": "xlsx", "header": True})
+    assert response.status_code == 422 and response.json()["code"] == "header_not_available"

@@ -2,7 +2,7 @@
 
 export type GateState = "PASS" | "REVIEW" | "BLOCK";
 export type JobState = "DRAFT" | "DETECTED" | "NEEDS_REVIEW" | "APPROVED" | "EXPORTED" | "BLOCKED";
-export type SourceType = "txt" | "csv" | "docx" | "pdf";
+export type SourceType = "txt" | "csv" | "docx" | "pdf" | "xlsx";
 export type ItemStatus = "auto" | "review" | "removed_by_user" | "kept_by_user" | "added_by_user";
 
 export interface Job {

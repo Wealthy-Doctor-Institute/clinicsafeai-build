@@ -249,7 +249,8 @@ def test_r5_2_export_format_rules(client):
     client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "csv"}), 422, "format_not_allowed")
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "docx"}), 422, "format_not_allowed")
-    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "xlsx"}), 422, "invalid_request")
+    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "xlsx"}), 422, "format_not_allowed")
+    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "exe"}), 422, "invalid_request")
     assert client.get(f"/v1/jobs/{jid}").json()["state"] == "APPROVED"
 
 

@@ -53,7 +53,11 @@ _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_statu
            "restore": "restore",
            "get_vault": "vault_status", "vault_setup": "vault_setup", "vault_unlock": "vault_unlock",
            "vault_lock": "vault_lock", "vault_pin": "vault_pin", "vault_recover": "vault_recover",
-           "vault_retention": "vault_retention", "delete_patient": "patient_deleted"}
+           "vault_retention": "vault_retention", "delete_patient": "patient_deleted",
+           # workspace (contract 0.4.0)
+           "get_history": "history", "clear_history": "history_cleared", "history_audit": "audit_report",
+           "get_preferences": "preferences", "put_preferences": "preferences_changed",
+           "start_testlab": "testlab", "get_testlab": "testlab_status", "testlab_sample": "testlab_sample"}
 _HEADERS = {
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
@@ -138,7 +142,7 @@ async def _json(request: Request, **spec) -> dict:
     return out
 
 
-async def _upload(request: Request, limit: int) -> tuple[str | None, bytes]:
+async def _upload(request: Request, limit: int) -> tuple[str | None, bytes, str]:
     try:
         declared = int(request.headers.get("content-length", ""))
     except ValueError:
@@ -146,16 +150,17 @@ async def _upload(request: Request, limit: int) -> tuple[str | None, bytes]:
     if declared > limit + _FORM_OVERHEAD:
         raise Problem("file_too_large")
     try:
-        form = await request.form(max_files=1, max_fields=1)
+        form = await request.form(max_files=1, max_fields=2)
     except Exception:
         raise Problem("invalid_request") from None
     upload = form.get("file")
-    if not isinstance(upload, UploadFile):
+    origin = form.get("origin", "file")
+    if not isinstance(upload, UploadFile) or origin not in ("file", "paste"):
         raise Problem("invalid_request")
     data = await upload.read()
     if len(data) > limit:
         raise Problem("file_too_large")
-    return upload.filename, data
+    return upload.filename, data, origin
 
 
 def _call(request: Request, method, *args):
@@ -168,8 +173,9 @@ async def health(request: Request) -> Response:
 
 
 async def create_job(request: Request) -> Response:
-    name, data = await _upload(request, request.app.state.max_upload_bytes)
-    job = await _call(request, request.app.state.service.create_job, name, data)
+    name, data, origin = await _upload(request, request.app.state.max_upload_bytes)
+    service = request.app.state.service
+    job = await run_in_threadpool(service.create_job, name, data, request.state.audit, origin)
     return JSONResponse(job, status_code=201)
 
 
@@ -278,6 +284,57 @@ async def delete_patient(request: Request) -> Response:
                                     body["token"], body["pin"]))
 
 
+# -- workspace (contract 0.4.0): history, preferences, Test lab --------------------------------
+async def get_history(request: Request) -> Response:
+    state = request.query_params.get("state") or None
+    query = request.query_params.get("q") or None
+    if (state is not None and len(state) > 20) or (query is not None and len(query) > 40):
+        raise Problem("invalid_request")
+    return JSONResponse(await _call(request, request.app.state.service.history_list, state, query))
+
+
+async def clear_history(request: Request) -> Response:
+    return JSONResponse(await _call(request, request.app.state.service.history_clear))
+
+
+async def history_audit(request: Request) -> Response:
+    data, name = await _call(request, request.app.state.service.history_audit, request.path_params["task_id"])
+    return Response(data, media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+async def get_preferences(request: Request) -> Response:
+    return JSONResponse(await _call(request, request.app.state.service.preferences_get))
+
+
+async def put_preferences(request: Request) -> Response:
+    try:
+        body = json.loads(await request.body())
+    except (ValueError, UnicodeDecodeError):
+        raise Problem("invalid_request") from None
+    if not isinstance(body, dict):
+        raise Problem("invalid_request")
+    return JSONResponse(await _call(request, request.app.state.service.preferences_put, body))
+
+
+async def start_testlab(request: Request) -> Response:
+    body = await _json(request, corpus=(("original", "holdout"), _MISSING), notes=(int, _MISSING), seed=(int, None))
+    if body["seed"] is not None and not 1 <= body["seed"] <= 999_999:
+        raise Problem("invalid_request")
+    run = await _call(request, request.app.state.service.testlab_start, body["corpus"], body["notes"], body["seed"])
+    return JSONResponse(run, status_code=202)
+
+
+async def get_testlab(request: Request) -> Response:
+    return JSONResponse(await _call(request, request.app.state.service.testlab_get, request.path_params["run_id"]))
+
+
+async def testlab_sample(request: Request) -> Response:
+    raw = await request.body()
+    body = await _json(request, corpus=(("original", "holdout"), "holdout")) if raw.strip() else {"corpus": "holdout"}
+    return JSONResponse(await _call(request, request.app.state.service.testlab_sample, body["corpus"]))
+
+
 def _on_problem(request: Request, exc: Problem) -> Response:
     return _problem_response(exc, request)
 
@@ -288,7 +345,8 @@ def _on_http_error(request: Request, exc: HTTPException) -> Response:
 
 def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None, models_verified=lambda: False,
                max_upload_bytes: int = MAX_UPLOAD_BYTES, engine_version: str | None = None,
-               ui_dir: Path | None = None, vault_access=None) -> Starlette:
+               ui_dir: Path | None = None, vault_access=None, history=None, preferences=None,
+               lab_engine=None) -> Starlette:
     """Build the API around a PrivacyEngine, a TokenVault and the registered format adapters.
     With `ui_dir`, the built review screen is also served at "/" (see the module docstring)."""
     if engine_version is None:
@@ -317,13 +375,21 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
         Route("/v1/vault/recover", vault_recover, methods=["POST"]),
         Route("/v1/vault/retention", vault_retention, methods=["PUT"]),
         Route("/v1/vault/patients/delete", delete_patient, methods=["POST"]),
+        Route("/v1/history", get_history, methods=["GET"]),
+        Route("/v1/history", clear_history, methods=["DELETE"]),
+        Route("/v1/history/{task_id}/audit", history_audit, methods=["GET"]),
+        Route("/v1/preferences", get_preferences, methods=["GET"]),
+        Route("/v1/preferences", put_preferences, methods=["PUT"]),
+        Route("/v1/testlab/runs", start_testlab, methods=["POST"]),
+        Route("/v1/testlab/runs/{run_id}", get_testlab, methods=["GET"]),
+        Route("/v1/testlab/sample", testlab_sample, methods=["POST"]),
     ]
     if ui_dir is not None:
         routes.append(Mount("/", app=StaticFiles(directory=ui_dir, html=True), name="ui"))
     app = Starlette(routes=routes, middleware=[Middleware(_Gatekeeper)],
                     exception_handlers={Problem: _on_problem, HTTPException: _on_http_error})
     app.state.service = EngineService(engine, vault, registry, token, pin_check, models_verified, engine_version,
-                                      vault_access)
+                                      vault_access, history=history, preferences=preferences, lab_engine=lab_engine)
     app.state.max_upload_bytes = max_upload_bytes
     app.state.ui = ui_dir is not None
     return app
@@ -360,10 +426,10 @@ def serve(app: Starlette, token: str, out=None, start: bool = True, ui: bool = F
 
 def default_registry() -> Registry:
     """The format adapters and the export writer from documents/ (milestone M2)."""
-    from documents import CsvAdapter, DocumentWriter, DocxAdapter, PdfAdapter, TxtAdapter
+    from documents import CsvAdapter, DocumentWriter, DocxAdapter, PdfAdapter, TxtAdapter, XlsxAdapter
 
     registry = Registry()
-    for adapter in (TxtAdapter(), CsvAdapter(), DocxAdapter(), PdfAdapter()):
+    for adapter in (TxtAdapter(), CsvAdapter(), DocxAdapter(), PdfAdapter(), XlsxAdapter()):
         registry.register(adapter)
     registry.writer = DocumentWriter()
     return registry

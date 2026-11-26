@@ -225,6 +225,117 @@ def docx_with_embedded_object() -> Fixture:
     return Fixture("note_embedded.docx", build_docx(parts), list(DOCX_GOLD))
 
 
+# -- XLSX (contract 0.4.0) ------------------------------------------------------------------------
+_XL = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_XL_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+
+
+def _xl_cell(ref: str, value, style: int | None = None, formula: str | None = None) -> str:
+    s = f' s="{style}"' if style is not None else ""
+    f = f"<f>{escape(formula)}</f>" if formula else ""
+    if isinstance(value, (int, float)):
+        return f'<c r="{ref}"{s}>{f}<v>{value}</v></c>'
+    if formula:
+        return f'<c r="{ref}" t="str"{s}>{f}<v>{escape(value)}</v></c>'
+    return f'<c r="{ref}" t="inlineStr"{s}><is><t xml:space="preserve">{escape(value)}</t></is></c>'
+
+
+def _xl_sheet(rows: list[tuple[int, list[str], bool]], extra: str = "") -> str:
+    body = "".join(f'<row r="{r}"{" hidden=\"1\"" if hidden else ""}>{"".join(cells)}</row>' for r, cells, hidden in rows)
+    return _XML + f'<worksheet xmlns="{_XL}"><sheetData>{body}</sheetData>{extra}</worksheet>'
+
+
+def build_xlsx(sheets: list[tuple[str, str, bool]], extra_parts: dict[str, str | bytes] | None = None,
+               shared: list[str] | None = None) -> bytes:
+    """An .xlsx package: sheets are (name, worksheet XML, hidden). Style 1 shows a date."""
+    rels = "".join(f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                   f'relationships/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in range(1, len(sheets) + 1))
+    book = "".join(f'<sheet name={quoteattr(name)} sheetId="{i}" r:id="rId{i}"{" state=\"hidden\"" if hidden else ""}/>'
+                   for i, (name, _, hidden) in enumerate(sheets, 1))
+    parts: dict[str, str | bytes] = {
+        "[Content_Types].xml": (
+            _XML + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            f'<Override PartName="/xl/workbook.xml" ContentType="{_XL_CT}.sheet.main+xml"/></Types>'),
+        "_rels/.rels": (
+            _XML + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+            'officeDocument" Target="xl/workbook.xml"/></Relationships>'),
+        "xl/workbook.xml": (_XML + f'<workbook xmlns="{_XL}" xmlns:r="{R}"><sheets>{book}</sheets>'
+                            '<definedNames><definedName name="Lead_Contact">Sheet1!$B$2</definedName></definedNames>'
+                            '</workbook>'),
+        "xl/_rels/workbook.xml.rels": (
+            _XML + f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}'
+            '<Relationship Id="rId90" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+            'sharedStrings" Target="sharedStrings.xml"/></Relationships>'),
+        "xl/styles.xml": (_XML + f'<styleSheet xmlns="{_XL}"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/>'
+                          '</cellXfs></styleSheet>'),
+        "xl/sharedStrings.xml": (_XML + f'<sst xmlns="{_XL}">' + "".join(
+            f'<si><t xml:space="preserve">{escape(v)}</t></si>' for v in (shared or [])) + "</sst>"),
+    }
+    for i, (_, xml, _) in enumerate(sheets, 1):
+        parts[f"xl/worksheets/sheet{i}.xml"] = xml
+    parts.update(extra_parts or {})
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as package:
+        for name, content in parts.items():
+            package.writestr(name, content)
+    return out.getvalue()
+
+
+def xlsx_parts() -> tuple[list[tuple[str, str, bool]], dict[str, str], list[str]]:
+    shared = ["Maria Gonzalez"]
+    visible = _xl_sheet([
+        (1, [_xl_cell("A1", "MRN"), _xl_cell("B1", "Name"), _xl_cell("C1", "DOB"), _xl_cell("D1", "Phone"),
+             _xl_cell("E1", "Diagnosis"), _xl_cell("F1", "Notes")], False),
+        (2, [_xl_cell("A2", 4482913), '<c r="B2" t="s"><v>0</v></c>', _xl_cell("C2", 22354, style=1),
+             _xl_cell("D2", "(419) 555-0182"), _xl_cell("E2", "Rheumatoid arthritis"),
+             _xl_cell("F2", "Daughter can be reached at Phone: (419) 555-0147")], False),
+        (3, [_xl_cell("A3", 5519027), _xl_cell("B3", "Owen Bradley"), _xl_cell("C3", "11/02/1948"),
+             _xl_cell("D3", "(567) 555-0143"), _xl_cell("E3", "Gout"),
+             _xl_cell("F3", "Email: owen.bradley@example.org", formula='"Email: owen.bradley@example.org"')], False),
+        (4, [_xl_cell("A4", 6603318), _xl_cell("B4", "Hidden Row Person"), _xl_cell("D4", "(567) 555-0199")], True),
+    ], extra='<headerFooter><oddHeader>&amp;LPatient: Maria Gonzalez</oddHeader></headerFooter>')
+    hidden = _xl_sheet([(1, [_xl_cell("A1", "Backup contact: Phone: (419) 555-0123")], False)])
+    sheets = [("Gonzalez follow-up", visible, False), ("Old", hidden, True)]
+    extra = {
+        "xl/comments1.xml": (_XML + f'<comments xmlns="{_XL}"><authors><author>Dana Whitfield</author></authors>'
+                             '<commentList><comment ref="B2" authorId="0"><text><r><t>Pharmacy Phone: (419) 555-0111'
+                             '</t></r></text></comment></commentList></comments>'),
+        "docProps/core.xml": (
+            _XML + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/'
+            'core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Alan Reyes</dc:creator>'
+            '</cp:coreProperties>'),
+    }
+    return sheets, extra, shared
+
+
+XLSX_GOLD = [
+    _gold("4482913", "MRN", "column"), _gold("Maria Gonzalez", "PATIENT", "column"),
+    _gold("1961-03-14", "DATE", "date_cell"), _gold("(419) 555-0182", "PHONE", "column"),
+    _gold("(419) 555-0147", "PHONE", "free_text"), _gold("5519027", "MRN", "column"),
+    _gold("Owen Bradley", "PATIENT", "column"), _gold("11/02/1948", "DATE", "column"),
+    _gold("(567) 555-0143", "PHONE", "column"), _gold("owen.bradley@example.org", "EMAIL", "free_text"),
+    _gold("Hidden Row Person", "PATIENT", "hidden_row", True), _gold("(567) 555-0199", "PHONE", "hidden_row", True),
+    _gold("(419) 555-0123", "PHONE", "hidden_sheet", True), _gold("Gonzalez follow-up", "PATIENT", "sheet_name", True),
+    _gold("(419) 555-0111", "PHONE", "comment", True), _gold("Dana Whitfield", "PERSON", "comment", True),
+    _gold("Alan Reyes", "PERSON", "properties", True), _gold("Maria Gonzalez", "PATIENT", "header_footer", True),
+]
+
+
+def xlsx_workbook() -> Fixture:
+    sheets, extra, shared = xlsx_parts()
+    return Fixture("patients.xlsx", build_xlsx(sheets, extra, shared), list(XLSX_GOLD))
+
+
+def xlsx_with_macros() -> Fixture:
+    """A workbook with a macro project: release must be blocked."""
+    sheets, extra, shared = xlsx_parts()
+    extra["xl/vbaProject.bin"] = b"\xd0\xcf\x11\xe0 synthetic macro project"
+    return Fixture("patients_macros.xlsx", build_xlsx(sheets, extra, shared), list(XLSX_GOLD))
+
+
 # -- PDF -----------------------------------------------------------------------------------------
 def _pdf_string(text: str) -> str:
     return "(" + text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") + ")"
@@ -369,7 +480,7 @@ def pdf_outlined_text() -> Fixture:
 
 
 ALL = (txt_note, txt_cp1252, csv_table, docx_note, docx_with_embedded_object, pdf_note, pdf_scanned,
-       pdf_scan_with_text_layer, pdf_outlined_text)
+       pdf_scan_with_text_layer, pdf_outlined_text, xlsx_workbook, xlsx_with_macros)
 
 
 def main() -> None:
