@@ -34,6 +34,7 @@ components:
         unit_count: {type: integer}
         unsupported: {type: array, items: {type: string}}
         warnings: {type: array, items: {type: string}}
+        task_id: {type: [string, "null"], description: "History task code of this job (contract 0.4.0); random, never the job id"}
     Highlight:
       type: object
       required: [finding_id, start, end, category, status]

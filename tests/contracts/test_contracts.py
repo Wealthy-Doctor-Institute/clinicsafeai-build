@@ -294,6 +294,7 @@ def test_history_and_preferences_routes_are_in_the_api():
     assert schemas["HistoryRecord"]["additionalProperties"] is False
     assert set(schemas["Preferences"]["properties"]) == set(contracts.DEFAULT_PREFERENCES)
     assert "x-contains-phi" not in paths["/history"]["get"]
+    assert "task_id" in schemas["Job"]["properties"] and "task_id" not in schemas["Job"]["required"]
 
 
 def test_preferences_are_validated_and_completed():
