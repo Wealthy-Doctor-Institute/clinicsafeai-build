@@ -50,6 +50,10 @@ TOKENIZED_CATEGORIES: frozenset[str] = frozenset({
     "ORGANIZATION", "ID", "USERNAME", "BIOMETRIC",
 })
 
+# The token a TokenVault issues (spec 9.1): the category and six Crockford Base32 characters (no I,
+# L, O or U). Restoring a file finds tokens with this pattern (contract 0.4.0).
+TOKEN_PATTERN = r"\[([A-Z_]+)-([0-9A-HJKMNP-TV-Z]{6})\]"
+
 FindingStatus = Literal["auto", "review", "removed_by_user", "kept_by_user", "added_by_user"]
 
 
@@ -96,14 +100,19 @@ _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _VERSION = re.compile(r"[0-9A-Za-z.+-]{1,32}")
 
 
-# Download formats by source type (R5.2, decision D-25). The first one is the default: the same
-# type as the file the physician dropped. .md and .txt stay available for documents.
+# Every download format a source type can have (R5.2, decisions D-25, D-32, D-33). A job offers a
+# subset, the type of the uploaded file first (`Job.export_formats`): a .md upload is "md" then
+# "txt", a .jpg picture "jpg", then "pdf", "png", "md", "txt". "pdf", "png", "jpg" and "tiff" keep
+# the look of the pages (contracts.PageWriter); a PDF with a text layer can also be written as a
+# new PDF from its redacted text when pictures cannot be read on this computer (D-40).
 EXPORT_FORMATS: dict[str, tuple[str, ...]] = {
     "txt": ("txt", "md"),
-    "docx": ("docx", "md", "txt"),
-    "pdf": ("pdf", "md", "txt"),
     "csv": ("csv",),
-    "xlsx": ("xlsx", "txt", "md"),          # contract 0.4.0: one worksheet per source sheet
+    "docx": ("docx", "md", "txt"),
+    "xlsx": ("xlsx", "md", "txt"),
+    "json": ("json", "md", "txt"),
+    "pdf": ("pdf", "md", "txt"),
+    "image": ("png", "jpg", "tiff", "pdf", "md", "txt"),
 }
 
 

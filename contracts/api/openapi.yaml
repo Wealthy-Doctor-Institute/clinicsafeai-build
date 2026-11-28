@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.4.0
+  version: 0.5.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -24,17 +24,21 @@ components:
     JobState: {type: string, enum: [DRAFT, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED]}
     Job:
       type: object
-      required: [job_id, state, gate, source_type, unit_count, unsupported, warnings]
+      required: [job_id, state, gate, source_type, unit_count, unsupported, warnings, export_formats]
       properties:
         job_id: {type: string}
         state: {$ref: "#/components/schemas/JobState"}
         gate: {$ref: "#/components/schemas/GateState"}
         gate_reasons: {type: object, additionalProperties: {type: integer}}
-        source_type: {type: string, enum: [txt, csv, docx, pdf, xlsx]}
+        source_type: {type: string, enum: [txt, csv, docx, pdf, xlsx, json, image]}
         unit_count: {type: integer}
         unsupported: {type: array, items: {type: string}}
         warnings: {type: array, items: {type: string}}
-        task_id: {type: [string, "null"], description: "History task code of this job (contract 0.4.0); random, never the job id"}
+        export_formats:
+          type: array
+          description: "Download formats for this file, the same type as the upload first (D-33); always among contracts.EXPORT_FORMATS[source_type]"
+          items: {type: string, enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff]}
+        task_id: {type: [string, "null"], description: "History task code of this job (D-35); random, never the job id"}
     Highlight:
       type: object
       required: [finding_id, start, end, category, status]
@@ -56,6 +60,33 @@ components:
         redacted: {type: string}
         highlights_original: {type: array, items: {$ref: "#/components/schemas/Highlight"}}
         highlights_redacted: {type: array, items: {$ref: "#/components/schemas/Highlight"}}
+    PageView:
+      type: object
+      required: [number, width, height]
+      properties:
+        number: {type: integer, description: "1-based page of a PDF, or frame of a picture file"}
+        width: {type: number}
+        height: {type: number}
+    Box:
+      type: array
+      items: {type: number}
+      minItems: 4
+      maxItems: 4
+      description: "left, top, right, bottom in the page's units (points for PDF, pixels for pictures), from the top-left corner"
+    PageBox:
+      type: object
+      required: [finding_id, page, box]
+      properties:
+        finding_id: {type: string}
+        page: {type: integer}
+        box: {$ref: "#/components/schemas/Box"}
+    CoveredArea:
+      type: object
+      required: [area_id, page, box]
+      properties:
+        area_id: {type: string}
+        page: {type: integer}
+        box: {$ref: "#/components/schemas/Box"}
     VaultState: {type: string, enum: [not_set_up, locked, unlocked]}
     VaultStatus:
       type: object
@@ -89,7 +120,7 @@ components:
         task_id: {type: string, pattern: "^T-[0-9A-HJKMNP-TV-Z]{8}$", description: "Random task code, not the job id"}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
-        source: {type: string, enum: [txt, csv, docx, pdf, xlsx, paste]}
+        source: {type: string, enum: [txt, csv, docx, pdf, xlsx, json, image, paste]}
         state: {type: string, enum: [DRAFT, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED, DISCARDED]}
         gate: {$ref: "#/components/schemas/GateState"}
         entities: {type: integer, minimum: 0, description: "Items found, including items the reviewer added"}
@@ -100,7 +131,7 @@ components:
         added: {type: integer, minimum: 0}
         residual: {type: integer, minimum: 0, description: "Items the second check or the download re-scan still found"}
         downloads: {type: integer, minimum: 0}
-        last_format: {type: [string, "null"], enum: [txt, md, csv, docx, pdf, xlsx, null]}
+        last_format: {type: [string, "null"], enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff, null]}
         approved: {type: boolean}
         engine_version: {type: string}
     Preferences:
@@ -113,8 +144,8 @@ components:
         history_retention_days: {type: integer, minimum: 1, maximum: 365, default: 30}
         default_formats:
           type: object
-          description: "Download format chosen first for each file type; one of contracts.EXPORT_FORMATS[type]"
-          additionalProperties: {type: string, enum: [txt, md, csv, docx, pdf, xlsx]}
+          description: "Download format chosen first for each source type: same (the type of the file, the default) or one of contracts.EXPORT_FORMATS[type]"
+          additionalProperties: {type: string, enum: [same, md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff]}
     TestLabRun:
       type: object
       description: "Accuracy check on synthetic notes only (no patient data); scores as deid/evaluate.py"
@@ -163,12 +194,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status, engine_version, contract_version, models_verified]
+                required: [status, engine_version, contract_version, models_verified, text_recognition]
                 properties:
                   status: {type: string, enum: [ok, degraded]}
                   engine_version: {type: string}
                   contract_version: {type: string}
                   models_verified: {type: boolean}
+                  text_recognition: {type: boolean, description: "Pictures can be read (OCR installed); page downloads need it (contract 0.3.0)"}
   /jobs:
     post:
       summary: Upload a file and start processing (R2.2)
@@ -191,6 +223,7 @@ paths:
     get:
       summary: Job state and gate
       responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
     delete:
       summary: Discard the job and its in-memory data
@@ -202,21 +235,65 @@ paths:
       summary: Side-by-side panes (R2.3-R2.5)
       x-contains-phi: true
       responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200":
           description: OK
           content:
             application/json:
               schema:
                 type: object
-                required: [units]
+                required: [units, pages, page_boxes, areas]
                 properties:
                   units: {type: array, items: {$ref: "#/components/schemas/UnitView"}}
+                  pages: {type: array, items: {$ref: "#/components/schemas/PageView"}, description: "PDF and picture files only (contract 0.3.0)"}
+                  page_boxes: {type: array, items: {$ref: "#/components/schemas/PageBox"}, description: "Where each item is on its page"}
+                  areas: {type: array, items: {$ref: "#/components/schemas/CoveredArea"}, description: "Areas the reviewer covered by hand"}
+  /jobs/{job_id}/pages/{page}:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: string}}
+      - {name: page, in: path, required: true, schema: {type: integer, minimum: 1}}
+      - {name: version, in: query, required: false, schema: {type: string, enum: [original, shared], default: shared}}
+    get:
+      summary: "One page as a PNG: as uploaded, or as it will be shared (contract 0.3.0)"
+      x-contains-phi: true
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: PNG picture of the page, content: {image/png: {schema: {type: string, format: binary}}}}
+        "404": {$ref: "#/components/responses/Problem"}   # page_not_found, or a file without pages
+  /jobs/{job_id}/areas:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: "Cover an area of a page by hand (contract 0.3.0); painted over in every page download"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [page, box]
+              properties:
+                page: {type: integer, minimum: 1}
+                box: {$ref: "#/components/schemas/Box"}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_area
+  /jobs/{job_id}/areas/{area_id}:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: string}}
+      - {name: area_id, in: path, required: true, schema: {type: string}}
+    delete:
+      summary: Uncover an area the reviewer covered
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "404": {$ref: "#/components/responses/Problem"}   # area_not_found
   /jobs/{job_id}/findings/{finding_id}:
     parameters:
       - {name: job_id, in: path, required: true, schema: {type: string}}
       - {name: finding_id, in: path, required: true, schema: {type: string}}
     post:
-      summary: Resolve a finding (R2.6)
+      summary: Resolve a finding (R2.6), or take back an item the reviewer added (undo, contract 0.3.0)
       requestBody:
         required: true
         content:
@@ -225,8 +302,9 @@ paths:
               type: object
               required: [action]
               properties:
-                action: {type: string, enum: [remove, keep]}
+                action: {type: string, enum: [remove, keep, undo]}
       responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
   /jobs/{job_id}/findings:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
@@ -244,7 +322,12 @@ paths:
                 start: {type: integer}
                 end: {type: integer}
                 category: {type: string}
+                everywhere:
+                  type: boolean
+                  default: false
+                  description: "Also mark every other place in the file where the same words appear (contract 0.3.0)"
       responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
   /jobs/{job_id}/approve:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
@@ -260,6 +343,7 @@ paths:
               properties:
                 attestation: {type: boolean, const: true}
       responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Approved, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "409": {description: Not approvable, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /jobs/{job_id}/export:
@@ -274,18 +358,23 @@ paths:
               type: object
               required: [format]
               properties:
-                format: {type: string, enum: [txt, md, csv, docx, pdf, xlsx], description: "Allowed per source type: contracts.EXPORT_FORMATS (D-25); the first is the same type as the source"}
-                header: {type: boolean, default: false, description: "First line per R5.5; first paragraph in docx and pdf (422 with csv and xlsx)"}
+                format: {type: string, enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff], description: "One of the job's export_formats"}
+                header: {type: boolean, default: false, description: "First line per R5.5; md and txt only (422 otherwise)"}
       responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200":
           description: File bytes with a neutral Content-Disposition name (deidentified_YYYY-MM-DD_NNNN.ext)
           content:
             text/markdown: {schema: {type: string}}
             text/plain: {schema: {type: string}}
             text/csv: {schema: {type: string}}
-            application/vnd.openxmlformats-officedocument.wordprocessingml.document: {schema: {type: string, format: binary}}
-            application/pdf: {schema: {type: string, format: binary}}
             application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {schema: {type: string, format: binary}}
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document: {schema: {type: string, format: binary}}
+            application/json: {schema: {type: string}}
+            application/pdf: {schema: {type: string, format: binary}}
+            image/png: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/tiff: {schema: {type: string, format: binary}}
         "409":
           description: >
             Re-scan found an identifier (code export_blocked). Text the reviewer kept is not a finding (D-25). No bytes are returned. The job, whether
@@ -302,12 +391,14 @@ paths:
       summary: Report JSON (contracts/schemas/report.schema.json); detailed variant contains PHI
       x-contains-phi-when: variant=detailed
       responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: OK, content: {application/json: {schema: {$ref: "../schemas/report.schema.json"}}}}
   /jobs/{job_id}/report.pdf:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
     get:
       summary: Summary report as a PDF (R6.2); never the detailed variant, so it carries no PHI
       responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200":
           description: PDF bytes with a neutral Content-Disposition name (report_YYYY-MM-DD_NNNN.pdf)
           content:
@@ -340,6 +431,40 @@ paths:
                   restored: {type: integer}
                   unknown_tokens: {type: array, items: {type: string}}
         "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /restore/file:
+    post:
+      summary: >
+        Restore names in a file (contract 0.4.0, D-33): the same type of file comes back with every
+        known code replaced. Text, Markdown, CSV, JSON, Word and Excel keep their content and layout;
+        PDF and pictures are read with OCR and come back as pictures of the pages. Requires the PIN
+        (desktop) or the Re-identifier role (server). Nothing is written to disk.
+      x-contains-phi: true
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary, description: ".txt .md .csv .json .docx .xlsx .pdf .png .jpg .jpeg .tif .tiff"}
+                pin: {type: string, description: "Desktop mode only"}
+      responses:
+        "200":
+          description: >
+            The restored file with a neutral Content-Disposition name (restored_YYYY-MM-DD_NNNN.ext,
+            the upload's type; a picture with several pages comes back as .tiff)
+          headers:
+            X-Restored-Count: {schema: {type: integer}, description: "Codes replaced"}
+            X-Unknown-Count: {schema: {type: integer}, description: "Codes not on this computer, left as they are"}
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "413": {description: File too large (file_too_large), content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "415": {description: Not a type that can be restored (restore_type), content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "422": {description: "File could not be read (restore_unreadable), or a PDF or picture without text recognition (needs_ocr)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /vault:
     get:

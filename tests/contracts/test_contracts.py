@@ -215,18 +215,30 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.4.0"
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.5.0"   # 0.5.0: the two lines joined (D-40)
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
 def test_r5_2_d25_default_download_is_the_same_type_as_the_source():
-    assert set(contracts.EXPORT_FORMATS) == {"txt", "docx", "pdf", "csv", "xlsx"}
+    assert set(contracts.EXPORT_FORMATS) == {"txt", "docx", "pdf", "csv", "xlsx", "json", "image"}
     for source_type, formats in contracts.EXPORT_FORMATS.items():
-        assert formats[0] == source_type                                  # default: same type in, same type out
+        if source_type != "image":                                        # a picture: its own type, png, jpg or tiff
+            assert formats[0] == source_type                              # default: same type in, same type out
         assert len(set(formats)) == len(formats)
+    assert contracts.EXPORT_FORMATS["image"][:3] == ("png", "jpg", "tiff")
     assert contracts.EXPORT_FORMATS["csv"] == ("csv",)                     # CSV keeps exactly the source columns
-    for source_type in ("txt", "docx", "pdf", "xlsx"):
+    for source_type in ("txt", "docx", "pdf", "xlsx", "json", "image"):
         assert "csv" not in contracts.EXPORT_FORMATS[source_type]
+
+
+def test_d40_the_engine_service_offers_only_formats_the_contract_lists():
+    from app.engine import registry
+    assert set(registry.EXPORT_FORMATS) == set(contracts.EXPORT_FORMATS)
+    for source_type, formats in registry.EXPORT_FORMATS.items():
+        assert set(formats) == set(contracts.EXPORT_FORMATS[source_type]), source_type
+    for kind, formats in registry.FORMATS_BY_KIND.items():
+        assert formats[0] == kind                                         # D-33: the file's own type first
+        assert set(formats) <= set(contracts.EXPORT_FORMATS[registry.SOURCE_TYPES[kind]])
 
 
 def test_r5_2_d25_api_lists_every_download_format_and_its_media_type():
@@ -241,8 +253,8 @@ def test_r5_2_d25_api_lists_every_download_format_and_its_media_type():
 def test_r5_4_d25_rescan_takes_the_result_so_kept_text_is_permitted():
     import inspect
     params = inspect.signature(PrivacyEngine.rescan_export).parameters
-    assert list(params) == ["self", "data", "result"]
-    assert params["result"].default is None
+    assert list(params) == ["self", "data", "result", "table"]            # table: a sheet read back as CSV (D-27)
+    assert params["result"].default is None and params["table"].default is None
 
 
 def test_r5_2_d25_export_not_possible_is_a_value_error_the_service_can_tell_apart():
@@ -250,7 +262,7 @@ def test_r5_2_d25_export_not_possible_is_a_value_error_the_service_can_tell_apar
     assert contracts.ExportNotPossible is not ValueError
 
 
-# -- contract 0.4.0: Excel files, task history, preferences, Test lab (D-27, D-29) --
+# -- contract 0.4.0: Excel files, task history, preferences, Test lab (D-35, D-37) --
 def _record(**changes):
     record = {"task_id": "T-7K3Q9FA2", "created_at": "2026-11-25T22:00:00+00:00",
               "updated_at": "2026-11-25T22:05:00+00:00", "source": "xlsx", "state": "EXPORTED", "gate": "PASS",
@@ -269,8 +281,7 @@ def test_xlsx_is_a_source_type_with_an_xlsx_download_first():
 
 def test_an_xlsx_cell_locator_needs_its_sheet_row_and_column():
     from contracts import CanonicalDocument, ContentUnit, Locator
-    good = CanonicalDocument("j", "xlsx", "0" * 64, [ContentUnit("u1", "x", Locator("xlsx_cell", part="sheet1",
-                                                                                       table=0, row=0, col=0))])
+    good = CanonicalDocument("j", "xlsx", "0" * 64, [ContentUnit("u1", "x", Locator("xlsx_cell", table=0, row=0, col=0))])
     bad = CanonicalDocument("j", "xlsx", "0" * 64, [ContentUnit("u1", "x", Locator("xlsx_cell", row=0, col=0))])
     assert good.validate() == [] and bad.validate()
 
@@ -300,8 +311,10 @@ def test_history_and_preferences_routes_are_in_the_api():
 def test_preferences_are_validated_and_completed():
     prefs = contracts.validate_preferences({"language": "zh-CN", "default_formats": {"docx": "md"}})
     assert prefs["language"] == "zh-CN" and prefs["default_formats"]["docx"] == "md"
-    assert prefs["default_formats"]["pdf"] == "pdf" and prefs["history_retention_days"] == 30
-    for bad in ({"language": "fr"}, {"default_formats": {"csv": "docx"}}, {"history_retention_days": 0},
+    assert prefs["default_formats"]["pdf"] == "same" and prefs["history_retention_days"] == 30   # same: the file's type
+    assert contracts.validate_preferences({"default_formats": {"image": "pdf"}})["default_formats"]["image"] == "pdf"
+    for bad in ({"language": "fr"}, {"default_formats": {"csv": "docx"}}, {"default_formats": {"gif": "same"}},
+                {"history_retention_days": 0},
                 {"history_retention_days": True}, {"clipboard_warning": "no"}, {"theme": "dark"}):
         with pytest.raises(ValueError):
             contracts.validate_preferences(bad)
