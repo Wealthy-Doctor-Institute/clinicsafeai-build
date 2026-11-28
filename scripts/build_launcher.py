@@ -4,6 +4,7 @@
     python scripts/build_launcher.py --models models     # also copy the checked model folder next to the app
     python scripts/build_launcher.py --zip               # and pack dist/ClinicSafeAI-<system>.zip for hand-over
     python scripts/build_launcher.py --tesseract "C:\\Program Files\\Tesseract-OCR"   # Windows: bundle text recognition
+    python scripts/build_launcher.py --tesseract "$(brew --prefix)"                  # macOS: the same, from Homebrew
 
 Needs requirements-build.txt and the review screen built (cd app/ui && npm ci && npm run build).
 Build on the system the app is for: PyInstaller does not cross-build (Windows on Windows, macOS on
@@ -13,12 +14,17 @@ same way the app checks it at start-up.
 Text recognition (D-32): on Windows, --tesseract copies the Tesseract program, its DLLs, the
 English language data and the output settings into a `tesseract` folder next to ClinicSafeAI.exe,
 where documents/ocr.py looks first; scripts/windows_signing.py then signs those files with the
-rest. On macOS the app uses Tesseract installed with Homebrew (brew install tesseract).
+rest. On macOS, --tesseract takes the Homebrew folder (brew --prefix, after brew install
+tesseract): the program is handed to PyInstaller, which collects the libraries it needs, points
+them at the copies inside the app and signs them with the rest of the app; the English data, the
+output settings and the licences go into the app's `tesseract` folder (D-40). A Mac app built
+without --tesseract uses a Tesseract installed with Homebrew on that Mac, when there is one.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import platform
 import shutil
 import subprocess
@@ -54,7 +60,8 @@ def review_screen_problem(ui: Path = UI) -> str | None:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--models", help="model folder with MANIFEST.json to place next to the app")
-    parser.add_argument("--tesseract", help="Windows: Tesseract folder (tesseract.exe, DLLs, tessdata) to bundle")
+    parser.add_argument("--tesseract", help="text recognition to bundle: on Windows the Tesseract folder "
+                        "(tesseract.exe, DLLs, tessdata), on macOS the Homebrew folder (brew --prefix)")
     parser.add_argument("--zip", action="store_true", help="pack the app (and models) into one zip file")
     parser.add_argument("--zip-only", action="store_true",
                         help="only pack an app built before (after signing it: scripts/windows_signing.py)")
@@ -75,8 +82,11 @@ def main(argv=None) -> int:
         if problem:
             print(problem, file=sys.stderr)
             return 2
+    env = dict(os.environ)
+    if args.tesseract and sys.platform == "darwin":
+        env.update(stage_mac_tesseract(Path(args.tesseract), ROOT / "build" / "tesseract-macos"))
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", str(DIST),
-                    "--workpath", str(ROOT / "build" / "pyinstaller"), str(SPEC)], check=True, cwd=ROOT)
+                    "--workpath", str(ROOT / "build" / "pyinstaller"), str(SPEC)], check=True, cwd=ROOT, env=env)
 
     app = DIST / ("ClinicSafeAI.app" if sys.platform == "darwin" else "ClinicSafeAI")
     folder = DIST if sys.platform == "darwin" else app            # where the models folder goes
@@ -85,9 +95,15 @@ def main(argv=None) -> int:
         shutil.rmtree(target, ignore_errors=True)
         shutil.copytree(args.models, target, ignore=shutil.ignore_patterns(".cache", "*.lock"))
         _check_models(target)
-    if args.tesseract:
+    if args.tesseract and sys.platform == "win32":
         copied = bundle_tesseract(Path(args.tesseract), app / "tesseract")
         print(f"Text recognition bundled: {copied} files in {app / 'tesseract'}")
+    if args.tesseract and sys.platform == "darwin":
+        inside = app / "Contents" / "Frameworks" / "tesseract" / "tesseract"
+        if not inside.is_file():
+            print(f"Text recognition is not in the app ({inside} is missing).", file=sys.stderr)
+            return 2
+        print(f"Text recognition bundled: {inside}")
     print(f"Built {app}")
     if args.zip:
         return _pack(app, bool(args.models))
@@ -99,16 +115,53 @@ NOTICE = """Tesseract OCR (https://github.com/tesseract-ocr/tesseract), Apache L
 Bundled with ClinicSafeAI to read text in pictures and scanned pages on this computer.
 Only the program, its libraries, the English language data and the output settings are included.
 """
+MAC_NOTICE = """The libraries are the ones Homebrew installs for Tesseract (Leptonica and the picture and
+compression libraries it uses), each under its own open-source licence.
+"""
+
+
+MAC_NEEDS = ("bin/tesseract", "share/tessdata/eng.traineddata", "share/tessdata/configs/tsv")
+MAC_LICENCES = (("opt/tesseract/LICENSE", "LICENSE-tesseract.txt"),
+                ("opt/leptonica/leptonica-license.txt", "LICENSE-leptonica.txt"))
 
 
 def tesseract_problem(folder: Path) -> str | None:
     """Why `folder` cannot be bundled as the app's text recognition, or None."""
+    if sys.platform == "darwin":
+        for need in MAC_NEEDS:
+            if not (folder / need).is_file():
+                return (f"{folder} has no {need}: point --tesseract at the Homebrew folder "
+                        "(brew --prefix) after brew install tesseract.")
+        return None
     if sys.platform != "win32":
-        return "--tesseract is for Windows builds; on macOS install Tesseract with Homebrew (brew install tesseract)."
+        return "--tesseract is for Windows and macOS builds."
     for need in ("tesseract.exe", "tessdata/eng.traineddata", "tessdata/configs/tsv"):
         if not (folder / need).is_file():
             return f"{folder} has no {need}: point --tesseract at a Tesseract 5 installation folder."
     return None
+
+
+def stage_mac_tesseract(prefix: Path, stage: Path) -> dict[str, str]:
+    """macOS: what app/launcher/clinicsafeai.spec needs to put text recognition inside the app.
+
+    The program stays where Homebrew keeps it, so PyInstaller follows its library references,
+    copies those libraries into the app, points the program at the copies and signs them. The
+    English data, the output settings and the licences are copied to `stage`; training tools and
+    other languages are left out. Returns the two environment variables the spec reads."""
+    shutil.rmtree(stage, ignore_errors=True)
+    (stage / "tessdata" / "configs").mkdir(parents=True)
+    share = prefix / "share" / "tessdata"
+    for name in TESSDATA:
+        if (share / name).is_file():
+            shutil.copy2(share / name, stage / "tessdata" / name)
+    for path in sorted(p for p in (share / "configs").iterdir() if p.is_file()):
+        shutil.copy2(path, stage / "tessdata" / "configs" / path.name)
+    for source, name in MAC_LICENCES:
+        if (prefix / source).is_file():
+            shutil.copy2(prefix / source, stage / name)
+    (stage / "NOTICE.txt").write_text(NOTICE + MAC_NOTICE, encoding="utf-8")
+    return {"CLINICSAFEAI_TESSERACT_PROGRAM": str((prefix / "bin" / "tesseract").resolve()),
+            "CLINICSAFEAI_TESSERACT_DATA": str(stage)}
 
 
 def bundle_tesseract(source: Path, target: Path) -> int:

@@ -61,6 +61,47 @@ def test_d32_tesseract_is_bundled_without_training_tools_or_other_languages(tmp_
     assert "tessdata/configs/tsv" in build_launcher.tesseract_problem(folder)
 
 
-def test_d32_tesseract_is_not_bundled_on_macos(tmp_path, monkeypatch):
+def _homebrew(tmp_path):
+    prefix = tmp_path / "homebrew"
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / "share" / "tessdata" / "configs").mkdir(parents=True)
+    (prefix / "Cellar" / "tesseract" / "5.5.1" / "bin").mkdir(parents=True)
+    program = prefix / "Cellar" / "tesseract" / "5.5.1" / "bin" / "tesseract"
+    program.write_bytes(b"synthetic")
+    (prefix / "bin" / "tesseract").symlink_to(program)
+    for name in ("eng.traineddata", "osd.traineddata", "snum.traineddata", "pdf.ttf", "configs/tsv", "configs/hocr"):
+        (prefix / "share" / "tessdata" / name).write_bytes(b"synthetic")
+    (prefix / "opt" / "tesseract").mkdir(parents=True)
+    (prefix / "opt" / "tesseract" / "LICENSE").write_text("Apache License 2.0\n")
+    (prefix / "opt" / "leptonica").mkdir(parents=True)
+    (prefix / "opt" / "leptonica" / "leptonica-license.txt").write_text("BSD 2-clause\n")
+    return prefix, program
+
+
+def test_d40_text_recognition_is_staged_for_the_mac_app_from_homebrew(tmp_path, monkeypatch):
+    """The Mac app carries its own text recognition (D-40): a physician has no Homebrew. The program
+    is taken where Homebrew keeps it, so PyInstaller collects and re-signs its libraries; the
+    English data, the output settings and the licences are staged for the app's `tesseract` folder."""
+    prefix, program = _homebrew(tmp_path)
     monkeypatch.setattr(build_launcher.sys, "platform", "darwin")
-    assert "Homebrew" in build_launcher.tesseract_problem(_tesseract(tmp_path))
+    assert build_launcher.tesseract_problem(prefix) is None
+    stage = tmp_path / "stage"
+    env = build_launcher.stage_mac_tesseract(prefix, stage)
+    assert env == {"CLINICSAFEAI_TESSERACT_PROGRAM": str(program.resolve()),
+                   "CLINICSAFEAI_TESSERACT_DATA": str(stage)}
+    names = sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file())
+    assert names == ["LICENSE-leptonica.txt", "LICENSE-tesseract.txt", "NOTICE.txt", "tessdata/configs/hocr",
+                     "tessdata/configs/tsv", "tessdata/eng.traineddata", "tessdata/osd.traineddata"]
+    (prefix / "share" / "tessdata" / "eng.traineddata").unlink()
+    assert "share/tessdata/eng.traineddata" in build_launcher.tesseract_problem(prefix)
+
+
+def test_d40_text_recognition_is_bundled_only_on_windows_and_macos(tmp_path, monkeypatch):
+    monkeypatch.setattr(build_launcher.sys, "platform", "linux")
+    assert "Windows and macOS" in build_launcher.tesseract_problem(_tesseract(tmp_path))
+
+
+def test_d40_the_app_bundle_takes_its_version_and_text_recognition_from_the_build():
+    spec_text = (ROOT / "app" / "launcher" / "clinicsafeai.spec").read_text(encoding="utf-8")
+    assert "CLINICSAFEAI_TESSERACT_PROGRAM" in spec_text and "CLINICSAFEAI_TESSERACT_DATA" in spec_text
+    assert '"CFBundleShortVersionString": VERSION' in spec_text      # never a number typed by hand

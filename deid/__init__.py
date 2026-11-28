@@ -8,4 +8,4 @@ models.enforce_offline()       # before any model library is imported (invariant
 from .pipeline import DEFAULT_ENGINES, ENGINES, DeidConfig, Deidentifier, DeidResult, Span  # noqa: E402
 
 __all__ = ["DeidConfig", "Deidentifier", "DeidResult", "Span", "ENGINES", "DEFAULT_ENGINES"]
-__version__ = "1.2.0"
+__version__ = "1.3.0"
