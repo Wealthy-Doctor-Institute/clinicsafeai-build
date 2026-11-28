@@ -128,7 +128,7 @@ jobs:
           DEID_DEV_UNVERIFIED_MODELS: "1"
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
         run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-window" --window -- --rules-only --no-browser --close-after 5
-      - name: App window shows the review screen (WebView2 on Windows, WKWebView on macOS; D-27)
+      - name: App window shows the review screen (WebView2 on Windows, WKWebView on macOS; D-35)
         shell: bash
         env:
           DEID_DEV_UNVERIFIED_MODELS: "1"

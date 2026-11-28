@@ -1,4 +1,4 @@
-"""Rules gaps found by the held-out benchmark (deid/synth_holdout.py, D-28; R2.4, R4.2).
+"""Rules gaps found by the held-out benchmark (deid/synth_holdout.py, D-36; R2.4, R4.2).
 
 The original synthetic set (four templates) is at 100% strict recall; on eight new document styles
 the engine with the models missed 28 of 435 identifiers (seed 101) and 32 of 435 (seed 202). All of

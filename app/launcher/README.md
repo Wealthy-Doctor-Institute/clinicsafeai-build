@@ -52,7 +52,7 @@ with `--self-test-vault` (rules only, then with the verified models found next t
 closes the window,
 and uploads the app with its models folder for seven days.
 
-## Installers for clinics (D-26)
+## Installers for clinics (D-34)
 
 Physicians get one file and no terminal: `ClinicSafeAI-Setup-<version>.exe` (Windows) or
 `ClinicSafeAI-<version>.dmg` (macOS). Build them on the matching system after the app:

@@ -1,6 +1,6 @@
 # Accuracy comparison: ClinicSafeAI engine against a rules + Presidio + spaCy-small baseline
 
-Decision D-28. Synthetic notes only. Raw numbers: `compare_baseline.json`; script: `compare_baseline.py`.
+Decision D-36. Synthetic notes only. Raw numbers: `compare_baseline.json`; script: `compare_baseline.py`.
 
 ## What was compared
 
@@ -23,7 +23,7 @@ character is replaced; titles and credentials are not scored (D-23); state names
 | New styles (seed 101) | 435 | 100.0% | 98.1% | 85.5% | 82.4% | 63 |
 | New styles (seed 202) | 435 | 100.0% | 98.0% | 84.8% | 82.2% | 66 |
 
-Before the seven rules of D-28, our engine scored 93.6% (seed 101) and 92.6% (seed 202) on the new
+Before the seven rules of D-36, our engine scored 93.6% (seed 101) and 92.6% (seed 202) on the new
 styles; the reference set was already at 100%.
 
 Where the baseline misses most, recall by type on the three sets: street addresses 30%, 27%, 0%;

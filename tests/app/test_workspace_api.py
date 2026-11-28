@@ -1,4 +1,4 @@
-"""Task history, preferences and the Test lab (contract 0.4.0; D-27, D-29; invariant 3).
+"""Task history, preferences and the Test lab (contract 0.4.0; D-35, D-37; invariant 3).
 Synthetic data only."""
 
 import json

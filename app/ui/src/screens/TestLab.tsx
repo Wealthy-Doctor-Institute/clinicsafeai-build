@@ -6,7 +6,7 @@ import type { TestLabRun } from "../types.ts";
 
 const pct = (x: number) => `${(100 * x).toFixed(1)}%`;
 
-/** Test lab (contract 0.4.0, D-29): the shipped detectors on synthetic notes with known answers. */
+/** Test lab (contract 0.4.0, D-37): the shipped detectors on synthetic notes with known answers. */
 export function TestLab() {
   const { t, language } = useT();
   const [corpus, setCorpus] = useState<"holdout" | "original">("holdout");

@@ -1,6 +1,6 @@
 name: installers
 
-# Production release of the clinic installers (spec R1.1, R1.4, R1.5; decisions D-26, D-31):
+# Production release of the clinic installers (spec R1.1, R1.4, R1.5; decisions D-34, D-39):
 # ClinicSafeAI-Setup-<v>.exe for Windows and ClinicSafeAI-<v>.dmg for macOS (Apple silicon), each
 # with the SHA-256-checked models inside. Nothing reaches a release unless, on both systems:
 #   1. lint, every Python test and the screen unit tests pass;
@@ -141,7 +141,7 @@ jobs:
           python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-installed" --app "$RUNNER_TEMP/Applications/ClinicSafeAI.app/Contents/MacOS/ClinicSafeAI" -- --self-test-vault
 
       # 4. The installed app: its window and every file type with the models
-      - name: Installed app opens its own window with the review screen (D-27)
+      - name: Installed app opens its own window with the review screen (D-35)
         shell: bash
         env:
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"

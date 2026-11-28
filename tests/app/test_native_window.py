@@ -1,4 +1,4 @@
-"""The app window (app/launcher/native.py, D-27; R1.1, R1.2; invariant 9). A stand-in for pywebview
+"""The app window (app/launcher/native.py, D-35; R1.1, R1.2; invariant 9). A stand-in for pywebview
 is used, so no window opens. Synthetic data only."""
 
 import base64

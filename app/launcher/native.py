@@ -1,4 +1,4 @@
-"""The desktop window (D-27): ClinicSafeAI in a window of its own, not a browser tab.
+"""The desktop window (D-35): ClinicSafeAI in a window of its own, not a browser tab.
 
 pywebview shows the review screen in the system's own web view: WebView2 (Microsoft Edge) on
 Windows, WKWebView on macOS. The window opens at once with a start-up page, the engine starts in

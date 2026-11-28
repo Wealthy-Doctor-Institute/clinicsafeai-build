@@ -232,7 +232,7 @@ try {
   assert.ok(!pasted.join(" ").includes("Delgado") && !pasted.join(" ").includes("7731904"), "pasted text is checked");
   await shot(page, "pasted");
 
-  // History: facts only, filters, details and the audit report (D-27).
+  // History: facts only, filters, details and the audit report (D-35).
   await nav.getByRole("button", { name: "History" }).click();
   await page.locator("table.data tbody tr").first().waitFor();
   const historyText = await page.locator(".page").innerText();

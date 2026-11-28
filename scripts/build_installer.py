@@ -1,4 +1,4 @@
-"""Build the one-file installer for this system (spec R1.1, R1.4, R1.5; decision D-26).
+"""Build the one-file installer for this system (spec R1.1, R1.4, R1.5; decision D-34).
 
     python scripts/build_launcher.py --models models      # first: the app with its checked models
     python scripts/build_installer.py                      # then: the installer in dist/installer/

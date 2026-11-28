@@ -1,4 +1,4 @@
-"""One-click launcher (MVP plan: one-click launcher; spec R1.1-R1.3, R1.6; D-27).
+"""One-click launcher (MVP plan: one-click launcher; spec R1.1-R1.3, R1.6; D-35).
 
 By default ClinicSafeAI opens in a window of its own (native.py: WebView2 on Windows, WKWebView on
 macOS). `--browser`, or a system without a usable web view, uses the Tk window that opens the

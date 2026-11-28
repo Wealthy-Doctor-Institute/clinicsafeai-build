@@ -1,4 +1,4 @@
-"""Task history and workstation preferences (contract 0.4.0, contracts/workspace.py; D-27).
+"""Task history and workstation preferences (contract 0.4.0, contracts/workspace.py; D-35).
 
 History holds facts about each task and never its content: a random task code, times, the source
 type, the state, counts by category and versions (invariant 3). Every record is checked against

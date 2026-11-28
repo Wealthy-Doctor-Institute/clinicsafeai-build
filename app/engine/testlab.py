@@ -1,4 +1,4 @@
-"""Test lab: the accuracy check a clinic can run itself (contract 0.4.0; D-29; R4.2, R6.3).
+"""Test lab: the accuracy check a clinic can run itself (contract 0.4.0; D-37; R4.2, R6.3).
 
 Runs the same detection, name linking and second check as a real file on synthetic notes with gold
 annotations (deid/synth.py, the set the engine was tuned on, and deid/synth_holdout.py, eight other
