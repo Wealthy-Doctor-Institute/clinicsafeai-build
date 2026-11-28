@@ -205,7 +205,10 @@ def main(argv=None) -> int:
             print("FAIL native window: pywebview is not available", file=report)
             return 1
         try:
-            return native.run_native(rules_only=args.rules_only, self_test=True, report=report)
+            # In the build workflow the check also takes a synthetic note through the screen in
+            # the window, which sets up records: never on a physician's computer.
+            return native.run_native(rules_only=args.rules_only, self_test=True, report=report,
+                                     flow=os.environ.get("CI") == "true")
         except RuntimeError as exc:
             print(f"FAIL native window: the web view did not start ({exc})", file=report)
             return 1

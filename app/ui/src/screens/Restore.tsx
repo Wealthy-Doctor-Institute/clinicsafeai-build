@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { api, ApiError, saveFile } from "../api.ts";
+import { copyText } from "../clipboard.ts";
 import type { RestoreResult, RestoredFile } from "../types.ts";
 
 const FILE_TYPES = ".txt,.md,.csv,.json,.docx,.xlsx,.pdf,.png,.jpg,.jpeg,.tif,.tiff";
@@ -27,8 +28,11 @@ export function Restore() {
     setSaved(null);
     try {
       const out = await api.restoreFile(file, pin);
-      await saveFile(out.name, out.blob);        // saved where the physician chooses
-      setSaved({ name: out.name, restored: out.restored, unknown: out.unknown });
+      if (await saveFile(out.name, out.blob)) {    // saved where the physician chooses
+        setSaved({ name: out.name, restored: out.restored, unknown: out.unknown });
+      } else {
+        setError("Not saved: the save window was closed. Press the button again to save the file.");
+      }
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Names could not be restored in this file. Please try again.");
     } finally {
@@ -115,7 +119,10 @@ export function Restore() {
           </p>
           <pre className="result" aria-live="polite">{result.text}</pre>
           <div className="actions">
-            <button onClick={async () => { await navigator.clipboard.writeText(result.text); setCopied(true); }}>Copy</button>
+            <button onClick={async () => {
+              if (await copyText(result.text)) setCopied(true);
+              else setError("Copying is not available here. Select the text above and copy it yourself.");
+            }}>Copy</button>
             {copied && (
               <span className="muted small">
                 Copied with real patient details. Windows clipboard history (Win + V) and cloud clipboard sync keep

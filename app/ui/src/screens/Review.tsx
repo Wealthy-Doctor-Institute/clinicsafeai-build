@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 
 import { api, ApiError, saveFile } from "../api.ts";
+import { copyText } from "../clipboard.ts";
 import { Marked } from "../components/Marked.tsx";
 import { PageView } from "../components/PageView.tsx";
 import { ReportView } from "../components/ReportView.tsx";
@@ -10,6 +11,8 @@ import {
 } from "../labels.ts";
 import { sliceCodePoints, trimSelection, utf16ToCodePoints } from "../text.ts";
 import type { Box, CoveredArea, Highlight, Job, PageBox, PageInfo, Report, UnitView } from "../types.ts";
+
+const NOT_SAVED = "Not saved: the save window was closed. Press the button again to save the file.";
 
 interface Props {
   jobId: string;
@@ -299,8 +302,8 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
 
   const download = () => run(async () => {
     const { name, blob } = await api.export(jobId, format, header && TEXT_ONLY.includes(format));
-    await saveFile(name, blob);
-    setNotice(`Saved as ${name}. Upload this file to your AI service.`);
+    const saved = await saveFile(name, blob);
+    setNotice(saved ? `Saved as ${name}. Upload this file to your AI service.` : NOT_SAVED);
     apply(await api.job(jobId));
   });
 
@@ -310,13 +313,13 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
 
   const reportPdf = () => run(async () => {
     const { name, blob } = await api.reportPdf(jobId);
-    await saveFile(name, blob);
-    setNotice(`Report saved as ${name}. It contains no patient details.`);
+    const saved = await saveFile(name, blob);
+    setNotice(saved ? `Report saved as ${name}. It contains no patient details.` : NOT_SAVED);
   });
 
   const copy = () => run(async () => {
     const { blob } = await api.export(jobId, format === "csv" ? "csv" : "txt");   // pictures are copied as text
-    await navigator.clipboard.writeText(await blob.text());
+    if (!(await copyText(await blob.text()))) throw new ApiError("Copying is not available here. Use Download instead.", "copy_failed", 0);
     setNotice(session.clipboardNoteSeen || !clipboardWarning ? "Copied." :
       "Copied. Your computer may keep a clipboard history or sync it to other devices; clear it when you are done.");
     onSession({ clipboardNoteSeen: true });

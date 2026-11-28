@@ -3,6 +3,7 @@
 // in sessionStorage (this tab only) so a reload keeps working; it is not patient data.
 // Responses marked x-contains-phi (/view, /restore, /restore/file) are held in component state only:
 // never in storage, logs or caches.
+import { saveThroughWindow, type WindowBridge } from "./desktop.ts";
 import type {
   Box, DeletedCounts, Health, HistoryRecord, Job, Preferences, Problem, Report, RestoreResult, RestoredFile,
   TestLabRun, VaultStatus, View,
@@ -85,18 +86,19 @@ const download = async (res: Response, fallback: string) => {
   return { name, blob: await res.blob() };
 };
 
-interface NativeBridge {
-  save_file: (name: string, base64: string) => Promise<{ saved: boolean; error?: string }>;
-}
+type DesktopWindow = { api?: Partial<WindowBridge> };
 
 /** The desktop window (app/launcher/native.py) offers a "Save as" dialog of the system; a browser
  * tab downloads to its usual folder. The bytes are the approved, re-checked download only. */
-function nativeBridge(): NativeBridge | null {
-  const bridge = (window as unknown as { pywebview?: { api?: Partial<NativeBridge> } }).pywebview?.api;
-  return bridge && typeof bridge.save_file === "function" ? (bridge as NativeBridge) : null;
+const desktopWindow = (): DesktopWindow | null =>
+  (window as unknown as { pywebview?: DesktopWindow }).pywebview ?? null;
+
+function nativeBridge(): WindowBridge | null {
+  const bridge = desktopWindow()?.api;
+  return bridge && typeof bridge.save_file === "function" ? (bridge as WindowBridge) : null;
 }
 
-export const inDesktopWindow = () => nativeBridge() !== null;
+export const inDesktopWindow = () => desktopWindow() !== null;
 
 async function toBase64(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -110,10 +112,13 @@ async function toBase64(blob: Blob): Promise<string> {
 export async function saveFile(name: string, blob: Blob): Promise<boolean> {
   const bridge = nativeBridge();
   if (bridge) {
-    const answer = await bridge.save_file(name, await toBase64(blob));
+    const answer = await saveThroughWindow(bridge, name, await toBase64(blob));
     if (answer.error) throw new ApiError("The file could not be saved there. Please choose another folder.", "save_failed", 0);
     return answer.saved;
   }
+  // In the desktop window a link download is dropped without a word, so it is never tried there:
+  // a window without its save function says so instead of reporting a file that was not saved.
+  if (inDesktopWindow()) throw new ApiError("The file could not be saved. Close ClinicSafeAI, open it again and try once more.", "save_failed", 0);
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

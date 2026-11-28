@@ -2,6 +2,8 @@
 is used, so no window opens. Synthetic data only."""
 
 import base64
+import json
+import re
 import sys
 import types
 
@@ -24,14 +26,47 @@ class FakeWindow:
         self.scripts = []
         self.destroyed = False
         self.dialog_answer = None
-        self.events = types.SimpleNamespace(closed=FakeEvent())
+        self.drop_events = False
+        self.page_has_save = False               # pywebview's own api stays empty under the policy
+        self.events = types.SimpleNamespace(closed=FakeEvent(), loaded=FakeEvent())
 
     def load_url(self, url):
         self.loaded.append(url)
+        self.page_has_save = False               # a new page
+        for handler in self.events.loaded:
+            handler()
 
     def evaluate_js(self, script):
+        # pywebview wraps this call in eval(); the screen's content security policy forbids eval,
+        # so in the real window it fails. The app must never depend on it (D-40).
+        raise RuntimeError("EvalError: 'unsafe-eval' is not an allowed source of script")
+
+    def run_js(self, script):
+        """Runs the script as it is. Answers as WebView2 does: the value as JSON text."""
         self.scripts.append(script)
-        return "Set up ClinicSafeAI" if "querySelector('h1')" in script else None
+        if "querySelector('h1')" in script:
+            return json.dumps("Set up ClinicSafeAI")
+        if "navigator.clipboard" in script:
+            return json.dumps("clipboard")
+        if "p.api.save_file = function" in script:              # the window gives the page its function
+            self.page_has_save = True
+            return json.dumps("ready")
+        if "typeof window.pywebview" in script:
+            return json.dumps("ready" if self.page_has_save else "")
+        if "pywebview.api.save_file" in script:                 # the page calls the bridge
+            if not self.page_has_save:
+                raise RuntimeError("TypeError: window.pywebview.api.save_file is not a function")
+            ticket = re.search(r"'(probe-[0-9a-f]+)'", script).group(1)
+            name = re.search(r"save_file\('([^']*)'", script).group(1)
+            self.kw["js_api"].save_file(name, "eA==", ticket)
+            return json.dumps("started")
+        if "__csaProbe" in script:
+            sent = [s for s in self.scripts if "clinicsafeai-saved" in s and "dispatchEvent" in s]
+            if not sent or self.drop_events:
+                return json.dumps("")
+            detail = re.search(r"detail: (\{.*?\})\}\)\)", sent[-1]).group(1)
+            return json.dumps(detail)
+        return None
 
     def destroy(self):
         self.destroyed = True
@@ -111,6 +146,69 @@ def test_the_window_self_test_checks_the_screen_and_the_bridge(fake_webview, mon
     assert native.run_native(self_test=True) == 0
     err = capsys.readouterr().err
     assert "ok   native window shows the review screen" in err and "ok   save bridge refuses" in err
+    assert "ok   the page reaches the save bridge and gets its answer" in err
+    assert "ok   the page can copy text" in err
+
+
+def test_d40_the_window_self_test_fails_when_the_answer_never_reaches_the_page(fake_webview, monkeypatch, capsys):
+    """The download in the app window: the page asks the bridge to save and must hear back. A
+    window where the answer is lost leaves the physician with a download that never finishes."""
+    monkeypatch.setattr(native, "prepare", lambda rules_only, status: FakeDesk())
+    monkeypatch.setattr(native, "ROUND_TRIP_SECONDS", 0.2)
+    original = fake_webview.create_window
+
+    def create_window(title, **kw):
+        window = original(title, **kw)
+        window.drop_events = True
+        return window
+
+    fake_webview.create_window = create_window
+    assert native.run_native(self_test=True) == 1
+    assert "FAIL the page reaches the save bridge and gets its answer" in capsys.readouterr().err
+
+
+def test_d40_the_window_gives_each_page_its_save_function(fake_webview, monkeypatch):
+    """pywebview builds window.pywebview.api.* with `new Function`, which the screen's content
+    security policy refuses, so the page has no save function and its download is dropped. The
+    window defines the function itself on every page load, as plain script, on the library's
+    message channel."""
+    monkeypatch.setattr(native, "prepare", lambda rules_only, status: FakeDesk())
+    assert native.run_native() == 0
+    window = fake_webview.windows[0]
+    injected = [s for s in window.scripts if "p.api.save_file = function" in s]
+    assert len(injected) == 1 and injected[0] == native.BRIDGE_SCRIPT
+    assert "_jsApiCallback('save_file', [name, data, ticket]" in native.BRIDGE_SCRIPT
+    assert "eval" not in native.BRIDGE_SCRIPT and "new Function" not in native.BRIDGE_SCRIPT
+
+
+def test_d40_the_bridge_answers_the_page_with_an_event_not_through_eval(tmp_path):
+    """pywebview returns a bridge call's value with evaluate_js, which is eval() in the page: the
+    screen's content security policy (script-src 'self') blocks it in WebView2 and WKWebView. The
+    answer is sent as an event, run as plain script, and carries the page's ticket."""
+    bridge = native.Bridge()
+    bridge.window = FakeWindow()
+    name = "deidentified_2026-11-27_0001.pdf"
+    bridge.window.dialog_answer = str(tmp_path / name)
+    assert bridge.save_file(name, base64.b64encode(b"approved bytes").decode(), "save-17-2") == {"saved": True}
+    script = bridge.window.scripts[-1]
+    assert script == ("window.dispatchEvent(new CustomEvent('clinicsafeai-saved', "
+                      '{detail: {"saved": true, "ticket": "save-17-2"}}))')
+    assert "eval" not in script and name not in script and str(tmp_path) not in script   # no path, no name
+
+
+@pytest.mark.parametrize("ticket", ["x'));alert(1);//", "a" * 65, "", 7, ["save-1-1"]])
+def test_d40_a_ticket_that_is_not_a_plain_code_is_never_put_in_a_script(tmp_path, ticket):
+    bridge = native.Bridge()
+    bridge.window = FakeWindow()
+    name = "deidentified_2026-11-27_0001.pdf"
+    bridge.window.dialog_answer = str(tmp_path / name)
+    assert bridge.save_file(name, "eA==", ticket) == {"saved": False, "error": "refused"}
+    assert bridge.window.scripts == [] and not (tmp_path / name).exists()
+
+
+def test_d40_the_window_never_uses_the_eval_based_call():
+    source = (native.__file__ and open(native.__file__, encoding="utf-8").read())
+    assert ".evaluate_js(" not in source
 
 
 @pytest.mark.parametrize("name", ["deidentified_2026-11-25_0001.docx", "report_2026-11-25_0002.pdf",
@@ -159,3 +257,69 @@ def test_r1_1_the_launcher_opens_the_window_and_falls_back_to_the_browser(monkey
     assert core.main([]) == 0 and calls[-1] == "browser"
     monkeypatch.setattr(native, "available", lambda: False)
     assert core.main([]) == 0 and calls[-1] == "browser"
+
+
+# --- the check inside the window (app/launcher/window_check.py, D-40) -----------------------------
+
+class FlowPage:
+    """Stands in for the screen: answers every step, and on Download asks the bridge where to save
+    and writes `content` there, as the page and the bridge do together in the real window."""
+
+    def __init__(self, bridge, content, saves=True):
+        self.bridge, self.content, self.saves = bridge, content, saves
+        self.scripts = []
+
+    def __call__(self, window, script):
+        self.scripts.append(script)
+        if '"Download for AI"' in script:
+            target = self.bridge._ask("deidentified_2026-11-27_0001.txt")
+            if target and self.saves:
+                with open(target, "w", encoding="utf-8") as out:
+                    out.write(self.content)
+            return "ok"
+        if "__csa.badge()" in script:
+            return "Approved" if any('"Approve"' in s for s in self.scripts) else "Ready to share"
+        if '"Not saved"' in script:
+            return "ok" if self.bridge._ask("x") is None else ""
+        return "ok"
+
+
+def _flow(content, saves=True):
+    from app.launcher import window_check
+
+    bridge = native.Bridge()
+    bridge.window = FakeWindow()
+    real = bridge._ask
+    page = FlowPage(bridge, content, saves)
+    results = window_check.run_flow(FakeWindow(), bridge, page, step_seconds=0.3)
+    assert bridge._ask == real                                    # the real dialog is put back
+    return results, page
+
+
+def test_d40_the_window_check_takes_a_synthetic_note_from_set_up_to_a_saved_download():
+    results, page = _flow("Patient: [PATIENT-ABC123]  MRN: [MRN-DEF456]\nSeen for gout.\n")
+    assert [ok for _, ok in results] == [True] * 6, results
+    assert results[3][0] == "window: Download asks where to save and the screen says it was saved"
+    typed = [s for s in page.scripts if "__csa.type(" in s]
+    assert any("Rosa Delgado" in s for s in typed)                # the synthetic note, nothing else
+
+
+def test_d40_the_window_check_fails_when_an_identifier_is_in_the_saved_file():
+    results, _ = _flow("Patient: Rosa Delgado  MRN: [MRN-DEF456]\n")
+    assert results[-1] == ("window: the saved file has codes in place of the identifiers", False)
+
+
+def test_d40_the_window_check_fails_when_the_download_never_reaches_the_disk():
+    """What the app window did before D-40: the screen said "Saved" and no file was written."""
+    results, _ = _flow("unused", saves=False)
+    assert results[-1] == ("window: the saved file has codes in place of the identifiers", False)
+
+
+def test_d40_the_window_check_runs_only_where_the_caller_says(fake_webview, monkeypatch):
+    from app.launcher import window_check
+
+    monkeypatch.setattr(native, "prepare", lambda rules_only, status: FakeDesk())
+    called = []
+    monkeypatch.setattr(window_check, "run_flow", lambda *a, **k: called.append(1) or [("window: x", True)])
+    assert native.run_native(self_test=True) == 0 and called == []          # a physician's computer
+    assert native.run_native(self_test=True, flow=True) == 0 and called == [1]   # the build workflow
