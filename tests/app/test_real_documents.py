@@ -8,7 +8,7 @@ import pytest
 from app.engine.jobs import JobStore
 from app.engine.main import default_registry
 from app.engine.registry import EXPORT_FORMATS
-from contracts import DocumentAdapter, ExportWriter
+from contracts import DocumentAdapter, ExportWriter, PageWriter
 from deid.vault.tokens import TOKEN_RE
 from tests.fixtures.synthetic import generate
 
@@ -31,13 +31,14 @@ def send(client, fixture, extension):
 
 def test_m2_default_registry_has_an_adapter_for_every_file_type_and_a_writer():
     registry = default_registry()
-    for extension, source_type in ((".txt", "txt"), (".csv", "csv"), (".docx", "docx"), (".pdf", "pdf"),
-                                   (".xlsx", "xlsx")):
+    for extension, source_type in ((".txt", "txt"), (".md", "txt"), (".csv", "csv"), (".docx", "docx"),
+                                   (".pdf", "pdf"), (".xlsx", "xlsx"), (".json", "json"), (".png", "image"),
+                                   (".jpg", "image"), (".jpeg", "image"), (".tif", "image"), (".tiff", "image")):
         adapter = registry.adapter_for("note" + extension.upper())
         assert isinstance(adapter, DocumentAdapter) and adapter.source_type == source_type
-    assert set(EXPORT_FORMATS) == {"txt", "csv", "docx", "pdf", "xlsx"}
-    assert isinstance(registry.writer, ExportWriter)
-    assert registry.adapter_for("scan.png") is None and registry.adapter_for("note.doc") is None
+    assert set(EXPORT_FORMATS) == {"txt", "csv", "docx", "pdf", "xlsx", "json", "image"}
+    assert isinstance(registry.writer, ExportWriter) and isinstance(registry.page_writer, PageWriter)
+    assert registry.adapter_for("note.doc") is None and registry.adapter_for("scan.gif") is None
 
 
 @pytest.mark.parametrize("make, extension, fmt", READY, ids=lambda value: getattr(value, "__name__", value))
@@ -76,8 +77,12 @@ def test_m2_hidden_word_content_is_shown_for_review_but_not_downloaded(client):
 
 @pytest.mark.parametrize("make, extension", [
     (generate.pdf_scanned, "pdf"), (generate.pdf_outlined_text, "pdf"), (generate.docx_with_embedded_object, "docx"),
+    (generate.png_scan, "png"),
 ], ids=lambda value: getattr(value, "__name__", value))
-def test_r3_7_files_with_unreadable_content_cannot_be_approved_or_downloaded(client, make, extension):
+def test_r3_7_files_with_unreadable_content_cannot_be_approved_or_downloaded(client, make, extension, monkeypatch):
+    from documents import ocr
+
+    monkeypatch.setattr(ocr, "available", lambda: False)     # no text recognition on this computer
     job = send(client, make(), extension).json()
     assert job["state"] == "BLOCKED" and job["gate"] == "BLOCK" and len(job["unsupported"]) == 1
     jid = job["job_id"]
@@ -86,9 +91,10 @@ def test_r3_7_files_with_unreadable_content_cannot_be_approved_or_downloaded(cli
 
 
 def test_r3_7_a_file_with_the_wrong_extension_is_blocked_not_guessed(client):
-    job = send(client, generate.txt_note(), "pdf").json()
-    assert job["state"] == "BLOCKED" and job["unit_count"] == 0
-    assert send(client, generate.txt_note(), "png").status_code == 415
+    for extension in ("pdf", "png", "xlsx", "docx"):
+        job = send(client, generate.txt_note(), extension).json()
+        assert job["state"] == "BLOCKED" and job["unit_count"] == 0, extension
+    assert send(client, generate.txt_note(), "gif").status_code == 415
 
 
 def test_sec3_audit_for_real_files_has_file_type_and_no_content(client, capsys):

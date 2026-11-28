@@ -2,7 +2,9 @@
 
 Each event is one JSON line on stdout. On Azure Container Apps, stdout is collected into
 the environment's Log Analytics workspace (table ContainerAppConsoleLogs_CL), which is
-access-controlled, retained per policy and queryable for audit review.
+access-controlled, retained per policy and queryable for audit review. The desktop app has no
+console (a windowed build sends stdout nowhere), so it also keeps every event in a file next to
+its vault: `keep_in_file`.
 
 PHI never enters an event: events are built only from an allow-list of fields whose
 values are identifiers of the workforce user, the session, counts, timings and
@@ -15,21 +17,27 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sys
 import uuid
 from datetime import datetime, timezone
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 _ALLOWED_FIELDS = {
     "event", "outcome", "reason", "user_id", "user_name", "roles", "session_id", "request_id",
     "mode", "engines", "threshold", "chars", "documents", "entities_found", "by_entity",
     "residual_findings", "detect_ms", "total_ms", "error_type", "fingerprints", "app_version",
-    "idle_minutes", "env", "gate", "gate_reasons", "review_items", "verify_engines", "approved", "needs_review",
+    "idle_minutes", "env", "gate", "gate_reasons", "review_items", "verify_engines", "approved", "passed_gate",
+    "needs_review",
     "acknowledged", "file_type", "engine_version", "models",
 }
+# "approved" records a reviewer's attestation (the desktop's approve call) and nothing else; a
+# count of files that passed the automated checks is "passed_gate".
 # Fields added for the desktop product take only values of a fixed shape, so free text (a file
 # name, a detected value) cannot be passed through them (SEC-3).
-_FILE_TYPES = {"txt", "csv", "docx", "pdf", "xlsx"}
+_FILE_TYPES = {"txt", "csv", "docx", "pdf", "xlsx", "json", "image"}
 _VERSION = re.compile(r"\d+\.\d+\.\d+(?:[.+-][0-9A-Za-z.]+)?")
 _MODEL_TEXT = re.compile(r"[A-Za-z0-9._/-]{1,120}")
 
@@ -38,6 +46,8 @@ EVENTS = {"session_start", "access_denied", "deidentify", "batch", "raw_view", "
           # engine service calls (spec section 10: one event per call)
           "health", "job_status", "job_deleted", "view", "decision", "finding_added", "approve",
           "report", "restore", "api_error",
+          # page downloads (contract 0.3.0): page pictures and the areas a reviewer covers
+          "page_view", "area_added", "area_removed",
           # vault calls (contract 0.2.0): no PIN, passphrase, token or value is ever a field
           "vault_status", "vault_setup", "vault_unlock", "vault_lock", "vault_pin", "vault_recover",
           "vault_retention", "patient_deleted",
@@ -64,6 +74,27 @@ if not _logger.handlers:
     _logger.addHandler(_h)
     _logger.setLevel(logging.INFO)
     _logger.propagate = False
+
+
+FILE_MAX_BYTES = 5 * 1024 * 1024
+FILE_BACKUPS = 20                    # about 100 MB of events before the oldest file is dropped
+
+
+def keep_in_file(path: Path) -> Path:
+    """Also append every event to `path` (JSON lines), rotated by size. The desktop app calls this
+    once the disk-encryption check has passed (invariant 4); events are PHI-free by construction,
+    and the folder is the user's own app-data folder. Calling it again for the same file is a no-op."""
+    path = Path(path).resolve()
+    for handler in _logger.handlers:
+        if isinstance(handler, RotatingFileHandler) and Path(handler.baseFilename) == path:
+            return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(path, maxBytes=FILE_MAX_BYTES, backupCount=FILE_BACKUPS, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    _logger.addHandler(handler)
+    if os.name == "posix":
+        os.chmod(path, 0o600)
+    return path
 
 
 def new_id() -> str:

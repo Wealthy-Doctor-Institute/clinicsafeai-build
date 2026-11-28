@@ -16,7 +16,7 @@ from .conftest import FILE_NAME, NOTE, PIN, REVIEW_NOTE, SEEDED, TOKEN, Referenc
 
 ROOT = Path(__file__).resolve().parents[2]
 JOB_KEYS = {"job_id", "state", "gate", "gate_reasons", "source_type", "unit_count", "unsupported", "warnings",
-            "task_id"}                  # task_id: contract 0.4.0
+            "export_formats", "task_id"}            # export_formats: D-33; task_id: D-35
 NEUTRAL = re.compile(r'attachment; filename="deidentified_\d{4}-\d{2}-\d{2}_(\d{4})\.(md|txt|csv)"')
 
 
@@ -68,7 +68,7 @@ def test_requests_for_another_host_name_are_refused(client):
 def test_health_reports_versions_and_unverified_models(client, make_client):
     body = client.get("/v1/health")
     assert body.json() == {"status": "degraded", "engine_version": __version__, "contract_version": CONTRACT_VERSION,
-                           "models_verified": False}
+                           "models_verified": False, "text_recognition": False}
     assert body.headers["cache-control"] == "no-store"
     ok = make_client(models_verified=lambda: True).get("/v1/health").json()
     assert ok["status"] == "ok" and ok["models_verified"] is True
@@ -81,6 +81,7 @@ def test_upload_creates_a_job_in_review_state(client):
     assert response.status_code == 201 and set(job) == JOB_KEYS
     assert (job["state"], job["gate"], job["gate_reasons"]) == ("NEEDS_REVIEW", "PASS", {})
     assert (job["source_type"], job["unit_count"], job["unsupported"]) == ("txt", 3, [])
+    assert job["export_formats"] == ["txt", "md"]            # its own type first (D-33)
     assert re.fullmatch(r"[0-9a-f]{32}", job["job_id"])
     assert client.get(f"/v1/jobs/{job['job_id']}").json() == job
     problem(client.get("/v1/jobs/unknown"), 404, "job_not_found")
@@ -251,7 +252,7 @@ def test_r5_2_export_format_rules(client):
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "csv"}), 422, "format_not_allowed")
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "docx"}), 422, "format_not_allowed")
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "xlsx"}), 422, "format_not_allowed")
-    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "exe"}), 422, "invalid_request")
+    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "rtf"}), 422, "invalid_request")
     assert client.get(f"/v1/jobs/{jid}").json()["state"] == "APPROVED"
 
 
@@ -375,9 +376,12 @@ def test_sec3_every_call_writes_one_phi_free_audit_event(client, vault, capsys):
     assert all(r["user_id"] == "local" and r["request_id"] for r in records)
     tokens = TOKEN_RE.findall(exported.text)
     assert tokens
+    # Request ids are random hex and timestamps are digits: either can contain a short value such
+    # as the PIN by chance, so the search covers every other field.
+    fields = json.dumps([{k: v for k, v in r.items() if k not in ("request_id", "ts")} for r in records])
     for raw in SEEDED + ["alicia", FILE_NAME, "gonzalez_maria", jid, item["finding_id"], TOKEN, PIN] + \
             [f"[{category}-{chars}]" for category, chars in tokens]:
-        assert raw not in out
+        assert raw not in fields
 
 
 # ------------------------------------------------------------------ invariants 4 and 8

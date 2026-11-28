@@ -22,6 +22,7 @@ import importlib.metadata
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 
 OFFLINE_ENV = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "OPENMED_OFFLINE": "1",
@@ -35,6 +36,19 @@ _registry: dict[str, dict] = {}
 
 class ModelIntegrityError(RuntimeError):
     """A model cannot be verified. The engine refuses to load it."""
+
+
+def dev_switch(name: str) -> bool:
+    """Whether the development switch `name` (DEID_DEV_*, set to "1") is honoured here. The one
+    rule for every switch: DEID_DEV_UNVERIFIED_MODELS (here), DEID_DEV_ALLOW_UNENCRYPTED_DISK and
+    DEID_DEV_MEMORY_KEYSTORE (app/engine).
+
+    A packaged app (PyInstaller sets sys.frozen) honours a switch only in the build workflow,
+    CI=true, the rule --self-test-vault already follows. On a physician's computer a leftover
+    variable must not turn off model verification, the disk-encryption check or the key store."""
+    if os.environ.get(name) != "1":
+        return False
+    return not getattr(sys, "frozen", False) or os.environ.get("CI") == "true"
 
 
 def enforce_offline() -> None:
@@ -152,7 +166,7 @@ def verify_spacy(name: str) -> dict:
                       if isinstance(e, dict) and e.get("package") == name), None)
     if entry is not None:
         _registry[key] = _check(_package_dir(name), entry)
-    elif os.getenv("DEID_DEV_UNVERIFIED_MODELS") == "1":
+    elif dev_switch("DEID_DEV_UNVERIFIED_MODELS"):
         try:
             version = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:

@@ -123,7 +123,10 @@ def test_m2_unreadable_content_blocks_release():
 
 
 @pytest.mark.parametrize("make", [generate.pdf_scanned, generate.pdf_outlined_text], ids=lambda make: make.__name__)
-def test_m2_scanned_pdf_pages_block_release(make):
+def test_m2_scanned_pdf_pages_block_release_without_text_recognition(make, monkeypatch):
+    from documents import ocr
+
+    monkeypatch.setattr(ocr, "available", lambda: False)
     result = reference_engine(PdfAdapter().read(make().data, "job-m2-scan"))
     assert result.gate == GateState.BLOCK.value and result.gate_reasons.get("unsupported_content") == 1
 

@@ -35,6 +35,7 @@ from spacy.lang.en.stop_words import STOP_WORDS
 from .models import verify_spacy
 from .names import COMMON_WORDS, NameIndex, promotable, relative_context
 from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer
+from .release import release_gate
 from .taxonomy import CLINICAL_TERMS, SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, to_canonical
 from .transform import Replacement, Transformer
 
@@ -71,7 +72,6 @@ _NAME_TYPES = {"PATIENT", "DOCTOR", "PERSON"}
 HIGH_RISK = {"PATIENT", "DOCTOR", "PERSON", "SSN", "MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE",
              "DEVICE", "VEHICLE", "ID", "EMAIL", "URL", "IP", "PHONE", "FAX", "DATE", "STREET",
              "CITY", "ZIP", "LOCATION", "HOSPITAL", "USERNAME", "BIOMETRIC"}
-BLOCK_REASONS = ("unsupported_content", "scanned_page", "detector_error", "timeout")   # R4.5
 _VARIATION = set(range(0xFE00, 0xFE10)) | {0x034F}
 _KEEP_TYPES = {"STATE", "COUNTRY", "PROFESSION"}
 # A field label in front of a value ("MRN: ", "Member ID: "). Never a URL scheme ("https:").
@@ -520,8 +520,8 @@ class Deidentifier:
 
     @staticmethod
     def release_gate(residual: list[dict], review: list[dict], blocks: dict[str, int] | None = None) -> dict:
-        """BLOCK on any blocking reason (R4.5: unsupported_content, scanned_page, detector_error,
-        timeout); REVIEW while verification findings or review items are outstanding; else PASS."""
+        """The gate dict of one note: reason counts from verification findings, review items and
+        blocks, and the status `deid.release.release_gate` decides from them."""
         reasons: dict[str, int] = {}
         for h in residual:
             key = f"residual_{h['verifier']}"
@@ -530,9 +530,7 @@ class Deidentifier:
             reasons[r["kind"]] = reasons.get(r["kind"], 0) + 1
         for key, count in (blocks or {}).items():
             reasons[key] = reasons.get(key, 0) + count
-        if blocks or any(key in BLOCK_REASONS for key in reasons):
-            return {"status": "BLOCK", "reasons": reasons}
-        return {"status": "REVIEW" if reasons else "PASS", "reasons": reasons}
+        return {"status": release_gate(reasons, blocks).value, "reasons": reasons}
 
     # -- orchestration -----------------------------------------------------------
     def process(self, text: str, group_id: str = "default", doc_id: str = "doc") -> DeidResult:

@@ -16,7 +16,7 @@
    - **Surrogate:** keyed, consistent replacements and a per-patient date shift. Requires an Expert Determination before external release.
    - **Tag:** every identifier becomes its type label.
 6. **Verify.** The output is re-scanned, ignoring inserted replacements: by the rules always, and by a verifier model from a different family than the detectors (`DEID_VERIFY_ENGINES`, default `openmed`).
-7. **Release gate.** PASS when verification finds nothing and there are no near misses. Otherwise REVIEW, with counts by reason. A REVIEW download needs the user's acknowledgment, and batch output separates `approved/` from `needs_review/`.
+7. **Release gate.** PASS when verification finds nothing and there are no near misses. Otherwise REVIEW, with counts by reason. A REVIEW download needs the user's acknowledgment, and batch output separates `passed_checks/` from `needs_review/`. Passing the checks is not an approval: nobody has reviewed those files.
 8. **Audit.** Each run records the gate result, reason counts, entity counts, timings and per-span engine evidence. It never records the text.
 
 ## What this prototype does not do

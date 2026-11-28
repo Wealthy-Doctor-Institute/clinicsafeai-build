@@ -30,8 +30,9 @@ from pathlib import Path
 from app.engine.desktop import StartError
 from app.launcher.core import APP_NAME, prepare
 
-# The only names the engine gives a download, a report or an audit report (invariant 9).
-NEUTRAL_NAME = re.compile(r"(?:deidentified|report|audit)_\d{4}-\d{2}-\d{2}_\d{4}\.(?:txt|md|csv|docx|pdf|xlsx|json)")
+# The only names the engine gives a download, a report, an audit report or a restored file (invariant 9).
+NEUTRAL_NAME = re.compile(r"(?:deidentified|report|audit|restored)_\d{4}-\d{2}-\d{2}_\d{4}"
+                          r"\.(?:txt|md|csv|docx|pdf|xlsx|json|png|jpg|tiff)")
 MAX_SAVE_BYTES = 256 * 1024 * 1024
 GUI = {"win32": "edgechromium", "darwin": "cocoa"}
 

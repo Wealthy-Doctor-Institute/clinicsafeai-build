@@ -1,11 +1,11 @@
 // Client for the local engine API (contracts/api/openapi.yaml, /v1). The per-launch token arrives in
 // the address fragment (#token=...), which browsers never send to a server. It is kept in memory and
 // in sessionStorage (this tab only) so a reload keeps working; it is not patient data.
-// Responses marked x-contains-phi (/view, /restore) are held in component state only: never in
-// storage, logs or caches.
+// Responses marked x-contains-phi (/view, /restore, /restore/file) are held in component state only:
+// never in storage, logs or caches.
 import type {
-  DeletedCounts, Health, HistoryRecord, Job, Preferences, Problem, Report, RestoreResult, TestLabRun, UnitView,
-  VaultStatus,
+  Box, DeletedCounts, Health, HistoryRecord, Job, Preferences, Problem, Report, RestoreResult, RestoredFile,
+  TestLabRun, VaultStatus, View,
 } from "./types.ts";
 
 const KEY = "clinicsafeai.token";
@@ -133,11 +133,17 @@ export const api = {
   },
   job: (id: string) => json<Job>(`/jobs/${encodeURIComponent(id)}`),
   discard: (id: string) => call(`/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  view: async (id: string) => (await json<{ units: UnitView[] }>(`/jobs/${encodeURIComponent(id)}/view`)).units,
-  decide: (id: string, findingId: string, action: "remove" | "keep") =>
+  view: (id: string) => json<View>(`/jobs/${encodeURIComponent(id)}/view`),
+  decide: (id: string, findingId: string, action: "remove" | "keep" | "undo") =>
     post<Job>(`/jobs/${encodeURIComponent(id)}/findings/${encodeURIComponent(findingId)}`, { action }),
-  add: (id: string, unitId: string, start: number, end: number, category: string) =>
-    post<Job>(`/jobs/${encodeURIComponent(id)}/findings`, { unit_id: unitId, start, end, category }),
+  add: (id: string, unitId: string, start: number, end: number, category: string, everywhere = false) =>
+    post<Job>(`/jobs/${encodeURIComponent(id)}/findings`, { unit_id: unitId, start, end, category, everywhere }),
+  /** One page as a picture: as uploaded or as it will be shared. Patient data: shown, never kept. */
+  page: async (id: string, page: number, version: "original" | "shared") =>
+    (await call(`/jobs/${encodeURIComponent(id)}/pages/${page}?version=${version}`)).blob(),
+  cover: (id: string, page: number, box: Box) => post<Job>(`/jobs/${encodeURIComponent(id)}/areas`, { page, box }),
+  uncover: async (id: string, areaId: string) =>
+    (await call(`/jobs/${encodeURIComponent(id)}/areas/${encodeURIComponent(areaId)}`, { method: "DELETE" })).json() as Promise<Job>,
   approve: (id: string) => post<Job>(`/jobs/${encodeURIComponent(id)}/approve`, { attestation: true }),
   /** The engine re-checks the file as written before it returns any bytes (R5.4). */
   export: async (id: string, format: string, header = false) =>
@@ -149,6 +155,16 @@ export const api = {
   report: (id: string) => json<Report>(`/jobs/${encodeURIComponent(id)}/report`),
   reportPdf: async (id: string) => download(await call(`/jobs/${encodeURIComponent(id)}/report.pdf`), "report.pdf"),
   restore: (text: string, pin: string) => post<RestoreResult>("/restore", { text, pin }),
+  /** The same type of file with the names put back (contract 0.4.0). */
+  restoreFile: async (file: File, pin: string): Promise<RestoredFile> => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("pin", pin);
+    const res = await call("/restore/file", { method: "POST", body: form });
+    const { name, blob } = await download(res, "restored");
+    return { name, blob, restored: Number(res.headers.get("X-Restored-Count") ?? 0),
+      unknown: Number(res.headers.get("X-Unknown-Count") ?? 0) };
+  },
   history: {
     list: (state?: string, q?: string) => {
       const params = new URLSearchParams();

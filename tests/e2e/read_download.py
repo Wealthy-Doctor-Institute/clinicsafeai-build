@@ -1,30 +1,34 @@
-"""Print the visible text of a downloaded .docx, .pdf or .xlsx, read with the upload adapters (D-25).
+"""Write the text of a download that is not plain text to the given file, for app/ui/e2e/formats.mjs
+to check that no gold value is left: a page download (.pdf, .png, .jpg, .tiff) is read with text
+recognition, a workbook (.xlsx) as each sheet's cells, a Word file (.docx) as its text. Synthetic
+data only.
 
-Used by app/ui/e2e/formats.mjs. Synthetic data only; prints to stdout and writes nothing.
-usage: python tests/e2e/read_download.py <file> <docx|pdf|xlsx>
+    python tests/e2e/read_download.py <download> <pdf|png|jpg|tiff|xlsx|docx> <out.txt>
 """
+from __future__ import annotations
 
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import re  # noqa: E402
+from documents.docx_writer import read_back_docx  # noqa: E402
+from documents.export import read_back_xlsx  # noqa: E402
+from documents.page_writer import PageDownloadWriter  # noqa: E402
 
-from documents import DocxAdapter, PdfAdapter, XlsxAdapter  # noqa: E402
 
-
-def main() -> None:
-    path, fmt = sys.argv[1], sys.argv[2]
-    adapter = {"docx": DocxAdapter(), "pdf": PdfAdapter(), "xlsx": XlsxAdapter()}[fmt]
-    doc = adapter.read(Path(path).read_bytes(), "download")
-    # An Excel download holds one kind of hidden text: its neutral sheet names (Sheet1, Sheet2...).
-    hidden = [u for u in doc.units if u.hidden
-              and not (fmt == "xlsx" and u.locator.field == "sheet_name" and re.fullmatch(r"Sheet\d{1,4}", u.text))]
-    if doc.unsupported or hidden:
-        sys.exit("the download holds content that cannot be checked")
-    sys.stdout.write("\n".join(u.text for u in doc.units if not u.hidden))
+def main(argv: list[str] | None = None) -> int:
+    source, fmt, out = argv if argv is not None else sys.argv[1:]
+    data = Path(source).read_bytes()
+    if fmt == "xlsx":
+        text = b"\n".join(piece for _, piece in read_back_xlsx(data))
+    elif fmt == "docx":
+        text = read_back_docx(data)[0][1]
+    else:
+        text = PageDownloadWriter().read_back(data, fmt)
+    Path(out).write_bytes(text)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -4,9 +4,11 @@ import { api, ApiError } from "../api.ts";
 import { useT, type Key } from "../i18n.ts";
 import type { Health, Preferences } from "../types.ts";
 
-/** Download formats by file type (contracts.EXPORT_FORMATS); the first is the same type as the file. */
+/** Download format chosen first, by source type: "same" is the type of the file (D-33), the others
+ * are among contracts.EXPORT_FORMATS for that type. */
 export const FORMAT_CHOICES: Record<string, string[]> = {
-  txt: ["txt", "md"], docx: ["docx", "md", "txt"], pdf: ["pdf", "md", "txt"], csv: ["csv"], xlsx: ["xlsx", "txt", "md"],
+  txt: ["same", "md", "txt"], docx: ["same", "md", "txt"], pdf: ["same", "md", "txt"], csv: ["same"],
+  xlsx: ["same", "md", "txt"], json: ["same", "md", "txt"], image: ["same", "pdf", "md", "txt"],
 };
 
 interface Props {
@@ -87,9 +89,10 @@ export function Workstation({ prefs, health, onChange }: Props) {
           {Object.entries(FORMAT_CHOICES).map(([source, choices]) => (
             <label key={source}>
               {t(`source.${source}` as Key)}
-              <select value={draft.default_formats[source] ?? choices[0]} disabled={choices.length < 2}
+              <select value={choices.includes(draft.default_formats[source]) ? draft.default_formats[source] : "same"}
+                disabled={choices.length < 2}
                 onChange={(e) => setDraft({ ...draft, default_formats: { ...draft.default_formats, [source]: e.target.value } })}>
-                {choices.map((c) => <option key={c} value={c}>.{c}</option>)}
+                {choices.map((c) => <option key={c} value={c}>{c === "same" ? t("prefs.same") : `.${c}`}</option>)}
               </select>
             </label>
           ))}

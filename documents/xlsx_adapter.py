@@ -1,21 +1,23 @@
-"""Excel (.xlsx) adapter (contract 0.4.0; R3.1, R3.3, R3.6, R3.7).
+"""Excel workbook (.xlsx) adapter (contract 0.3.0, decision D-32): standard library only, in memory.
 
-Reads the package with the standard library only (zipfile and ElementTree), in memory, like the
-Word adapter. Each cell of a visible sheet becomes a visible unit with its sheet (by position, never
-by name), row and column; a header row that names an identifier gives its column a category, as in
-CSV files (R3.3). A number shown as a date is read as the date it shows and classified as a date.
+Every cell with a value becomes a visible "xlsx_cell" unit: `table` is the sheet (0-based, in
+workbook order), `row` counts from the sheet's first row with a value (the header row is 0) and
+`col` is the column. A cell under a known header (MRN, DOB, Name, ...) is marked as that category,
+as in a CSV file (documents/csv_adapter.py). A date is shown as the date the spreadsheet shows, not
+as its serial number, so the date rule applies to it. Cells in hidden sheets, rows and columns are
+read like any other.
 
-Everything else that holds text becomes a hidden unit, checked but never downloaded: cells on hidden
-sheets, in hidden rows or columns, formulas, comments and their authors, sheet names, defined names,
-headers and footers, file properties, text in drawings, charts, tables and pivot caches, links to
-outside files. Macros, embedded objects, controls and unknown parts are listed as unsupported,
-which blocks release (fail closed).
+Hidden content: sheet names, defined names, formulas, comments and their authors, headers and
+footers, file properties, and the text of drawings, charts, tables and pivot caches. Text in
+pictures is read with OCR (documents/image_adapter.py). What a link shows, its tip, a picture's
+description and the account behind a threaded comment are hidden content too (D-40). Macros
+(VBA and Excel 4 macro sheets), embedded objects, ActiveX controls and password-protected files
+are unsupported, which blocks release.
 """
 
 from __future__ import annotations
 
 import io
-import posixpath
 import re
 import zipfile
 import zlib
@@ -24,57 +26,59 @@ from xml.etree import ElementTree as ET
 
 from contracts import CanonicalDocument, Locator
 
-from .csv_adapter import header_category
-from .docx_adapter import MAX_PART_BYTES, MAX_PARTS, MAX_TOTAL_BYTES, _attr, _local, _parse, _Reader, _Unreadable
+from .csv_adapter import MAX_CELLS, TOO_MANY_CELLS, header_category
+from .image_adapter import READABLE_PICTURES, read_embedded_picture
 from .inventory import (
-    EMBEDDED_OBJECT, IMAGES_NOT_INCLUDED, MACROS, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE, Inventory,
+    EMBEDDED_OBJECT, IMAGES_NOT_INCLUDED, MACROS, PICTURE_WORDS_UNCLEAR, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE,
+    Inventory,
 )
 
-HIDDEN_PARTS = ("This workbook has hidden sheets, rows or columns. They are checked, and they are left out of "
-                "the download.")
-_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".emf", ".wmf", ".svg")
-_NO_TEXT = ("[content_types].xml", "xl/styles.xml", "xl/calcchain.xml", "docprops/thumbnail.jpeg",
-            "docprops/thumbnail.emf", "docprops/thumbnail.wmf")
-_NO_TEXT_PREFIXES = ("xl/theme/", "xl/printersettings/", "customxml/itemprops")
-_SWEEP_PREFIXES = ("xl/drawings/", "xl/charts/", "xl/chartsheets/", "xl/tables/", "xl/pivotcache/", "xl/pivottables/",
-                   "xl/externallinks/", "xl/querytables/", "xl/slicers/", "xl/slicercaches/", "xl/timelines/",
-                   "xl/timelinecaches/", "xl/namedsheetviews/", "xl/richdata/", "xl/metadata.xml",
-                   "xl/connections.xml", "xl/customproperties/", "customxml/item", "docmetadata/")
+MAX_PARTS = 5000
+MAX_PART_BYTES = 128 * 1024 * 1024
+MAX_TOTAL_BYTES = 512 * 1024 * 1024
+_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"     # an encrypted workbook is an OLE file, not a zip package
+_CELL = re.compile(r"([A-Z]{1,3})(\d+)$")
 # Built-in number formats that show a date or a time (ECMA-376 part 1, 18.8.30).
-_DATE_FORMAT_IDS = set(range(14, 23)) | set(range(27, 37)) | {45, 46, 47} | set(range(50, 59))
-_CELL_REF = re.compile(r"([A-Z]{1,3})(\d{1,7})")
+_DATE_FORMATS = set(range(14, 23)) | set(range(27, 37)) | {45, 46, 47} | set(range(50, 59))
+_NO_TEXT = ("[content_types].xml", "xl/styles.xml", "xl/calcchain.xml", "docprops/thumbnail.jpeg")
+_NO_TEXT_PREFIXES = ("xl/theme/", "xl/printersettings/")
+_BLOCKED = (("xl/vbaproject", MACROS), ("xl/macrosheets/", MACROS),      # VBA, and Excel 4 macro sheets (D-40)
+            ("xl/embeddings/", EMBEDDED_OBJECT), ("xl/activex/", EMBEDDED_OBJECT), ("xl/ctrlprops/", EMBEDDED_OBJECT))
+# Text a workbook keeps in attributes, not in element text (D-40): what a link shows and its tip,
+# and the description and title of a picture or shape.
+_LINK_ATTRIBUTES = ("display", "tooltip", "location")
+_DRAWING_ATTRIBUTES = ("descr", "title")
+_PEOPLE = {"creator": "PERSON", "lastmodifiedby": "PERSON", "created": "DATE", "modified": "DATE",
+           "lastprinted": "DATE", "manager": "PERSON"}
 
 
-def classify_part(name: str) -> str:
-    """How a part of an .xlsx package is handled: "read", "relationships", "no_text", "image",
-    "sweep" (all text as hidden units) or "unsupported"."""
-    lower = name.lower()
-    if lower.endswith(".rels"):
-        return "relationships"
-    if lower in ("xl/workbook.xml", "xl/sharedstrings.xml", "docprops/core.xml", "docprops/app.xml",
-                 "docprops/custom.xml", "xl/persons/person.xml") or (
-            lower.endswith(".xml") and lower.startswith(("xl/worksheets/", "xl/comments", "xl/threadedcomments/"))):
-        return "read"
-    if lower in _NO_TEXT or lower.startswith(_NO_TEXT_PREFIXES) or lower.endswith(".bin") and "printersettings" in lower:
-        return "no_text"
-    if lower.startswith("xl/media/") and lower.endswith(_IMAGE_SUFFIXES):
-        return "image"
-    if lower.startswith("xl/drawings/") and lower.endswith(".vml"):
-        return "sweep"
-    if lower.endswith(".xml") and lower.startswith(_SWEEP_PREFIXES):
-        return "sweep"
-    return "unsupported"
+class _Unreadable(Exception):
+    pass
 
 
-def _unsupported_description(lower: str) -> str:
-    if "vbaproject" in lower or "vbadata" in lower:
-        return MACROS
-    if lower.startswith(("xl/embeddings/", "xl/activex/", "xl/ctrlprops/")) or lower.endswith(".bin"):
-        return EMBEDDED_OBJECT
-    return UNKNOWN_PART
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
 
 
-def column_index(letters: str) -> int:
+def _parse(raw: bytes) -> ET.Element:
+    if b"<!DOCTYPE" in raw[:4096].upper() or b"<!ENTITY" in raw.upper():
+        raise _Unreadable
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError:
+        raise _Unreadable from None
+
+
+def _texts(element: ET.Element, attributes: bool = False) -> list[str]:
+    out = []
+    for e in element.iter():
+        for piece in [e.text] + (list(e.attrib.values()) if attributes else []):
+            if piece and piece.strip():
+                out.append(piece.strip())
+    return out
+
+
+def _column(letters: str) -> int:
     n = 0
     for ch in letters:
         n = n * 26 + ord(ch) - 64
@@ -82,48 +86,17 @@ def column_index(letters: str) -> int:
 
 
 def _is_date_format(code: str) -> bool:
-    code = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", code)        # quoted text, colours, conditions, escapes
-    return bool(re.search(r"[dmyhs]", code, re.I)) and not re.fullmatch(r"(?i)general", code.strip())
+    code = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.|_.|\*.', "", code).lower()
+    return "general" not in code and bool(re.search(r"[dmyhs]", code))
 
 
-def serial_to_text(serial: float, date1904: bool) -> str | None:
-    """The date (and time) a date-formatted number shows, as ISO text; None when out of range."""
-    if not 0 <= serial < 2958466:                              # 9999-12-31
-        return None
+def _serial_text(value: str, date1904: bool) -> str:
+    serial = float(value)
     base = datetime(1904, 1, 1) if date1904 else datetime(1899, 12, 30)
-    if not date1904 and serial < 60:
-        base += timedelta(days=1)                              # Excel counts 29 February 1900
     moment = base + timedelta(days=serial)
-    if serial == int(serial):
-        return moment.date().isoformat()
-    if serial < 1:
-        return moment.strftime("%H:%M:%S")
-    return moment.strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _number_text(raw: str) -> str:
-    try:
-        value = float(raw)
-    except ValueError:
-        return raw
-    if value == int(value) and abs(value) < 1e15:
-        return str(int(value))
-    return repr(value)
-
-
-def _rich_text(element: ET.Element, inv: Inventory) -> str:
-    """Text of a shared or inline string: runs and plain text, without phonetic hints (those are
-    hidden units)."""
-    parts: list[str] = []
-    for child in element:
-        name = _local(child.tag)
-        if name == "t":
-            parts.append(child.text or "")
-        elif name == "r":
-            parts.extend(t.text or "" for t in child if _local(t.tag) == "t")
-        elif name == "rPh":
-            inv.metadata("phonetic_text", "".join(child.itertext()))
-    return "".join(parts)
+    if serial < 1:                                   # a time of day only
+        return moment.strftime("%H:%M")
+    return moment.strftime("%Y-%m-%d") if moment.hour == moment.minute == 0 else moment.strftime("%Y-%m-%d %H:%M")
 
 
 class XlsxAdapter:
@@ -133,37 +106,43 @@ class XlsxAdapter:
 
     def read(self, data: bytes, job_id: str) -> CanonicalDocument:
         inv = Inventory(job_id, self.source_type, data)
+        if data.startswith(_OLE):
+            inv.block(UNREADABLE_FILE)
+            return inv.document()
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as package:
                 _Workbook(package, inv).read()
+        except _TooManyCells:
+            inv.units.clear()
+            inv.block(TOO_MANY_CELLS)
         except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, RuntimeError, EOFError, OSError,
-                zlib.error, ValueError, KeyError, IndexError):
+                zlib.error, KeyError, ValueError, IndexError):
             inv.units.clear()
             inv.block(UNREADABLE_FILE)
         return inv.document()
 
 
-class _Workbook:
-    def __init__(self, package: zipfile.ZipFile, inv: Inventory):
-        self.package, self.inv = package, inv
-        infos = [info for info in package.infolist() if not info.is_dir()]
-        self.infos = infos
-        self.names = {info.filename.lower(): info for info in infos}
-        self.date1904 = False
-        self.shared: list[str] = []
-        self.date_styles: set[int] = set()
-        self.any_hidden = False
-        self.read_parts: set[str] = set()
+class _TooManyCells(Exception):
+    pass
 
-    def root(self, lower: str) -> ET.Element | None:
-        info = self.names.get(lower)
+
+class _Workbook:
+    def __init__(self, package: zipfile.ZipFile, inv: Inventory) -> None:
+        self.package = package
+        self.inv = inv
+        infos = [i for i in package.infolist() if not i.is_dir()]
+        self.names = {i.filename.lower(): i for i in infos}
+        self.infos = infos
+        self.done: set[str] = set()
+        self.cells = 0
+
+    def part(self, name: str) -> ET.Element | None:
+        info = self.names.get(name.lower())
         if info is None:
             return None
+        self.done.add(name.lower())
         with self.package.open(info) as stream:
             raw = stream.read(MAX_PART_BYTES + 1)
-        if len(raw) > MAX_PART_BYTES:
-            self.inv.block(TOO_LARGE)
-            return None
         try:
             return _parse(raw)
         except _Unreadable:
@@ -171,229 +150,223 @@ class _Workbook:
             return None
 
     def read(self) -> None:
-        inv = self.inv
-        if "xl/workbook.xml" not in self.names or any(info.flag_bits & 0x1 for info in self.infos):
-            inv.block(UNREADABLE_FILE)
+        if "xl/workbook.xml" not in self.names or any(i.flag_bits & 0x1 for i in self.infos):
+            self.inv.block(UNREADABLE_FILE)
             return
         if (len(self.infos) > MAX_PARTS or sum(i.file_size for i in self.infos) > MAX_TOTAL_BYTES
                 or any(i.file_size > MAX_PART_BYTES for i in self.infos)):
-            inv.block(TOO_LARGE)
+            self.inv.block(TOO_LARGE)
             return
-        if len(self.names) != len(self.infos):
-            inv.block(UNKNOWN_PART)
-        kinds = {name: classify_part(name) for name in self.names}
-        for name, kind in kinds.items():
-            if kind == "unsupported":
-                inv.block(_unsupported_description(name))
-
-        self.styles()
-        self.shared_strings()
-        sheets = self.workbook()
-        for index, (part, hidden) in enumerate(sheets):
-            self.sheet(index, part, hidden)
-        # A worksheet part the workbook does not list is still read: all of its text, hidden.
-        for name in sorted(n for n, k in kinds.items() if k == "read" and n.startswith("xl/worksheets/")
-                           and n not in self.read_parts):
-            root = self.root(name)
-            if root is not None:
-                self.any_hidden = True
-                for piece in root.itertext():
-                    inv.metadata("other_part", piece)
-        comment_parts = sorted(n for n, k in kinds.items() if k == "read" and n.startswith(("xl/comments",
-                                                                                              "xl/threadedcomments/")))
-        for name in comment_parts:
-            root = self.root(name)
-            if root is not None:
-                self.comments(root)
-        root = self.root("xl/persons/person.xml")
-        if root is not None:
-            for person in root.iter():
-                inv.metadata("comment_author", _attr(person, "displayName") or "", "PERSON")
-                inv.metadata("account", _attr(person, "userId") or "", "USERNAME")
-        reader = _Reader(inv)
-        for name in ("docprops/core.xml", "docprops/app.xml", "docprops/custom.xml"):
-            root = self.root(name)
-            if root is not None:
-                reader.properties(root, name)
-        seen: set[str] = set()
-        for name in sorted(n for n, k in kinds.items() if k == "relationships"):
-            root = self.root(name)
-            if root is None:
+        for name in self.names:
+            for prefix, description in _BLOCKED:
+                if name.startswith(prefix):
+                    self.inv.block(description)
+        workbook = self.part("xl/workbook.xml")
+        if workbook is None:
+            return
+        targets = self.relationships("xl/_rels/workbook.xml.rels", "xl/")
+        date1904 = any(_local(e.tag) == "workbookPr" and e.get("date1904") in ("1", "true") for e in workbook.iter())
+        shared = self.shared_strings()
+        dates = self.date_styles()
+        sheets = [e for e in workbook.iter() if _local(e.tag) == "sheet"]
+        for e in workbook.iter():
+            if _local(e.tag) == "definedName" and e.text:
+                self.inv.metadata("defined_name", e.text)
+                self.inv.metadata("defined_name", e.get("name", ""))
+        for index, sheet in enumerate(sheets):
+            self.inv.metadata("sheet_name", sheet.get("name", ""))
+            rid = next((v for k, v in sheet.attrib.items() if _local(k) == "id"), None)
+            target = targets.get(rid or "")
+            if target is None:
+                self.inv.block(UNKNOWN_PART)
                 continue
-            for relation in root:
-                target = (_attr(relation, "Target") or "").strip()
-                if (_attr(relation, "TargetMode") or "").lower() == "external" and target and target not in seen:
-                    seen.add(target)
-                    inv.metadata("external_link", target, "URL")
-        for name in sorted(n for n, k in kinds.items() if k == "sweep"):
-            root = self.root(name)
-            if root is not None:
-                for piece in root.itertext():
-                    inv.metadata("other_part", piece)
-                for element in root.iter():                    # text kept in attributes (names, captions)
-                    for key in ("name", "caption", "descr", "title", "uniqueName", "v"):
-                        inv.metadata("other_part", _attr(element, key) or "")
-        if any(kind == "image" for kind in kinds.values()):
-            inv.warn(IMAGES_NOT_INCLUDED)
-        if self.any_hidden:
-            inv.warn(HIDDEN_PARTS)
+            self.sheet(index, target, shared, dates, date1904)
+        self.comments_and_rest()
 
-    # -- workbook parts --------------------------------------------------------------------------
-    def styles(self) -> None:
-        info = self.names.get("xl/styles.xml")
-        if info is None:
-            return
-        root = self.root("xl/styles.xml")
+    def relationships(self, name: str, base: str) -> dict[str, str]:
+        root = self.part(name)
+        out = {}
         if root is None:
-            return
-        custom = {}
-        for element in root.iter():
-            if _local(element.tag) == "numFmt":
-                custom[int(_attr(element, "numFmtId") or -1)] = _attr(element, "formatCode") or ""
-        xfs = next((e for e in root if _local(e.tag) == "cellXfs"), None)
-        for index, xf in enumerate(xfs if xfs is not None else []):
-            fmt = int(_attr(xf, "numFmtId") or 0)
-            if fmt in _DATE_FORMAT_IDS or (fmt in custom and _is_date_format(custom[fmt])):
-                self.date_styles.add(index)
-
-    def shared_strings(self) -> None:
-        root = self.root("xl/sharedstrings.xml")
-        if root is not None:
-            self.shared = [_rich_text(si, self.inv) for si in root if _local(si.tag) == "si"]
-
-    def workbook(self) -> list[tuple[str, bool]]:
-        """(sheet part, hidden) in workbook order; sheet and defined names become hidden units."""
-        root = self.root("xl/workbook.xml")
-        if root is None:
-            return []
-        rels = self._relationships("xl/_rels/workbook.xml.rels", "xl")
-        sheets: list[tuple[str, bool]] = []
-        for element in root.iter():
-            name = _local(element.tag)
-            if name == "workbookPr":
-                self.date1904 = (_attr(element, "date1904") or "").lower() in ("1", "true")
-            elif name == "sheet":
-                self.inv.metadata("sheet_name", _attr(element, "name") or "")
-                part = rels.get(_attr(element, "id") or "")
-                hidden = (_attr(element, "state") or "visible") != "visible"
-                if part is None or part not in self.names:
-                    self.inv.block(UNKNOWN_PART)
-                    continue
-                sheets.append((part, hidden))
-            elif name == "definedName":
-                self.inv.metadata("defined_name", _attr(element, "name") or "")
-                self.inv.metadata("defined_name", element.text or "")
-        return sheets
-
-    def _relationships(self, lower: str, folder: str) -> dict[str, str]:
-        root = self.root(lower)
-        out: dict[str, str] = {}
-        for relation in root if root is not None else []:
-            target = _attr(relation, "Target") or ""
-            if (_attr(relation, "TargetMode") or "").lower() == "external":
+            return out
+        for e in root.iter():
+            if _local(e.tag) != "Relationship":
                 continue
-            path = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(folder, target))
-            out[_attr(relation, "Id") or ""] = path.lower()
+            target = e.get("Target", "")
+            if e.get("TargetMode") == "External":
+                self.inv.metadata("link", target, "URL")
+                continue
+            out[e.get("Id", "")] = target.lstrip("/") if target.startswith("/") else base + target
         return out
 
-    def sheet(self, index: int, part: str, sheet_hidden: bool) -> None:
-        self.read_parts.add(part)
-        root = self.root(part)
+    def shared_strings(self) -> list[str]:
+        root = self.part("xl/sharedStrings.xml")
+        out = []
+        if root is None:
+            return out
+        for si in root:
+            if _local(si.tag) != "si":
+                continue
+            pieces = []
+            for child in si:
+                kind = _local(child.tag)
+                if kind == "t":
+                    pieces.append(child.text or "")
+                elif kind == "r":
+                    pieces += [t.text or "" for t in child if _local(t.tag) == "t"]
+                elif kind == "rPh":                  # a phonetic guide: shown above the text, not in it
+                    for t in child.iter():
+                        if _local(t.tag) == "t" and t.text:
+                            self.inv.metadata("phonetic_guide", t.text)
+            out.append("".join(pieces))
+        return out
+
+    def date_styles(self) -> set[int]:
+        root = self.part("xl/styles.xml")
+        if root is None:
+            return set()
+        custom = {}
+        for e in root.iter():
+            if _local(e.tag) == "numFmt":
+                try:
+                    custom[int(e.get("numFmtId", "-1"))] = e.get("formatCode", "")
+                except ValueError:
+                    continue
+        dates = set()
+        xfs = next((e for e in root if _local(e.tag) == "cellXfs"), None)
+        for index, xf in enumerate(xfs if xfs is not None else []):
+            try:
+                fmt = int(xf.get("numFmtId", "0"))
+            except ValueError:
+                continue
+            if fmt in _DATE_FORMATS or (fmt in custom and _is_date_format(custom[fmt])):
+                dates.add(index)
+        return dates
+
+    def sheet(self, index: int, name: str, shared: list[str], dates: set[int], date1904: bool) -> None:
+        root = self.part(name)
         if root is None:
             return
-        inv = self.inv
-        sheet = f"sheet{index + 1}"
-        hidden_cols: set[int] = set()
-        cells: list[tuple[int, int, str, bool, bool]] = []      # row, col, text, hidden, is date
-        for element in root:
-            name = _local(element.tag)
-            if name == "cols":
-                for col in element:
-                    if (_attr(col, "hidden") or "").lower() in ("1", "true"):
-                        low, high = int(_attr(col, "min") or 1), int(_attr(col, "max") or 1)
-                        hidden_cols.update(range(low - 1, min(high, 16384)))
-            elif name == "sheetData":
-                for row in element:
-                    if _local(row.tag) != "row":
-                        continue
-                    row_hidden = (_attr(row, "hidden") or "").lower() in ("1", "true")
-                    for position, cell in enumerate(c for c in row if _local(c.tag) == "c"):
-                        self.cell(cell, row, position, row_hidden, cells)
-            elif name == "headerFooter":
-                for piece in element.itertext():
-                    inv.metadata("header_footer", re.sub(r"&[A-Za-z]|&\"[^\"]*\"|&\d+", " ", piece))
-            elif name not in ("sheetPr", "dimension", "sheetViews", "sheetFormatPr", "mergeCells", "pageMargins",
-                              "pageSetup", "printOptions", "conditionalFormatting", "drawing", "legacyDrawing",
-                              "tableParts", "phoneticPr", "rowBreaks", "colBreaks", "ignoredErrors", "extLst",
-                              "sheetProtection", "autoFilter", "sortState", "picture", "customSheetViews"):
-                for piece in element.itertext():               # data validation lists, hyperlinks, other text
-                    inv.metadata("other_part", piece)
-            if name in ("conditionalFormatting", "autoFilter", "extLst", "customSheetViews"):
-                for piece in element.itertext():
-                    inv.metadata("other_part", piece)
-            if name == "hyperlinks":
-                for link in element:
-                    for key in ("display", "tooltip", "location"):
-                        inv.metadata("link", _attr(link, key) or "", "URL" if key == "location" else None)
+        cells = []
+        for row in root.iter():
+            if _local(row.tag) != "row":
+                continue
+            for c in row:
+                if _local(c.tag) != "c":
+                    continue
+                match = _CELL.match(c.get("r", ""))
+                if not match:
+                    raise ValueError("cell without a reference")
+                text, formula = self.value(c, shared, dates, date1904)
+                if formula:
+                    self.inv.metadata("formula", formula)
+                if text is not None and text.strip():
+                    cells.append((int(match.group(2)), _column(match.group(1)), text))
+        self.cells += len(cells)
+        if self.cells > MAX_CELLS:
+            raise _TooManyCells
+        if cells:
+            first = min(r for r, _, _ in cells)
+            header = {col: header_category(text) for r, col, text in cells if r == first}
+            for r, col, text in sorted(cells):
+                category = header.get(col) if r != first else None
+                self.inv.add(text, Locator("xlsx_cell", table=index, row=r - first, col=col), category=category)
+        for e in root:
+            if _local(e.tag) != "sheetData":
+                for piece in _texts(e):
+                    self.inv.metadata("sheet_part", piece)
+            if _local(e.tag) == "hyperlinks":
+                for link in e:
+                    for key in _LINK_ATTRIBUTES:
+                        if link.get(key, "").strip():
+                            self.inv.metadata("link", link.get(key).strip())
 
-        first_row = min((r for r, _, text, hidden, _ in cells if not hidden and text.strip()), default=None)
-        header: dict[int, str | None] = {}
-        if first_row is not None:
-            row_cells = [(c, text, is_date) for r, c, text, hidden, is_date in cells if r == first_row and not hidden]
-            if row_cells and not any(is_date or re.fullmatch(r"-?[\d.,]+", text.strip()) for _, text, is_date in row_cells):
-                header = {c: header_category(text) for c, text, _ in row_cells}
-        for r, c, text, hidden, is_date in cells:
-            hidden = hidden or sheet_hidden or c in hidden_cols
-            self.any_hidden |= hidden
-            category = "DATE" if is_date else (header.get(c) if first_row is not None and r > first_row else None)
-            inv.add(text, Locator("xlsx_cell", part=sheet, table=index, row=r, col=c), hidden=hidden,
-                    category=category if text.strip() else None)
+    @staticmethod
+    def value(c: ET.Element, shared: list[str], dates: set[int], date1904: bool) -> tuple[str | None, str | None]:
+        kind = c.get("t", "n")
+        v = next((e.text for e in c if _local(e.tag) == "v"), None)
+        formula = next((e.text for e in c if _local(e.tag) == "f"), None)
+        if kind == "s":
+            return (shared[int(v)] if v is not None else None), formula
+        if kind == "inlineStr":
+            return "".join(e.text or "" for e in c.iter() if _local(e.tag) == "t"), formula
+        if kind == "b":
+            return ("TRUE" if v == "1" else "FALSE") if v is not None else None, formula
+        if kind in ("str", "e", "d"):
+            return v, formula
+        if v is None:
+            return None, formula
+        try:
+            style = int(c.get("s", "0"))
+        except ValueError:
+            style = 0
+        if style in dates:
+            try:
+                return _serial_text(v, date1904), formula
+            except (ValueError, OverflowError):
+                return v, formula
+        return v, formula
 
-    def cell(self, cell: ET.Element, row: ET.Element, position: int, row_hidden: bool, cells: list) -> None:
-        ref = _attr(cell, "r") or ""
-        match = _CELL_REF.fullmatch(ref)
-        if match:
-            r, c = int(match.group(2)) - 1, column_index(match.group(1))
-        else:
-            r, c = int(_attr(row, "r") or 1) - 1, position
-        kind = _attr(cell, "t") or "n"
-        style = int(_attr(cell, "s") or 0)
-        value = formula = None
-        inline = None
-        for child in cell:
-            name = _local(child.tag)
-            if name == "v":
-                value = child.text or ""
-            elif name == "f":
-                formula = child.text or ""
-            elif name == "is":
-                inline = child
-        if formula:
-            self.inv.metadata("formula", formula)
-        is_date = False
-        if kind == "s" and value is not None:
-            text = self.shared[int(value)]
-        elif kind == "inlineStr" and inline is not None:
-            text = _rich_text(inline, self.inv)
-        elif kind == "b" and value is not None:
-            text = "TRUE" if value.strip() == "1" else "FALSE"
-        elif kind in ("str", "e"):
-            text = value or ""
-        elif value is not None and value.strip():
-            text = _number_text(value.strip())
-            if style in self.date_styles:
-                shown = serial_to_text(float(value), self.date1904)
-                if shown is not None:
-                    text, is_date = shown, True
-        else:
-            return
-        cells.append((r, c, text, row_hidden, is_date))
-
-    def comments(self, root: ET.Element) -> None:
-        for element in root.iter():
-            name = _local(element.tag)
-            if name == "author":
-                self.inv.metadata("comment_author", element.text or "", "PERSON")
-            elif name in ("comment", "threadedComment"):
-                text = " ".join(piece.strip() for piece in element.itertext() if piece.strip())
-                self.inv.metadata("comment", text)
+    def comments_and_rest(self) -> None:
+        pictures = []
+        for name, info in sorted(self.names.items()):
+            if name in self.done:
+                continue
+            if name.endswith(".rels"):
+                root = self.part(info.filename)
+                if root is not None:
+                    for e in root.iter():
+                        if e.get("TargetMode") == "External":
+                            self.inv.metadata("link", e.get("Target", ""), "URL")
+                continue
+            if name in _NO_TEXT or name.startswith(_NO_TEXT_PREFIXES) or name.endswith(".bin") and "printer" in name:
+                continue
+            if name.startswith("xl/media/"):
+                pictures.append(info)
+                continue
+            if name.startswith(tuple(prefix for prefix, _ in _BLOCKED)):
+                continue                                # already listed as unsupported
+            if not name.endswith(".xml"):
+                self.inv.block(UNKNOWN_PART)
+                continue
+            root = self.part(info.filename)
+            if root is None:
+                continue
+            if name.startswith("docprops/"):
+                for e in root.iter():
+                    field = _local(e.tag).lower()
+                    if e.text and e.text.strip():
+                        self.inv.metadata(field, e.text.strip(), _PEOPLE.get(field))
+            elif name.startswith(("xl/comments", "xl/threadedcomments/")):
+                for e in root.iter():
+                    tag = _local(e.tag)
+                    if tag == "author" and e.text:
+                        self.inv.metadata("comment_author", e.text, "PERSON")
+                    elif tag in ("comment", "threadedComment"):
+                        text = " ".join(_texts(e))
+                        self.inv.metadata("comment", text)
+            elif name.startswith("xl/persons/"):
+                for e in root.iter():
+                    if e.get("displayName"):
+                        self.inv.metadata("comment_author", e.get("displayName"), "PERSON")
+                    if e.get("userId", "").strip():     # the commenter's sign-in name or e-mail address
+                        self.inv.metadata("comment_account", e.get("userId").strip(), "USERNAME")
+            else:                                       # drawings, charts, tables, pivot caches, links
+                for piece in _texts(root, attributes=name.startswith(("xl/pivotcache/", "xl/externallinks/"))):
+                    self.inv.metadata("workbook_part", piece)
+                if name.startswith("xl/drawings/"):
+                    for e in root.iter():
+                        for key in _DRAWING_ATTRIBUTES:
+                            if e.get(key, "").strip():
+                                self.inv.metadata("picture_description", e.get(key).strip())
+        outcomes = []
+        for index, info in enumerate(pictures):
+            if not info.filename.lower().endswith(READABLE_PICTURES):
+                outcomes.append("unread")
+                continue
+            with self.package.open(info) as stream:
+                data = stream.read(MAX_PART_BYTES + 1)
+            outcomes.append(read_embedded_picture(data, self.inv, Locator("picture", part="picture", paragraph=index)))
+        if "unread" in outcomes:
+            self.inv.warn(IMAGES_NOT_INCLUDED)
+        if "unclear" in outcomes:
+            self.inv.warn(PICTURE_WORDS_UNCLEAR)

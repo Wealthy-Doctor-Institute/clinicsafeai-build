@@ -47,7 +47,10 @@ export function Help() {
       <h2>Your part</h2>
       <ul>
         <li>Items marked <strong>Needs your check</strong> are hidden until you choose Remove or Keep.</li>
-        <li>Select any text the check missed and choose its type to replace it.</li>
+        <li>Click a word, or select any text, that the check missed and choose its type to replace it. Tick
+          "everywhere else" to replace the same words wherever they appear in the file; "Take back" undoes it.</li>
+        <li>For a PDF or a picture, open <strong>Pages</strong> to see each page as it will be shared, and drag over
+          anything else that must not be shared, such as a signature, a photo or handwriting.</li>
         <li>Approve only when you know of no remaining information that could identify the patient. Approval is
           recorded with the time, without any patient details.</li>
       </ul>
@@ -55,14 +58,25 @@ export function Help() {
       <ul>
         <li>The check is automatic and can miss things, especially unusual spellings and details written in free
           text, such as a rare job or a small town. Your review is what makes the result a Safe Harbor candidate.</li>
-        <li>Scanned pages and embedded objects can't be checked yet; files that contain them can't be shared.
-          Pictures are left out of the download.</li>
+        <li>Text in scanned pages and pictures is read on this computer and checked like typed text. Words that
+          can't be read clearly, photos, signatures and handwriting are left out of text downloads and painted over
+          in PDF and picture downloads. Embedded objects and macros can't be checked; files that contain them
+          can't be shared.</li>
         <li>Use only your practice's AI service covered by a Business Associate Agreement, never a personal account.</li>
       </ul>
       <h2>Restore names</h2>
       <p>
-        Paste the AI answer into Restore names and enter your PIN. The codes are replaced with the stored details,
-        which are kept encrypted on this computer.
+        Paste the AI answer into Restore names, or choose the file it gave you, and enter your PIN. The codes are
+        replaced with the stored details, which are kept encrypted on this computer. A file comes back as the same
+        type of file: text, Word, Excel, CSV, PDF or a picture. In a PDF or a picture the details are written over
+        the codes that can be read, and the pages come back as pictures. Dates and ages were shortened, not coded, so
+        they stay as they are in the answer.
+      </p>
+      <h2>Download types</h2>
+      <p>
+        The download is offered first in the same type as your file: a Word file gives a Word file, an Excel workbook a
+        workbook, a PDF a PDF and a picture a picture. Word and Excel downloads hold the text and tables only, without
+        formatting, comments or pictures. Markdown and plain text are always available too.
       </p>
     </div>
   );

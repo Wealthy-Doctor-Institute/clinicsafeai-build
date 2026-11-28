@@ -11,7 +11,7 @@ export interface OpenFile {
   addedAt: Date;
 }
 
-const ACCEPT = ".txt,.csv,.docx,.pdf,.xlsx";
+const ACCEPT = ".txt,.md,.csv,.docx,.xlsx,.json,.pdf,.png,.jpg,.jpeg,.tif,.tiff";
 
 interface Props {
   files: OpenFile[];

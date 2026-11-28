@@ -38,6 +38,7 @@ for _name in ("transformers", "huggingface_hub", "presidio-analyzer", "gliner", 
 
 from deid import DeidConfig, Deidentifier, __version__  # noqa: E402
 from deid import audit  # noqa: E402
+from deid.release import batch_folder, download_allowed, gate_status  # noqa: E402
 from deid.security import ConfigError, authorize, can_view_raw, load_settings  # noqa: E402
 from deid.taxonomy import SAFE_HARBOR_CATEGORY  # noqa: E402
 
@@ -244,11 +245,18 @@ def page() -> None:
             m2.metric("Retained (permitted)", sum(r.action == "keep" for r in res.replacements))
             m3.metric("Residual findings", len(res.residual))
             m4.metric("Latency", f"{res.audit['total_ms']:,.0f} ms")
-            if res.gate["status"] == "PASS":
+            status = gate_status(res)
+            reasons = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in res.gate.get("reasons", {}).items())
+            if status == "PASS":
                 st.success("Release gate: PASS. Verification found no remaining identifiers and no near misses.")
-            else:
-                reasons = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in res.gate["reasons"].items())
-                st.warning(f"Release gate: REVIEW ({reasons}). Check the items below before using the output.")
+            elif status == "BLOCK":
+                # Fail closed (invariant 7): a detector error, timeout or unsupported content blocks
+                # release. No acknowledgement can unlock the download.
+                st.error(f"Release gate: BLOCK ({reasons}). The output cannot be downloaded. Run the note again; "
+                         "if it keeps failing, contact support.")
+            if status != "PASS":
+                if status == "REVIEW":
+                    st.warning(f"Release gate: REVIEW ({reasons}). Check the items below before using the output.")
                 rows = [{"check": "verification finding", "type": h["entity"], "found by": h["verifier"],
                          "text in output": h["text"], "score": h["score"]} for h in res.residual]
                 rows += [{"check": "near miss (below threshold)", "type": r["entity"],
@@ -262,7 +270,10 @@ def page() -> None:
                 st.markdown(highlight(src, res), unsafe_allow_html=True)
             with c2:
                 st.subheader("De-identified output")
-                st.markdown(output_box(res), unsafe_allow_html=True)
+                if status == "BLOCK":
+                    st.info("Not shown: the release gate blocked this result.")
+                else:
+                    st.markdown(output_box(res), unsafe_allow_html=True)
 
             st.subheader("Findings")
             show_raw = False
@@ -275,15 +286,15 @@ def page() -> None:
                 df["score"] = [round(s.score, 2) for s in res.spans]
             st.dataframe(df, width="stretch", hide_index=True)
 
-            needs_ack = res.gate["status"] != "PASS"
+            needs_ack = status == "REVIEW"
             acked = False
             if needs_ack:
                 acked = st.checkbox("I reviewed the flagged items and the output is safe to use",
                                     value=False, key=f"ack_{ss.get('result_id', 'none')}")
             d1, d2 = st.columns(2)
-            d1.download_button("Download de-identified text", res.text, file_name="deidentified.txt",
-                               disabled=needs_ack and not acked,
-                               on_click=log_download, args=("text_" + res.gate["status"].lower(), acked if needs_ack else None))
+            d1.download_button("Download de-identified text", res.text if download_allowed(status, acked) else "",
+                               file_name="deidentified.txt", disabled=not download_allowed(status, acked),
+                               on_click=log_download, args=("text_" + status.lower(), acked if needs_ack else None))
             record = {k: v for k, v in res.audit.items() if SETTINGS.audit_fingerprints or k != "spans"}
             d2.download_button("Download processing record (JSON, no raw PHI)", json.dumps(record, indent=2),
                                file_name="processing_record.json", mime="application/json",
@@ -307,33 +318,37 @@ def page() -> None:
                     t = f.read().decode("utf-8", errors="replace")
                     doc_ref = f"doc-{i + 1:04d}"
                     r = run_safely(deid.process, t, group_id=group_id if same_patient else doc_ref, doc_id=doc_ref)
-                    if r.gate["status"] == "PASS":
-                        z.writestr(f"approved/{doc_ref}.txt", r.text)
-                    elif include_review:
-                        z.writestr(f"needs_review/{doc_ref}.txt", r.text)
+                    folder = batch_folder(gate_status(r), include_review)
+                    if folder:
+                        z.writestr(f"{folder}/{doc_ref}.txt", r.text)
                     rec = {k: v for k, v in r.audit.items() if SETTINGS.audit_fingerprints or k != "spans"}
                     rec["residual"] = [{k: v for k, v in x.items() if k != "text"} for x in r.residual]
                     records.append(json.dumps(rec))
-                    rows.append({"document": doc_ref, "gate": r.gate["status"], "identifiers": r.audit["entities_found"],
+                    rows.append({"document": doc_ref, "gate": gate_status(r), "identifiers": r.audit["entities_found"],
                                  "verification findings": len(r.residual), "near misses": len(r.review),
                                  "ms": r.audit["total_ms"]})
                     prog.progress((i + 1) / len(files))
                 z.writestr("processing_records.jsonl", "\n".join(records) + "\n")
             flagged = sum(r["verification findings"] for r in rows)
-            approved = sum(r["gate"] == "PASS" for r in rows)
+            passed = sum(r["gate"] == "PASS" for r in rows)
             audit.event("batch", outcome="ok", documents=len(files), residual_findings=flagged, mode=mode,
-                        engines=sorted(engines), threshold=threshold, approved=approved,
-                        needs_review=len(rows) - approved, verify_engines=list(SETTINGS.verify_engines),
-                        acknowledged=include_review if approved < len(rows) else None, **WHO)
+                        engines=sorted(engines), threshold=threshold, passed_gate=passed,
+                        needs_review=len(rows) - passed, verify_engines=list(SETTINGS.verify_engines),
+                        acknowledged=include_review if passed < len(rows) else None, **WHO)
             st.caption("Output files are numbered (doc-0001...) because file names can contain patient names. "
-                       "Files that passed the release gate are in approved/. Files that need review are left out "
+                       "Files that passed the automated checks are in passed_checks/; nobody has approved them. Files that need review are left out "
                        "unless you ticked the box to include them; then they are in needs_review/.")
             st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-            if approved < len(rows):
-                st.warning(f"{len(rows) - approved} of {len(rows)} document(s) are in needs_review/ in the zip. "
-                           "Only files in approved/ passed the release gate.")
+            blocked = sum(r["gate"] == "BLOCK" for r in rows)
+            if blocked:
+                st.error(f"{blocked} of {len(rows)} document(s) were blocked by the release gate and are not in "
+                         "the zip. Run them again; if they keep failing, contact support.")
+            if passed + blocked < len(rows):
+                where = "are in needs_review/ in the zip" if include_review else "were left out of the zip"
+                st.warning(f"{len(rows) - passed - blocked} of {len(rows)} document(s) need review and {where}. "
+                           "Only files in passed_checks/ passed the automated checks.")
             st.download_button("Download results (zip)", buf.getvalue(), file_name="deid_batch.zip",
-                               mime="application/zip", on_click=log_download, args=("batch_zip", include_review if approved < len(rows) else None))
+                               mime="application/zip", on_click=log_download, args=("batch_zip", include_review if passed < len(rows) else None))
 
     # ---------------------------------------------------------------------------- evaluation
     with tab_eval:

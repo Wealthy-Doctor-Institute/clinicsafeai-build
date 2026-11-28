@@ -104,3 +104,47 @@ def test_r1_2_the_handshake_file_is_refused_outside_the_build_workflow(dev, monk
     target = tmp_path / "hello.json"
     assert core.main(["--headless", "--no-browser", "--rules-only", "--handshake-file", str(target)]) == 2
     assert not target.exists() and "CI=true" in capsys.readouterr().err
+
+
+def test_d28_smart_app_control_block_gets_a_plain_message(monkeypatch):
+    """Windows Smart App Control refuses unsigned libraries (spaCy's compiled files first). The
+    physician sees what happened and is not told to turn the protection off."""
+    import builtins
+
+    from app.engine import desktop
+
+    error = ImportError("DLL load failed while importing strings: An Application Control policy has blocked this file.")
+    assert desktop.blocked_by_app_control(error)
+    wrapped = RuntimeError("load failed")
+    wrapped.__cause__ = OSError(4551, "blocked")
+    wrapped.__cause__.winerror = 4551
+    assert desktop.blocked_by_app_control(wrapped)
+    assert not desktop.blocked_by_app_control(ImportError("No module named 'gliner2'"))
+
+    real_import = builtins.__import__
+
+    def blocked(name, *args, **kwargs):
+        if name == "deid.engine":
+            raise error
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(desktop, "open_vault", lambda: object())
+    monkeypatch.setattr(builtins, "__import__", blocked)
+    with pytest.raises(desktop.StartError) as raised:
+        desktop.build(ui=False)
+    assert raised.value.code == 6
+    assert "Smart App Control" in raised.value.message and "Do not turn Smart App Control off" in raised.value.message
+
+
+def test_d32_the_self_test_reports_text_recognition_and_can_require_it(dev, monkeypatch, capsys):
+    from documents import ocr
+
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setattr(ocr, "available", lambda: False)
+    assert core.main(["--self-test", "--rules-only"]) == 0
+    assert "ok   text recognition not installed" in capsys.readouterr().err
+    assert core.main(["--self-test", "--rules-only", "--require-text-recognition"]) == 1
+    assert "FAIL text recognition not installed" in capsys.readouterr().err
+    monkeypatch.setattr(ocr, "available", lambda: True)
+    assert core.main(["--self-test", "--rules-only", "--require-text-recognition"]) == 0
+    assert "ok   text recognition\n" in capsys.readouterr().err

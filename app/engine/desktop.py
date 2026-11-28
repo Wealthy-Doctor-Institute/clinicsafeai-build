@@ -3,13 +3,15 @@ launcher (app/launcher), which may not import deid/ or documents/ itself (WORKST
 
 Start-up order, each step failing closed with a plain message (StartError):
 1. Full-disk encryption on the drive that holds the vault (R1.6, invariant 4), before any file
-   is created.
+   is created. Then the audit file next to the vault (`audit_path()`): the windowed app has no
+   console, so its PHI-free audit events are kept there (SEC-3).
 2. The operating system key store (Windows Credential Manager, macOS Keychain) for the vault key.
 3. The review screen files, when the screen is served.
 4. The models, verified against MANIFEST.json before load (invariant 2), then loaded once
    (warm-up) so the first file does not wait.
 
-Development and test switches, never for a physician's computer (like DEID_DEV_UNVERIFIED_MODELS):
+Development and test switches, never for a physician's computer: a packaged app honours them only
+in the build workflow (CI=true; deid.models.dev_switch):
 DEID_DEV_ALLOW_UNENCRYPTED_DISK=1 (app/engine/disk.py), DEID_DEV_MEMORY_KEYSTORE=1 (vault key in
 memory, lost when the app stops), and rules_only=True, which is honoured only together with
 DEID_DEV_UNVERIFIED_MODELS=1.
@@ -17,7 +19,6 @@ DEID_DEV_UNVERIFIED_MODELS=1.
 
 from __future__ import annotations
 
-import os
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -39,6 +40,27 @@ _MODELS_MESSAGE = ("ClinicSafeAI can't start: the checking models are missing or
                    "cannot be trusted. Put the \"models\" folder that came with ClinicSafeAI next to the app "
                    "and open it again, or ask your IT support. Details: {detail}")
 
+# Windows Smart App Control (or another App Control policy) refused a library of the app (D-28).
+_BLOCKED_MESSAGE = ("ClinicSafeAI can't start: Windows Smart App Control blocked part of this copy of the app "
+                    "because it is not signed. Install the signed ClinicSafeAI from your IT support or WDI. "
+                    "Do not turn Smart App Control off for ClinicSafeAI.")
+# ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION and the Smart App Control status codes in Windows messages.
+_BLOCKED_SIGNS = ("application control policy", "blocked this file", "smart app control", "0xc0e90002",
+                  "0xc0e9000a", "code integrity")
+
+
+def blocked_by_app_control(exc: BaseException | None) -> bool:
+    """Whether a start-up failure is Windows refusing to load an unsigned library."""
+    seen = 0
+    while exc is not None and seen < 10:
+        if getattr(exc, "winerror", None) == 4551:
+            return True
+        if any(sign in str(exc).casefold() for sign in _BLOCKED_SIGNS):
+            return True
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+    return False
+
 
 class StartError(Exception):
     """The app does not start. `message` is plain text for the physician; `code` is the exit code."""
@@ -46,6 +68,14 @@ class StartError(Exception):
     def __init__(self, message: str, code: int):
         super().__init__(message)
         self.message, self.code = message, code
+
+
+def dev_switch(name: str) -> bool:
+    """The development-switch rule (deid.models.dev_switch) for the launcher, which may not import
+    deid itself (WORKSTREAMS.md rule 2)."""
+    from deid.models import dev_switch as honoured
+
+    return honoured(name)
 
 
 def _store_name() -> str:
@@ -67,13 +97,18 @@ def check_disk(vault_file: Path) -> None:
 def key_store():
     from deid.vault.keys import KeyringKeyStore, KeyStoreUnavailable, MemoryKeyStore
 
-    if os.environ.get(MEMORY_KEYSTORE) == "1":
+    if dev_switch(MEMORY_KEYSTORE):
         print(f"Development only: {MEMORY_KEYSTORE}=1, the vault key is kept in memory.", file=sys.stderr)
         return MemoryKeyStore()
     try:
         return KeyringKeyStore()
     except KeyStoreUnavailable:
         raise StartError(_KEY_STORE_MESSAGE.format(store=_store_name()), 3) from None
+
+
+def audit_path() -> Path:
+    """The audit file, next to the vault in the user's own app-data folder."""
+    return launch.vault_path().parent / "audit" / "audit.jsonl"
 
 
 def open_vault():
@@ -121,18 +156,26 @@ class Desktop:
 def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True,
           status: Callable[[str], None] = lambda message: None) -> Desktop:
     """Disk, key store, screen files and models, in that order; raises StartError."""
-    from deid import models
-    from deid.engine import ClinicPrivacyEngine
+    try:
+        from deid import models
+        from deid.engine import ClinicPrivacyEngine     # loads spaCy, torch and the other compiled libraries
+    except (ImportError, OSError) as exc:
+        if blocked_by_app_control(exc):
+            raise StartError(_BLOCKED_MESSAGE, 6) from None
+        raise
 
     from .main import UI_DIST, create_app, default_registry
 
     status("Checking this computer")
     access = open_vault()
+    from deid import audit
+
+    audit.keep_in_file(audit_path())            # the windowed app has no console (SEC-3)
     if ui and not (UI_DIST / "index.html").is_file():
         raise StartError(_UI_MESSAGE, 3)
     status("Checking the models")
     options = {}
-    if rules_only and os.environ.get(UNVERIFIED_MODELS) == "1":
+    if rules_only and dev_switch(UNVERIFIED_MODELS):
         options = {"engines": ("rules",), "verify_engines": ()}
     try:
         engine = ClinicPrivacyEngine(vault=access, **options)   # verifies every model before load
@@ -141,6 +184,10 @@ def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True,
             engine.warm_up()
     except models.ModelIntegrityError as exc:                   # names model files only, no document content
         raise StartError(_MODELS_MESSAGE.format(detail=exc), 3) from None
+    except (ImportError, OSError) as exc:                       # a library loaded with the models
+        if blocked_by_app_control(exc):
+            raise StartError(_BLOCKED_MESSAGE, 6) from None
+        raise
     token = new_token()
     from .workspace import HistoryStore, PreferencesStore
 

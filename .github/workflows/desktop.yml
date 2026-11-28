@@ -77,6 +77,9 @@ jobs:
 
   launcher:
     name: launcher (${{ matrix.os }})
+    permissions:
+      contents: read
+      id-token: write                 # OIDC sign-in to Azure for Artifact Signing (no stored secret)
     strategy:
       fail-fast: false
       matrix:
@@ -110,7 +113,55 @@ jobs:
         run: |
           if [ ! -f models/MANIFEST.json ]; then python scripts/fetch_models.py --out models; fi
       - name: Build the app with the models next to it (PyInstaller)
-        run: python scripts/build_launcher.py --models models --zip
+        run: python scripts/build_launcher.py --models models
+      # Windows Smart App Control blocks every unsigned .exe, .dll and .pyd (D-28). Files already
+      # signed by their publisher with RSA keep that signature; everything else is signed with the
+      # WDI Artifact Signing certificate profile. Signing runs when the repository variable
+      # ARTIFACT_SIGNING_ENDPOINT is set (see docs/SIGNING.md); without it the build is a test build.
+      - name: List the binaries that need a signature (Windows)
+        if: runner.os == 'Windows'
+        run: python scripts/windows_signing.py list-unsigned --root dist/ClinicSafeAI --catalog dist/unsigned-binaries.txt
+      - name: Sign in to Azure for signing (OIDC, no stored secret)
+        if: runner.os == 'Windows' && vars.ARTIFACT_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the binaries (Artifact Signing, RSA, timestamped)
+        if: runner.os == 'Windows' && vars.ARTIFACT_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-catalog: ${{ github.workspace }}\dist\unsigned-binaries.txt
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+          timeout: 1800
+      - name: Every binary has a signature Smart App Control accepts (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [ -n "${{ vars.ARTIFACT_SIGNING_ENDPOINT }}" ] && [ "${{ github.event_name }}" != "pull_request" ]; then
+            python scripts/windows_signing.py verify --root dist/ClinicSafeAI
+          else
+            echo "::warning::Unsigned test build: Smart App Control will block it. Not for clinics (docs/SIGNING.md)."
+            python scripts/windows_signing.py verify --root dist/ClinicSafeAI --report-only
+          fi
+      - name: Pack the app (after signing)
+        run: python scripts/build_launcher.py --zip-only
       - name: Self-test of the built app, rules only (OS key store, SQLCipher, review screen)
         shell: bash
         env:
