@@ -430,7 +430,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
             <div className="scroll" ref={scroller}>
               {reviewing && (
                 <p className="muted small page-hint">
-                  Drag over anything on the right that must not be shared, such as a signature, a photo or
+                  To replace a word, use the Text view. Here, drag over anything on the right that must not be shared, such as a signature, a photo or
                   handwriting, to cover it. Click a covered area to uncover it.
                 </p>
               )}
@@ -450,6 +450,13 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
               <div className="hover-word" aria-hidden="true"
                 style={{ left: hover.left - 2, top: hover.top - 1, width: hover.width + 4, height: hover.height + 2 }} />
             )}
+            {reviewing ? (
+              <p className="muted small page-hint mark-hint">
+                Missed something? Click a word, or drag over any text, in the Original column to replace it.
+              </p>
+            ) : job.state === "BLOCKED" ? (
+              <p className="muted small page-hint mark-hint">Marking is off while this file can't be shared.</p>
+            ) : null}
             {visibleRows.map(row)}
             {hiddenCount > 0 && (
               <div className="hidden-section">

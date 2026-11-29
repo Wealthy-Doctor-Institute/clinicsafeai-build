@@ -66,7 +66,12 @@ BRIDGE_SCRIPT = """(function () {
     new QWebChannel(window.qt.webChannelTransport, function (channel) { p._QWebChannel = channel; });
   }
   p.api.save_file = function (name, data, ticket) {
-    p._jsApiCallback('save_file', [name, data, ticket], String(ticket));
+    // pywebview hands each call's return value to _returnValuesCallbacks[function][id] once the
+    // call ends. The answer comes as the clinicsafeai-saved event, so this callback only ends it.
+    var id = String(ticket);
+    var back = p._returnValuesCallbacks = p._returnValuesCallbacks || {};
+    (back.save_file = back.save_file || {})[id] = function () { delete back.save_file[id]; };
+    p._jsApiCallback('save_file', [name, data, ticket], id);
   };
   return 'ready';
 })()"""
