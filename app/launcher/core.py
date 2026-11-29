@@ -247,14 +247,38 @@ def main(argv=None) -> int:
     if args.headless:
         return run_headless(args)
     if not args.browser and not args.no_browser and os.environ.get("CLINICSAFEAI_BROWSER") != "1":
+        # The app is its own window (R1.1, D-40). If the window cannot start, the doctor is told
+        # so plainly: the review screen is never moved into a web browser behind their back.
         from app.launcher import native
         if native.available():
             try:
                 return native.run_native(rules_only=args.rules_only, close_after=args.close_after)
             except RuntimeError:
-                pass                                    # no usable web view: the browser launcher below
+                pass
+        show_window_problem(_WINDOW_PROBLEM)
+        return 7
+    # Developers only: --browser (or CLINICSAFEAI_BROWSER=1) serves the screen to a web browser.
     from app.launcher.window import run_window
     return run_window(rules_only=args.rules_only, open_browser=not args.no_browser, close_after=args.close_after)
+
+
+_WINDOW_PROBLEM = ("ClinicSafeAI can't open its window on this computer. On Windows it needs Microsoft Edge "
+                   "WebView2, which comes with Windows 10 and 11: run Windows Update, then open ClinicSafeAI "
+                   "again. If it still does not open, ask your IT support.")
+
+
+def show_window_problem(message: str) -> None:
+    """A plain message box (Tk, which comes with the app), or the console when there is none."""
+    try:
+        import tkinter
+        from tkinter import messagebox
+
+        root = tkinter.Tk()
+        root.withdraw()
+        messagebox.showerror(APP_NAME, message, parent=root)
+        root.destroy()
+    except Exception:                                   # noqa: BLE001 - no display: the console instead
+        print(message, file=sys.stderr)
 
 
 def run_engine_child(args) -> int:

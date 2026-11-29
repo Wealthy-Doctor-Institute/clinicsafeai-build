@@ -87,4 +87,4 @@ in ClinicSafeAI before you remove it.
   installing: `Get-FileHash ClinicSafeAI-Setup-1.3.0.exe -Algorithm SHA256` (Windows) or
   `shasum -a 256 ClinicSafeAI-1.3.0.dmg` (Mac), and compare with the list.
 - The app window uses Microsoft Edge WebView2 (part of Windows 10 and 11). Without it, ClinicSafeAI
-  opens in the web browser instead.
+  says so and does not start; it never opens in a web browser instead. Windows Update installs it.

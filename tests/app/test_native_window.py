@@ -240,23 +240,27 @@ def test_the_bridge_refuses_bad_data_and_respects_a_cancelled_dialog(tmp_path):
     assert bridge.save_file("report_2026-11-25_0001.pdf", base64.b64encode(b"x").decode()) == {"saved": False}
 
 
-def test_r1_1_the_launcher_opens_the_window_and_falls_back_to_the_browser(monkeypatch):
-    calls = []
+def test_d40_the_app_opens_its_own_window_and_never_sends_the_doctor_to_a_browser(monkeypatch):
+    """R1.1, D-40: the app is its own window. When the window cannot start, the doctor gets a plain
+    message, not the review screen in a web browser. `--browser` stays a developer option."""
+    calls, shown = [], []
     monkeypatch.setattr(native, "available", lambda: True)
     monkeypatch.setattr(native, "run_native", lambda **kw: calls.append("native") or 0)
+    monkeypatch.setattr(core, "show_window_problem", shown.append)
     window_module = types.ModuleType("app.launcher.window")       # the Tk launcher, without Tk
     window_module.run_window = lambda **kw: calls.append("browser") or 0
     monkeypatch.setitem(sys.modules, "app.launcher.window", window_module)
     monkeypatch.delenv("CLINICSAFEAI_BROWSER", raising=False)
-    assert core.main([]) == 0 and calls == ["native"]
-    assert core.main(["--browser"]) == 0 and calls[-1] == "browser"
+    assert core.main([]) == 0 and calls == ["native"] and shown == []
 
     def no_webview(**kw):
         raise RuntimeError("WebView2RuntimeNotFound")
     monkeypatch.setattr(native, "run_native", no_webview)
-    assert core.main([]) == 0 and calls[-1] == "browser"
+    assert core.main([]) == 7 and "browser" not in calls and len(shown) == 1
     monkeypatch.setattr(native, "available", lambda: False)
-    assert core.main([]) == 0 and calls[-1] == "browser"
+    assert core.main([]) == 7 and "browser" not in calls and len(shown) == 2
+    assert "WebView2" in shown[0] or "window" in shown[0]
+    assert core.main(["--browser"]) == 0 and calls[-1] == "browser"       # developers only
 
 
 # --- the check inside the window (app/launcher/window_check.py, D-40) -----------------------------
