@@ -13,8 +13,8 @@ from datetime import date, datetime, timezone
 from typing import Callable
 
 from contracts import (
-    CATEGORIES, CONTRACT_VERSION, EXPORT_RESCAN_REASON, VAULT_ERROR_STATUS, DocumentResult, GateState, JobState,
-    PrivacyEngine, TokenVault, VaultAccess, VaultError, VaultState, export_header_text,
+    CATEGORIES, CONTRACT_VERSION, EXPORT_RESCAN_REASON, VAULT_ERROR_STATUS, DocumentResult, ExportNotPossible,
+    GateState, JobState, PrivacyEngine, TokenVault, VaultAccess, VaultError, VaultState, export_header_text,
 )
 from deid import audit
 from deid.report import build_report, load_benchmark
@@ -24,7 +24,8 @@ from . import report_pdf
 from .jobs import Job, JobStore
 from .registry import EXPORT_FORMATS, Registry
 
-MEDIA_TYPES = {"md": "text/markdown", "txt": "text/plain", "csv": "text/csv"}
+MEDIA_TYPES = {"md": "text/markdown", "txt": "text/plain", "csv": "text/csv", "pdf": "application/pdf",
+               "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 
 # code -> (HTTP status, plain-language message that says what to do next; spec 7.3). No PHI.
 PROBLEMS: dict[str, tuple[int, str]] = {
@@ -48,6 +49,7 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "not_approved": (409, "This file has not been approved yet. Please review and approve it first."),
     "format_not_allowed": (422, "That download format is not available for this file. Please choose another."),
     "header_not_available": (422, "The header line is not available yet. Please download without it."),
+    "format_not_possible": (422, "This file can't be saved in that format. Please choose Word or plain text instead."),
     "export_not_available": (501, "Downloads are not available in this version. Please contact support."),
     "export_blocked": (409, "The download was stopped because it may still contain patient details. "
                             "Please review the file again."),
@@ -238,13 +240,21 @@ class EngineService:
         header_text = export_header_text(date.today().isoformat(), self.engine_version) if header else None
         try:
             data = self.registry.writer.write(job.doc, job.result, fmt, header=header_text)
-            # The header line is fixed text (label, date, version): everything after it is re-scanned.
-            content = data.split(b"\n", 1)[1] if header_text else data
-            with self._lock:
-                leftover = len(self.engine.rescan_export(content))
-        except Exception as exc:                # an export that cannot be checked is not released
+        except ExportNotPossible:               # nothing written: the physician picks another format
+            log["error_type"] = "ExportNotPossible"
+            raise Problem("format_not_possible") from None
+        except Exception as exc:                # an export that cannot be written is not released
             log["error_type"] = type(exc).__name__
-            leftover = 1
+            data = None
+        leftover = 1
+        if data is not None:
+            try:
+                content = self._written_text(data, fmt, header_text)
+                with self._lock:
+                    leftover = len(self.engine.rescan_export(content, job.result))
+            except Exception as exc:            # an export that cannot be checked is not released
+                log["error_type"] = type(exc).__name__
+                leftover = 1
         if leftover:
             # Back to review with a gate that cannot pass as it stands; the reason clears the next
             # time the engine works out the gate after a reviewer action (R5.4, contract 0.2.0).
@@ -259,6 +269,25 @@ class EngineService:
             raise Problem("export_not_available") from None
         self.jobs.transition(job, JobState.EXPORTED)
         return data, name, MEDIA_TYPES[fmt]
+
+    def _written_text(self, data: bytes, fmt: str, header_text: str | None) -> bytes:
+        """Text of the download as written, for the re-scan (R5.4). The fixed header line (label,
+        date, version) is left out; everything else is scanned. A Word or PDF download is read back
+        with the adapter that reads uploads; anything it hides or cannot read stops the download."""
+        if fmt not in ("docx", "pdf"):
+            return data.split(b"\n", 1)[1] if header_text else data
+        adapter = self.registry.adapter_for(f"download.{fmt}")
+        if adapter is None:
+            raise ValueError("no reader for this download format")
+        written = adapter.read(data, "export")
+        if written.unsupported or written.validate() or any(u.hidden for u in written.units):
+            raise ValueError("the download holds content that cannot be checked")
+        texts = [u.text for u in written.units]
+        if header_text:
+            if not texts or texts[0].strip() != header_text:
+                raise ValueError("the header line is not where it was written")
+            texts = texts[1:]
+        return "\n\n".join(texts).encode("utf-8")
 
     def report(self, job_id: str, variant: str, log: dict) -> dict:
         """Report JSON (R6). The detailed variant holds original values: PHI, on screen only."""

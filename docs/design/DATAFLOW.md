@@ -53,8 +53,8 @@ flowchart TB
     EW["export.py ExportWriter.write() + neutral_name()"]
   end
 
-  RS["deid engine.py rescan_export(bytes)"]
-  OUT["Download: deidentified_YYYY-MM-DD_NNNN.md/.txt/.csv"]:::out
+  RS["deid engine.py rescan_export(text, result)"]
+  OUT["Download: deidentified_YYYY-MM-DD_NNNN, same type as the source (.txt/.docx/.pdf/.csv) or .md"]:::out
   AI["BAA-covered AI service (outside the app)"]
   RN["app/ui Restore names -> POST /restore -> TokenVault.restore()"]:::phi
 
@@ -104,8 +104,8 @@ flowchart TB
 | 21 | Build report | Privacy engine (Dev 1) | `build_report(doc, result, ...)`, `load_benchmark(version)` | `deid/report.py` | Done (M4) | result -> report dict (summary or detailed) | `report.schema.json`, `benchmark/<version>.json` |
 | 22 | Render report | UI (Dev 3) | `ReportView`; summary PDF (`render`) | `app/ui/src/components/ReportView.tsx`; `app/engine/report_pdf.py` | Done (M4; HTML export not yet) | report dict -> screen, PDF, HTML | report schema |
 | 23 | Approve | Engine service (Dev 3) | `approve()` route | `app/engine/main.py` | Existing (M1) | attestation -> APPROVED or 409 | `jobs.py`, gate |
-| 24 | Write download | Documents (Dev 2) | `DocumentWriter.write` (chooses `MarkdownWriter`, `TextWriter` or `CsvWriter`); `neutral_name()` | `documents/export.py` | Existing (M2) | `DocumentResult.redacted_units` -> bytes, file name | `contracts.interfaces.ExportWriter` |
-| 25 | Re-scan download | Privacy engine (Dev 1) | `PrivacyEngine.rescan_export()` | `deid/engine.py` | Existing (M1) | bytes -> findings (must be empty) | `pipeline.py` `residual()` |
+| 24 | Write download | Documents (Dev 2) | `DocumentWriter.write` (chooses `TextWriter`, `MarkdownWriter`, `CsvWriter`, `DocxWriter` or `PdfWriter`; D-25); `neutral_name()` | `documents/export.py` | Existing (M2) | `DocumentResult.redacted_units` -> bytes, file name | `contracts.interfaces.ExportWriter` |
+| 25 | Re-scan download | Privacy engine (Dev 1) | `PrivacyEngine.rescan_export(data, result)`; Word and PDF read back first by `EngineService._written_text` | `deid/engine.py`, `app/engine/service.py` | Existing (M1), D-25 | text of the download -> findings (must be empty; text the reviewer kept is permitted) | `pipeline.py` `residual()` |
 | 26 | Return file | Engine service (Dev 3) | `export()` route | `app/engine/main.py` | Existing (M1) | bytes -> HTTP download, job EXPORTED | `jobs.py`, `audit.py` |
 | 27 | Restore names | UI + engine (Dev 3) -> vault (Dev 1) | `Restore`; `restore()` route -> `VaultAccess.check_pin()`, `TokenVault.restore()` | `app/ui/src/screens/Restore.tsx`; `app/engine/service.py`; `deid/vault/access.py` | Done (desktop PIN); role check M5 | text with tokens -> text with names | `contracts.VaultAccess` |
 | 27a | Set up, unlock, lock, recover the vault; PIN, retention, delete a patient | UI + engine (Dev 3) -> vault (Dev 1) | `Setup`, `Unlock`, `Settings`; `/v1/vault/*` routes -> `DesktopVault` | `app/ui/src/screens/Vault.tsx`; `app/engine/main.py`, `service.py`; `deid/vault/access.py` | Done (contract 0.2.0) | PIN, passphrase, days, patient code -> vault state | `contracts.VaultAccess`, `VAULT_ERROR_STATUS` |
@@ -239,7 +239,7 @@ sequenceDiagram
   UI->>S: POST /export {format}
   S->>EW: write(doc, result, fmt)
   EW-->>S: bytes, neutral name
-  S->>PE: rescan_export(bytes)
+  S->>PE: rescan_export(text, result)
   alt no findings
     S->>J: transition -> EXPORTED
     S-->>UI: file download
@@ -278,7 +278,7 @@ sequenceDiagram
 | `deid/names.py` | Dev 1 | Done | `NameIndex`, `name_key`, `promotable`, `relative_context`, `labelled_context` | `deid/pipeline.py`, `deid/engine.py` |
 | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Dev 2 | Existing (M2) | `<Format>Adapter.read` | `app/engine/registry.py` |
 | `documents/inventory.py` | Dev 2 | Existing (M2) | `Inventory`, `collect_hidden`, `unsupported_parts` | adapters |
-| `documents/export.py` | Dev 2 | Existing (M2) | `DocumentWriter`, `MarkdownWriter`, `TextWriter`, `CsvWriter`, `neutral_name` | `app/engine/main.py` `default_registry()`, `app/engine/jobs.py` |
+| `documents/export.py` | Dev 2 | Existing (M2), D-25 | `DocumentWriter`, `MarkdownWriter`, `TextWriter`, `CsvWriter`, `DocxWriter`, `PdfWriter`, `neutral_name` | `app/engine/main.py` `default_registry()`, `app/engine/jobs.py` |
 | `app/engine/main.py` | Dev 3 | Existing (M1) | `create_app`, `serve`, `run`; routes in `openapi.yaml` (Starlette) | UI, desktop shell |
 | `app/engine/service.py` | Dev 3 | Existing (M1) | `EngineService` (upload, view, review, approve, export, restore), `Problem`, `PROBLEMS` | `main.py` |
 | `app/engine/jobs.py` | Dev 3 | Existing (M1) | `JobStore`, `Job`, `next_export_name` (numbers the day's downloads, name from `documents.export.neutral_name`) | `main.py` |

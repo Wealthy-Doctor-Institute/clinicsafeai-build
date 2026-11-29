@@ -59,17 +59,17 @@ try {
   }
   await shot(page, "review");
 
-  // D-22: keeping an item the final check before download still finds is not possible. The item
-  // stays to check, with the reason and no Keep button, and Approve stays unavailable until it is removed.
+  // D-25: Keep is final. The kept item leaves the list straight away, shows "Kept by you" when
+  // picked again, and the download keeps the text (the final check permits what the reviewer kept).
   const eponym = page.locator(".checklist button", { hasText: "Heberden" });
   await eponym.click();
+  const eponymId = await page.locator(".cell.orig mark.sel").first().getAttribute("data-finding");
   await page.getByRole("button", { name: "Keep", exact: true }).click();
-  await page.getByText("This can't be kept: the final check before download still finds it").waitFor();
-  assert.equal(await page.getByRole("button", { name: "Keep", exact: true }).count(), 0, "no Keep for a final-check item");
-  await page.getByText("1 item can't be kept, because the final check before download still finds it.").waitFor();
-  await shot(page, "final-check");
-  await page.getByRole("button", { name: "Remove", exact: true }).click();
   await page.waitForFunction(() => ![...document.querySelectorAll(".checklist button")].some((b) => b.textContent.includes("Heberden")));
+  await page.waitForFunction((id) => document.querySelector(`.cell.orig mark[data-finding="${id}"]`)
+    ?.classList.contains("s-kept_by_user"), eponymId);
+  assert.ok((await page.locator(".cell.red").allTextContents()).join("\n").includes("Heberden"), "kept text is shared as is");
+  await shot(page, "kept");
 
   if (process.env.E2E_MODELS) {
     // D-23: a model reports the daughter's lower-case name, and after a family word it is replaced
@@ -119,12 +119,16 @@ try {
   // R5.7 reminder, then R5.2-R5.5 download with the optional first line.
   await page.getByText("Business Associate Agreement").waitFor();
   await page.getByRole("button", { name: "I understand" }).click();
+  const formatSelect = page.locator(".card", { hasText: "Share with your AI service" }).locator("select");
+  assert.equal(await formatSelect.inputValue(), "txt", "the default download is the same type as the file (D-25)");
+  await formatSelect.selectOption("md");
   await page.getByLabel(/Add a first line/).check();
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download for AI" }).click()]);
   assert.match(download.suggestedFilename(), /^deidentified_\d{4}-\d{2}-\d{2}_\d{4}\.md$/, "neutral file name");
   const content = readFileSync(await download.path(), "utf-8");
   assert.match(content.split("\n")[0], /^<!-- Safe Harbor candidate, \d{4}-\d{2}-\d{2}, engine [\w.+-]+ -->$/);
   for (const value of [...SEEDED, missed]) assert.ok(!content.includes(value), `download hides ${value}`);
+  assert.ok(content.includes("Heberden"), "the kept item is in the download (D-25)");
   const patient = content.match(/\[PATIENT-[0-9A-Z]{6}\]/g) ?? [];
   assert.ok(patient.length >= 3 && new Set(patient).size === 1, "one code for every mention of the patient");
   await page.getByText(/^Saved as deidentified_/).waitFor();
@@ -226,7 +230,7 @@ try {
   assert.deepEqual(errors, [], "no errors in the page");
   const expected = new Set(["403 /v1/restore", "403 /v1/vault/unlock", "423 /v1/vault/unlock", "403 /v1/vault/recover"]);
   assert.deepEqual(refused.filter((r) => !expected.has(r)), [], "only the deliberate wrong PINs were refused");
-  console.log("e2e flow passed: setup, review, final check, keep/remove, add missed, report, approve, download with header, " +
+  console.log("e2e flow passed: setup, review, keep is final, keep/remove, add missed, report, approve, download with header, " +
     "report PDF, copy, restore, lock/unlock, PIN lock, settings, delete patient, recovery, discard");
 } finally {
   await browser.close();

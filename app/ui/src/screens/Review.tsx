@@ -5,7 +5,7 @@ import { Marked } from "../components/Marked.tsx";
 import { ReportView } from "../components/ReportView.tsx";
 import {
   ADDABLE, AI_REMINDER, ATTESTATION, categoryLabel, family, FAMILY_LABEL, GATE, locatorLabel, reasonWording,
-  FINAL_CHECK, reviewWording, STATUS_WORDING, type Family,
+  reviewWording, STATUS_WORDING, type Family,
 } from "../labels.ts";
 import { sliceCodePoints, trimSelection, utf16ToCodePoints } from "../text.ts";
 import type { Highlight, Job, Report, UnitView } from "../types.ts";
@@ -32,11 +32,13 @@ interface Pending {
   text: string;
 }
 
+/** Download formats per file type (contracts.EXPORT_FORMATS, D-25): the first is the default and
+ * is the same type as the file that was added. */
 const FORMATS: Record<string, [string, string][]> = {
-  txt: [["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]],
-  docx: [["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]],
-  pdf: [["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]],
-  csv: [["csv", "Spreadsheet (.csv)"]],
+  txt: [["txt", "Plain text (.txt), same as the original"], ["md", "Markdown (.md)"]],
+  docx: [["docx", "Word (.docx), same as the original"], ["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]],
+  pdf: [["pdf", "PDF (.pdf), same as the original"], ["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]],
+  csv: [["csv", "Spreadsheet (.csv), same as the original"]],
 };
 
 /** Same table row: cells of one spreadsheet row, or of one row of a Word table. */
@@ -161,12 +163,10 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
   const decide = (action: "remove" | "keep") => current && run(async () => {
     const id = current.finding_id;
     apply(await api.decide(jobId, id, action));
+    // Remove and Keep are both final (D-25): the item leaves the list and the next one is shown.
     const next = toCheck.find((i) => i.finding_id !== id);
-    const view = await load();
-    // A kept item the final check still finds stays open, so its explanation stays in view (D-22).
-    const reopened = view.some((u) => u.highlights_original.some((h) => h.finding_id === id && h.review_reason === FINAL_CHECK));
-    if (reopened) pick(id);
-    else if (next) pick(next.finding_id);
+    await load();
+    if (next) pick(next.finding_id);
   });
 
   const addMissed = () => pending && run(async () => {
@@ -359,9 +359,7 @@ export function Review({ jobId, fileName, session, onSession, onJob, onClose }: 
               {reviewing && ["review", "removed_by_user", "kept_by_user"].includes(current.status) && (
                 <div className="actions">
                   <button className="primary" disabled={busy} onClick={() => decide("remove")}>Remove</button>
-                  {current.review_reason !== FINAL_CHECK && (
-                    <button disabled={busy} onClick={() => decide("keep")}>Keep</button>
-                  )}
+                  <button disabled={busy} onClick={() => decide("keep")}>Keep</button>
                 </div>
               )}
             </div>

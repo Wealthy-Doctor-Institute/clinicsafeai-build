@@ -130,13 +130,12 @@ def test_r2_6_verifier_finding_becomes_a_review_item_with_original_offsets(engin
     assert line[item.start:item.end] == "(419) 555-0182"
     assert result.gate == "REVIEW" and result.gate_reasons == {"verifier": 1}
     assert "555-0182" not in joined(result) and "[PHONE]" in joined(result)
-    # Keeping it does not let it through: the download re-scan would find the same number (R5.4,
-    # D-22), so the item stays in review with the reason final_check and stays hidden.
+    # Keeping it is final (D-25): it leaves the list, shows as written and is not reported again.
     kept = engine.apply_decision(result, item.finding_id, "keep")
     again = next(f for f in kept.findings if f.finding_id == item.finding_id)
-    assert (again.status, again.review_reason) == ("review", "final_check")
-    assert "555-0182" not in joined(kept) and "Maria" not in joined(kept)
-    assert kept.gate == "REVIEW" and len(kept.findings) == len(result.findings)   # not reported twice
+    assert again.status == "kept_by_user"
+    assert "555-0182" in joined(kept) and "Maria" not in joined(kept)
+    assert kept.gate == "PASS" and len(kept.findings) == len(result.findings)     # not reported twice
 
 
 def test_decisions_are_limited_to_review_items_and_known_actions(engine):
@@ -362,25 +361,38 @@ def _verifier_tags(engine, monkeypatch, *words):
     monkeypatch.setattr(engine._deid, "residual", residual)
 
 
-def test_r5_4_a_kept_item_the_final_check_still_finds_goes_back_to_review(engine, monkeypatch):
-    """D-22. Keeping "Heberden" let the file be approved, then the download re-scan (R5.4) stopped it
-    without saying which text. The second check now runs on kept text as the download check does:
-    the item stays in review with the reason final_check, so the file is never approved with it."""
+def test_r2_6_d25_keep_is_final_even_when_the_second_check_still_finds_it(engine, monkeypatch):
+    """D-25 (replaces D-22). Keeping "Heberden" used to send it back to the list with only Remove
+    offered, which read as Keep not working. The reviewer's Keep now stays, and the download
+    re-scan permits the kept text, while every other identifier still blocks."""
     _verifier_tags(engine, monkeypatch, "Heberden")
     lines = ["Patient: Maria Gonzalez  MRN: 4482913", "History is notable for Heberden nodes."]
     result = engine.process_document(make_doc(lines))
     item = next(f for f in result.findings if f.review_reason == "verifier")
     assert lines[item.unit_id == "u0001"][item.start:item.end] == "Heberden"
+    assert "Heberden" not in joined(result)                  # shown as a tag until decided
 
     kept = engine.apply_decision(result, item.finding_id, "keep")
     again = next(f for f in kept.findings if f.finding_id == item.finding_id)
-    assert (again.status, again.review_reason) == ("review", "final_check")
-    assert kept.gate == "REVIEW" and kept.gate_reasons == {"final_check": 1}
-    assert "Heberden" not in joined(kept)                    # shown as a tag until decided
+    assert again.status == "kept_by_user" and again.review_reason != "final_check"
+    assert kept.gate == "PASS" and kept.gate_reasons == {}
+    assert "Heberden nodes" in joined(kept)
 
-    removed = engine.apply_decision(kept, item.finding_id, "remove")
-    assert removed.gate == "PASS" and "Heberden" not in joined(removed)
-    assert engine.rescan_export(joined(removed).encode()) == []
+    written = joined(kept).encode()
+    assert engine.rescan_export(written, kept) == []                     # the kept text is permitted
+    assert [f.category for f in engine.rescan_export(written)] == ["PERSON"]   # without the result: found
+    _verifier_tags(engine, monkeypatch, "Heberden", "Gonzalez")
+    leaked = (joined(kept) + "\nCall Gonzalez.").encode()
+    assert [f.category for f in engine.rescan_export(leaked, kept)] == ["PERSON"]   # anything else still blocks
+
+
+def test_r5_4_d25_only_the_whole_kept_text_is_permitted(engine, monkeypatch):
+    _verifier_tags(engine, monkeypatch, "Heberden", "Heberdenson")
+    result = engine.process_document(make_doc(["History is notable for Heberden nodes."]))
+    item = next(f for f in result.findings if f.review_reason == "verifier")
+    kept = engine.apply_decision(result, item.finding_id, "keep")
+    assert engine.rescan_export(b"Seen by Dr Heberdenson today.", kept)  # a longer word is not the kept text
+    assert engine.rescan_export(b"Heberden nodes again.", kept) == []
 
 
 def test_r2_6_a_kept_item_the_final_check_does_not_find_stays_kept(engine, monkeypatch):

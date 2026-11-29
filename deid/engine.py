@@ -33,8 +33,6 @@ from .taxonomy import CLINICAL_TERMS, RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
 from .vault import InMemoryTokenVault
 
 _REVIEW_REASON = {"near_miss": "low_confidence", "lowercase_name": "lowercase_name"}
-# A kept item the second check still finds; the download re-scan would stop the file (R5.4, D-22).
-FINAL_CHECK = "final_check"
 _DECIDABLE = ("review", "removed_by_user", "kept_by_user")
 _LINKABLE = ("auto", "added_by_user", "removed_by_user")     # findings whose text is replaced
 _PLACEHOLDER = re.compile(r"\[[A-Z_]+(?:-[0-9A-HJKMNP-TV-Z]{6})?\]")     # tag or token
@@ -235,13 +233,19 @@ class ClinicPrivacyEngine:
         self._deid.detect_with_review(text)
         self._deid.residual(text, [])
 
-    def rescan_export(self, data: bytes) -> list[Finding]:
+    def rescan_export(self, data: bytes, result: DocumentResult | None = None) -> list[Finding]:
+        """Final scan of the written download (R5.4). With `result`, text the reviewer kept is
+        permitted where it appears whole (D-25); everything else that is found blocks the save."""
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise ValueError("export is not valid UTF-8") from exc
         text, _, index_map = normalize_text(text)
         protected = [m.span() for m in _PLACEHOLDER.finditer(text)]
+        for value in self._kept_values(result):
+            pattern = re.compile(r"(?<![\w])" + re.escape(value) + r"(?![\w])")
+            protected.extend(m.span() for m in pattern.finditer(text))
+        protected.sort()
         findings: list[Finding] = []
         taken: list[tuple[int, int]] = []
         this_year = date.today().year
@@ -258,6 +262,22 @@ class ClinicPrivacyEngine:
                                     index_map[span[1] - 1] + 1, hit["entity"], float(hit["score"]),
                                     [hit["engine"]], "review", f"[{hit['entity']}]", review_reason="verifier"))
         return findings
+
+    def _kept_values(self, result: DocumentResult | None) -> list[str]:
+        """Normalized text of every item the reviewer kept, longest first. In memory only."""
+        if result is None:
+            return []
+        job = self._jobs.get(result.job_id)
+        if job is None:
+            return []
+        values = set()
+        for f in result.findings:
+            if f.status == "kept_by_user" and f.finding_id in job.spans and f.unit_id in job.units:
+                start, end = job.spans[f.finding_id]
+                value = job.units[f.unit_id].text[start:end].strip()
+                if any(ch.isalnum() for ch in value):
+                    values.add(value)
+        return sorted(values, key=len, reverse=True)
 
     # -- job state ---------------------------------------------------------------------------
     def forget(self, job_id: str) -> None:
@@ -374,8 +394,8 @@ class ClinicPrivacyEngine:
             output, segments, protected = self._render(job, job_id, unit_id, findings, age)
             if round_no == _VERIFY_ROUNDS:
                 break
-            new, reopened = self._verify(job, unit_id, output, segments, protected, findings)
-            if not new and not reopened:
+            new = self._verify(job, unit_id, output, segments, protected, findings)
+            if not new:
                 break
             findings.extend(new)
         return output
@@ -399,7 +419,9 @@ class ClinicPrivacyEngine:
             pos += start - cursor
             value = u.text[start:end]
             if f.status == "kept_by_user":
-                new, shield, f.replacement = value, False, ""
+                # The reviewer's Keep is final (D-25): the kept text is shown as it is and is not
+                # scanned again, so the second check never sends it back to review.
+                new, shield, f.replacement = value, True, ""
             else:
                 new, shield = f"[{f.category}]", True
                 if f.status != "review":
@@ -420,14 +442,12 @@ class ClinicPrivacyEngine:
         return "".join(out), segments, protected
 
     def _verify(self, job: _Job, unit_id: str, output: str, segments, protected,
-                findings: list[Finding]) -> tuple[list[Finding], bool]:
+                findings: list[Finding]) -> list[Finding]:
         """Scan the redacted text; anything found outside existing findings becomes a review item.
-        Kept text is scanned too, as the download re-scan will scan it (R5.4): a kept item the check
-        still finds goes back to review with the reason final_check (D-22). Returns (new items,
-        whether a kept item went back to review)."""
+        Replacements and kept text are protected, so a kept item stays kept (D-25)."""
         u = job.units[unit_id]
         if u.failed:
-            return [], False
+            return []
 
         def source(pos: int, is_end: bool) -> int:
             shift = 0
@@ -439,18 +459,11 @@ class ClinicPrivacyEngine:
             return pos - shift
 
         taken = sorted(job.spans[f.finding_id] for f in findings if f.unit_id == unit_id)
-        kept = [f for f in findings if f.unit_id == unit_id and f.status == "kept_by_user"]
-        new, reopened = [], False
+        new = []
         for hit in self._deid.residual(output, protected):
             if _permitted_generalized(output, hit["start"], hit["end"]):
                 continue                        # same rule as the download re-scan ("MRN" before a code)
             span = (source(hit["start"], False), source(hit["end"], True))
-            for f in kept:
-                start, end = job.spans[f.finding_id]
-                if f.status == "kept_by_user" and start < span[1] and span[0] < end:
-                    f.status, f.review_reason = "review", FINAL_CHECK
-                    f.detectors = sorted({*f.detectors, hit["engine"]})
-                    reopened = True
             for start, end in _subtract(span, taken):
                 start, end = _trim(u.text, start, end)
                 if end <= start or not any(ch.isalnum() for ch in u.text[start:end]):
@@ -458,7 +471,7 @@ class ClinicPrivacyEngine:
                 new.append(self._finding(job, unit_id, start, end, hit["entity"], hit["score"],
                                          [hit["engine"]], "review", "verifier"))
                 taken = sorted(taken + [(start, end)])
-        return new, reopened
+        return new
 
     # -- result ------------------------------------------------------------------------------
     def _result(self, job: _Job, job_id: str, findings: list[Finding], redacted: dict[str, str]) -> DocumentResult:

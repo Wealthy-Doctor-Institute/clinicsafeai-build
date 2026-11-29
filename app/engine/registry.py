@@ -7,11 +7,10 @@ writer; a file type without an adapter is refused as unsupported.
 
 from __future__ import annotations
 
-from contracts import DocumentAdapter, ExportWriter
+from contracts import EXPORT_FORMATS, DocumentAdapter, ExportWriter
 
 EXTENSIONS = {".txt": "txt", ".csv": "csv", ".docx": "docx", ".pdf": "pdf"}
-# Download formats by source type (R5.2, decision D-11).
-EXPORT_FORMATS = {"txt": ("md", "txt"), "docx": ("md", "txt"), "pdf": ("md", "txt"), "csv": ("csv",)}
+__all__ = ["EXPORT_FORMATS", "EXTENSIONS", "Registry"]      # download formats: contracts.EXPORT_FORMATS (D-25)
 
 
 class Registry:
