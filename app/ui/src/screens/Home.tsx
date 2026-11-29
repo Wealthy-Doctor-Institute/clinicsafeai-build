@@ -1,4 +1,5 @@
 import { useRef, useState, type DragEvent } from "react";
+import { Spinner } from "../components/Spinner.tsx";
 
 import { api, ApiError } from "../api.ts";
 import { useT } from "../i18n.ts";
@@ -101,7 +102,10 @@ export function Home({ files, onOpened, onSelect }: Props) {
             >
               <div className="lines" aria-hidden="true"><span /><span /><span /></div>
               {busy ? (
-                <p className="big">{t("new.checking")}</p>
+                <>
+                  <p className="big" role="status"><Spinner />{t("new.checking")}</p>
+                  <p className="muted">{t("new.checking.hint")}</p>
+                </>
               ) : (
                 <>
                   <p className="big">{t("new.drop")}</p>
@@ -122,7 +126,7 @@ export function Home({ files, onOpened, onSelect }: Props) {
                 <span className="actions tight">
                   <button className="link" disabled={busy} onClick={() => void sample()}>{t("new.paste.sample")}</button>
                   <button className="primary" disabled={busy || !text.trim()} onClick={checkText}>
-                    {busy ? t("new.checking") : t("new.paste.check")}
+                    {busy ? <><Spinner />{t("new.checking")}</> : t("new.paste.check")}
                   </button>
                 </span>
               </div>

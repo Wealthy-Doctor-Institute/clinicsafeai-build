@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Spinner, Working } from "../components/Spinner.tsx";
 
 import { api, ApiError, saveFile } from "../api.ts";
 import { copyText } from "../clipboard.ts";
@@ -174,6 +175,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const [header, setHeader] = useState(false);
   const [report, setReport] = useState<Report | null>(null);
   const [busy, setBusy] = useState(false);
+  const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showHidden, setShowHidden] = useState(false);
@@ -234,6 +236,10 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     });
   };
 
+  const runAs = (label: string, work: () => Promise<void>) => {
+    setWorking(label);
+    return run(work);
+  };
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -245,10 +251,11 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
       if (e instanceof ApiError && e.status === 409) await load().catch(() => undefined);
     } finally {
       setBusy(false);
+      setWorking(null);
     }
   };
 
-  const decide = (action: "remove" | "keep") => current && run(async () => {
+  const decide = (action: "remove" | "keep") => current && runAs("Updating the version to share…", async () => {
     const id = current.finding_id;
     apply(await api.decide(jobId, id, action));
     // Remove and Keep are both final (D-25): the item leaves the list and the next one is shown.
@@ -257,25 +264,25 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     if (next) pick(next.finding_id);
   });
 
-  const addMissed = () => pending && run(async () => {
+  const addMissed = () => pending && runAs("Replacing it in the version to share…", async () => {
     apply(await api.add(jobId, pending.unitId, pending.start, pending.end, addCategory, everywhere));
     setPending(null);
     window.getSelection()?.removeAllRanges();
     await load();
   });
 
-  const takeBack = () => current && run(async () => {
+  const takeBack = () => current && runAs("Updating the version to share…", async () => {
     apply(await api.decide(jobId, current.finding_id, "undo"));
     setSelected(null);
     await load();
   });
 
-  const cover = (page: number, box: Box) => run(async () => {
+  const cover = (page: number, box: Box) => runAs("Covering that area…", async () => {
     apply(await api.cover(jobId, page, box));
     await load();
   });
 
-  const uncover = (areaId: string) => run(async () => {
+  const uncover = (areaId: string) => runAs("Uncovering that area…", async () => {
     apply(await api.uncover(jobId, areaId));
     await load();
   });
@@ -304,28 +311,28 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     }
   };
 
-  const approve = () => run(async () => {
+  const approve = () => runAs("Approving…", async () => {
     apply(await api.approve(jobId));
   });
 
-  const download = () => run(async () => {
+  const download = () => runAs("Preparing the file to share and checking it once more…", async () => {
     const { name, blob } = await api.export(jobId, format, header && TEXT_ONLY.includes(format));
     const saved = await saveFile(name, blob);
     setNotice(saved ? `Saved as ${name}. Upload this file to your AI service.` : NOT_SAVED);
     apply(await api.job(jobId));
   });
 
-  const showReport = () => run(async () => {
+  const showReport = () => runAs("Preparing the report…", async () => {
     setReport(await api.report(jobId));
   });
 
-  const reportPdf = () => run(async () => {
+  const reportPdf = () => runAs("Preparing the report PDF…", async () => {
     const { name, blob } = await api.reportPdf(jobId);
     const saved = await saveFile(name, blob);
     setNotice(saved ? `Report saved as ${name}. It contains no patient details.` : NOT_SAVED);
   });
 
-  const copy = () => run(async () => {
+  const copy = () => runAs("Checking the text once more before copying…", async () => {
     const { blob } = await api.export(jobId, format === "csv" ? "csv" : "txt");   // pictures are copied as text
     if (!(await copyText(await blob.text()))) throw new ApiError("Copying is not available here. Use Download instead.", "copy_failed", 0);
     setNotice(session.clipboardNoteSeen || !clipboardWarning ? "Copied." :
@@ -334,14 +341,18 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     apply(await api.job(jobId));
   });
 
-  const discard = () => run(async () => {
+  const discard = () => runAs("Discarding the file…", async () => {
     await api.discard(jobId);
     onClose(true);
   });
 
   reviewingRef.current = job?.state === "NEEDS_REVIEW";
   if (!job) {
-    return <div className="page"><p className="muted">{error ?? "Opening the file…"}</p></div>;
+    return (
+      <div className="page">
+        {error ? <p className="muted">{error}</p> : <p className="loading" role="status"><Spinner />Opening the file…</p>}
+      </div>
+    );
   }
   const gate = job.state === "BLOCKED" ? GATE.BLOCK : GATE[job.gate];
   const reviewing = job.state === "NEEDS_REVIEW";
@@ -472,6 +483,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
         </section>
         )}
 
+        {busy && working && <div className="toast"><Working>{working}</Working></div>}
         <aside className="side">
           {error && <div className="banner stop" role="alert">{error}</div>}
           {notice && <div className="banner ok" role="status">{notice}</div>}

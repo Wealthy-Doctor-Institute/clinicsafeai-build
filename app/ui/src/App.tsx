@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Spinner } from "./components/Spinner.tsx";
 
 import type { ReactNode } from "react";
 
@@ -187,7 +188,7 @@ export function App({ connected }: { connected: boolean }) {
       </Gate>
     );
   }
-  if (!vault) return <Gate><div className="page narrow"><p className="muted">Starting…</p></div></Gate>;
+  if (!vault) return <Gate><div className="page narrow"><p className="loading" role="status"><Spinner />Starting…</p></div></Gate>;
   if (vault.state === "not_set_up") return <Gate><Setup onDone={setVault} /></Gate>;
   if (vault.state === "locked") return <Gate><Unlock onDone={setVault} /></Gate>;
 

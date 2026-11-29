@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { api, ApiError, saveFile } from "../api.ts";
 import { copyText } from "../clipboard.ts";
+import { FilePick } from "../components/FilePick.tsx";
+import { Spinner, Working } from "../components/Spinner.tsx";
 import type { RestoreResult, RestoredFile } from "../types.ts";
 
 const FILE_TYPES = ".txt,.md,.csv,.json,.docx,.xlsx,.pdf,.png,.jpg,.jpeg,.tif,.tiff";
@@ -12,10 +14,10 @@ export function Restore() {
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [saved, setSaved] = useState<Omit<RestoredFile, "blob"> | null>(null);
-  const picker = useRef<HTMLInputElement>(null);
   const [pin, setPin] = useState("");
   const [result, setResult] = useState<RestoreResult | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [working, setWorking] = useState<"names" | "file" | null>(null);
+  const busy = working !== null;
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -23,7 +25,7 @@ export function Restore() {
 
   const restoreFile = async () => {
     if (!file) return;
-    setBusy(true);
+    setWorking("file");
     setError(null);
     setSaved(null);
     try {
@@ -37,12 +39,12 @@ export function Restore() {
       setError(e instanceof ApiError ? e.message : "Names could not be restored in this file. Please try again.");
     } finally {
       setPin("");
-      setBusy(false);
+      setWorking(null);
     }
   };
 
   const restore = async () => {
-    setBusy(true);
+    setWorking("names");
     setError(null);
     setCopied(false);
     try {
@@ -52,7 +54,7 @@ export function Restore() {
       setError(e instanceof ApiError ? e.message : "Names could not be restored. Please try again.");
     } finally {
       setPin("");
-      setBusy(false);
+      setWorking(null);
     }
   };
 
@@ -60,7 +62,6 @@ export function Restore() {
     setText("");
     setFile(null);
     setSaved(null);
-    if (picker.current) picker.current.value = "";
     setResult(null);
     setError(null);
     setCopied(false);
@@ -75,27 +76,33 @@ export function Restore() {
       </p>
       <label className="block">
         AI answer
-        <textarea rows={8} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
+        <textarea rows={8} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} disabled={busy} />
       </label>
-      <label className="block">
-        Or a file
-        <input ref={picker} type="file" accept={FILE_TYPES}
-               onChange={(e) => { setFile(e.target.files?.[0] ?? null); setSaved(null); }} />
-        <span className="muted small">
-          Text, Word, Excel, CSV, PDF or a picture. You get the same type of file back. In a PDF or a picture the details
-          are written over the codes, and its pages come back as pictures.
-        </span>
-      </label>
+      <div className="block">
+        <span className="field-label">Or a file</span>
+        <FilePick accept={FILE_TYPES} file={file} disabled={busy}
+          onFile={(f) => { setFile(f); setSaved(null); setError(null); }}
+          hint="Text, Word, Excel, CSV, PDF or a picture. You get the same type of file back. In a PDF or a picture the details are written over the codes, and its pages come back as pictures." />
+      </div>
       <div className="actions">
         <label>
           PIN
           <input type="password" autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value)}
                  onKeyDown={(e) => e.key === "Enter" && pin && (text ? void restore() : file && void restoreFile())} />
         </label>
-        <button className="primary" disabled={busy || !text.trim() || !pin} onClick={restore}>Restore names</button>
-        <button className="primary" disabled={busy || !file || !pin} onClick={restoreFile}>Restore file</button>
+        <button className="primary" disabled={busy || !text.trim() || !pin} aria-busy={working === "names"} onClick={restore}>
+          {working === "names" ? <><Spinner />Restoring…</> : "Restore names"}
+        </button>
+        <button className="primary" disabled={busy || !file || !pin} aria-busy={working === "file"} onClick={restoreFile}>
+          {working === "file" ? <><Spinner />Restoring the file…</> : "Restore file"}
+        </button>
         <button disabled={busy} onClick={clear}>Clear</button>
       </div>
+      {!busy && !pin && (text.trim() || file) && <p className="muted small">Enter your PIN to restore the names.</p>}
+      {working === "file" && (
+        <Working>Reading the file and writing the real details back. A PDF or a picture can take up to a minute.</Working>
+      )}
+      {working === "names" && <Working>Putting the real details back…</Working>}
       {error && <div className="banner stop" role="alert">{error}</div>}
       {saved && (
         <section className="card" aria-live="polite">
