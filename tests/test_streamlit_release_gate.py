@@ -32,6 +32,8 @@ def test_blocked_note_cannot_be_downloaded_even_after_acknowledgement(monkeypatc
     from deid import pipeline
 
     monkeypatch.setenv("DEID_ENV", "development")
+    # Rules only: the build machines fetch the models after the tests, and this test is about the gate.
+    monkeypatch.setenv("DEID_DEFAULT_ENGINES", "rules")
     monkeypatch.setattr(pipeline.Deidentifier, "process", lambda self, *a, **k: _Blocked())
     at = AppTest.from_file(str(APP), default_timeout=120).run()
     next(b for b in at.button if b.label == "De-identify").click().run()
