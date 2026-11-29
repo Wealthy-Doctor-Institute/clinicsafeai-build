@@ -1,0 +1,320 @@
+"""Contract tests (shared by all workstreams). Synthetic data only."""
+
+import json
+from pathlib import Path
+
+import jsonschema
+import pytest
+import yaml
+
+import contracts
+from contracts import (
+    CATEGORIES, SAFE_HARBOR_IDENTIFIERS, TOKENIZED_CATEGORIES, CanonicalDocument, ContentUnit,
+    DocumentAdapter, ExportWriter, Finding, GateState, JobState, Locator, PrivacyEngine,
+    TokenVault, can_transition,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMA = json.loads((ROOT / "contracts/schemas/report.schema.json").read_text())
+EXAMPLE = json.loads((ROOT / "contracts/examples/report.summary.example.json").read_text())
+SHA = "0" * 64
+
+
+def _doc():
+    return CanonicalDocument(
+        job_id="job-1", source_type="docx", sha256=SHA,
+        units=[ContentUnit("u0001", "Patient: Maria Gonzalez", Locator("docx_part", part="body", paragraph=0)),
+               ContentUnit("u0002", "Dr. Sample", Locator("metadata", field="author"), hidden=True),
+               ContentUnit("u0003", "4482913", Locator("csv_cell", row=1, col=0), column_category="MRN")])
+
+
+def test_contract_version_is_semver():
+    parts = contracts.CONTRACT_VERSION.split(".")
+    assert len(parts) == 3 and all(p.isdigit() for p in parts)
+
+
+def test_canonical_document_round_trip_and_valid():
+    doc = _doc()
+    assert doc.validate() == []
+    again = CanonicalDocument.from_dict(json.loads(json.dumps(doc.to_dict())))
+    assert again == doc
+
+
+@pytest.mark.parametrize("unit, problem", [
+    (ContentUnit("x", "t", Locator("csv_cell", row=1)), "csv_cell locator needs row and col"),
+    (ContentUnit("x", "t", Locator("page_block")), "page_block locator needs page"),
+    (ContentUnit("x", "t", Locator("metadata", field="author"), hidden=False), "metadata units must be hidden"),
+])
+def test_canonical_document_validation_catches_bad_locators(unit, problem):
+    doc = CanonicalDocument("j", "pdf", SHA, [unit])
+    assert any(problem in p for p in doc.validate())
+
+
+def test_duplicate_unit_ids_rejected():
+    u = ContentUnit("u1", "a", Locator("text"))
+    assert "duplicate unit_id" in CanonicalDocument("j", "txt", SHA, [u, u]).validate()
+
+
+def test_safe_harbor_list_has_18_identifiers():
+    assert list(SAFE_HARBOR_IDENTIFIERS) == [chr(c) for c in range(ord("A"), ord("S"))]
+
+
+def test_categories_map_to_valid_refs_and_tokenized_subset():
+    assert all(ref is None or ref in SAFE_HARBOR_IDENTIFIERS for ref in CATEGORIES.values())
+    assert TOKENIZED_CATEGORIES <= set(CATEGORIES)
+    assert not {"DATE", "AGE", "ZIP"} & TOKENIZED_CATEGORIES      # generalized, never tokenized (SEC-6)
+
+
+def test_engine_taxonomy_matches_contract_categories():
+    """Dev 1's taxonomy must use exactly the contract's categories and Safe Harbor letters."""
+    from deid.taxonomy import SAFE_HARBOR_CATEGORY
+    assert set(SAFE_HARBOR_CATEGORY) == set(CATEGORIES)
+    assert SAFE_HARBOR_CATEGORY == CATEGORIES
+
+
+def test_finding_validates_category_and_offsets():
+    f = Finding("f1", "u0001", 9, 23, "PATIENT", 0.9, ["rules"], "auto", "[PATIENT-7K3Q9F]")
+    assert f.safe_harbor_ref == "A"
+    with pytest.raises(ValueError):
+        Finding("f2", "u0001", 5, 5, "PATIENT", 0.9, ["rules"], "auto", "x")
+    with pytest.raises(ValueError):
+        Finding("f3", "u0001", 0, 3, "NOT_A_CATEGORY", 0.9, ["rules"], "auto", "x")
+
+
+def test_job_transitions_fail_closed():
+    assert can_transition(JobState.DRAFT, JobState.DETECTED)
+    assert can_transition(JobState.APPROVED, JobState.NEEDS_REVIEW)        # failed export re-scan (R5.4)
+    assert not can_transition(JobState.DRAFT, JobState.APPROVED)
+    assert not can_transition(JobState.NEEDS_REVIEW, JobState.EXPORTED)    # must approve first (R5.1)
+    assert all(not can_transition(JobState.BLOCKED, s) for s in JobState)  # blocked is terminal (SEC-10)
+    assert {g.value for g in GateState} == {"PASS", "REVIEW", "BLOCK"}
+
+
+def test_report_schema_is_valid_and_example_validates():
+    jsonschema.Draft202012Validator.check_schema(SCHEMA)
+    jsonschema.validate(EXAMPLE, SCHEMA)
+    assert len(EXAMPLE["hipaa_checks"]) == 18
+
+
+def test_summary_report_must_not_carry_detailed_findings():
+    bad = dict(EXAMPLE, detailed_only={"findings": []})
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(bad, SCHEMA)
+
+
+def test_report_policy_never_claims_compliance():
+    enum = SCHEMA["properties"]["document"]["properties"]["policy"]["enum"]
+    assert all("compliant" not in p.lower() and "de-identified" not in p.lower() for p in enum)
+
+
+def test_openapi_parses_and_covers_spec_endpoints():
+    spec = yaml.safe_load((ROOT / "contracts/api/openapi.yaml").read_text())
+    assert spec["openapi"].startswith("3.1")
+    expected = {"/health", "/jobs", "/jobs/{job_id}", "/jobs/{job_id}/view", "/jobs/{job_id}/findings/{finding_id}",
+                "/jobs/{job_id}/findings", "/jobs/{job_id}/approve", "/jobs/{job_id}/export",
+                "/jobs/{job_id}/report", "/restore"}
+    assert expected <= set(spec["paths"])
+    assert spec["paths"]["/jobs/{job_id}/view"]["get"]["x-contains-phi"] is True
+    assert spec["paths"]["/restore"]["post"]["x-contains-phi"] is True
+
+
+def test_protocols_are_runtime_checkable():
+    class FakeAdapter:
+        source_type = "txt"
+        def read(self, data, job_id): ...
+    assert isinstance(FakeAdapter(), DocumentAdapter)
+    assert not isinstance(object(), PrivacyEngine)
+    assert not isinstance(object(), ExportWriter)
+    assert not isinstance(object(), TokenVault)
+
+
+# -- contract 0.2.0: vault access, report.pdf, export re-scan path, export header, whole-unit category --
+def _api():
+    return yaml.safe_load((ROOT / "contracts/api/openapi.yaml").read_text())
+
+
+def test_r5_4_failed_export_rescan_returns_any_released_job_to_review():
+    assert can_transition(JobState.APPROVED, JobState.NEEDS_REVIEW)
+    assert can_transition(JobState.EXPORTED, JobState.NEEDS_REVIEW)        # repeat download that fails the re-scan
+    assert not can_transition(JobState.EXPORTED, JobState.APPROVED)        # never straight back to approved
+    assert contracts.EXPORT_RESCAN_REASON == "export_rescan"
+    export = _api()["paths"]["/jobs/{job_id}/export"]["post"]
+    assert "export_rescan" in export["responses"]["409"]["description"]
+
+
+def test_r5_5_export_writer_takes_an_optional_header_line():
+    import inspect
+    header = inspect.signature(ExportWriter.write).parameters["header"]
+    assert header.default is None
+    line = contracts.export_header_text("2026-11-11", "1.2.0")
+    assert line == "Safe Harbor candidate, 2026-11-11, engine 1.2.0"
+    assert "compliant" not in line.lower() and "de-identified" not in line.lower()
+    with pytest.raises(ValueError):
+        contracts.export_header_text("11/11/2026", "1.2.0")
+    with pytest.raises(ValueError):
+        contracts.export_header_text("2026-11-11", "1.2.0\nMaria Gonzalez")
+
+
+def test_r3_3_whole_unit_category_is_allowed_on_any_unit_and_checked():
+    ok = ContentUnit("u1", "Dana Whitfield", Locator("metadata", field="author"), hidden=True, column_category="PERSON")
+    assert CanonicalDocument("j", "docx", SHA, [ok]).validate() == []
+    bad = ContentUnit("u1", "x", Locator("text"), column_category="NOT_A_CATEGORY")
+    assert any("column_category" in p for p in CanonicalDocument("j", "txt", SHA, [bad]).validate())
+
+
+def test_r7_vault_states_errors_and_protocol():
+    from contracts import VAULT_ERROR_CODES, VaultAccess, VaultError, VaultState
+    assert {s.value for s in VaultState} == {"not_set_up", "locked", "unlocked"}
+    err = VaultError("pin_locked", retry_after_seconds=300)
+    assert err.code == "pin_locked" and err.retry_after_seconds == 300
+    assert str(err) == "pin_locked"                       # never carries a PIN, passphrase or value
+    with pytest.raises(ValueError):
+        VaultError("something_else")
+    assert VAULT_ERROR_CODES == {"vault_not_set_up", "vault_exists", "vault_locked", "wrong_pin", "pin_locked",
+                                 "recovery_failed", "invalid_pin", "invalid_retention", "invalid_token"}
+    assert not isinstance(object(), VaultAccess)
+    names = {"state", "setup", "unlock", "lock", "check_pin", "change_pin", "recover", "retention_days",
+             "set_retention_days", "delete_patient", "purge_if_due"}
+    assert names <= set(dir(VaultAccess))
+
+
+def test_r7_openapi_vault_endpoints_and_secret_marks():
+    from contracts import VAULT_ERROR_CODES, VaultState
+    spec = _api()
+    paths = spec["paths"]
+    expected = {"/vault", "/vault/setup", "/vault/unlock", "/vault/lock", "/vault/pin", "/vault/recover",
+                "/vault/retention", "/vault/patients/delete"}
+    assert expected <= set(paths)
+    schemas = spec["components"]["schemas"]
+    assert set(schemas["VaultState"]["enum"]) == {s.value for s in VaultState}
+    assert VAULT_ERROR_CODES <= set(schemas["Problem"]["properties"]["code"]["x-vault-codes"])
+    assert "retry_after_seconds" in schemas["Problem"]["properties"]
+    # every call that carries a PIN, a recovery passphrase or a token in its body or response is marked
+    for path in ("/vault/setup", "/vault/unlock", "/vault/pin", "/vault/recover", "/vault/patients/delete", "/restore"):
+        assert paths[path]["post"]["x-contains-secret"] is True, path
+    # the retention period has no default (D-8) and setup returns the recovery passphrase once (R7.5)
+    setup = paths["/vault/setup"]["post"]
+    body = setup["requestBody"]["content"]["application/json"]["schema"]
+    assert set(body["required"]) == {"pin", "retention_days"} and "default" not in body["properties"]["retention_days"]
+    assert "recovery_passphrase" in setup["responses"]["201"]["content"]["application/json"]["schema"]["required"]
+    # a patient token never travels in a URL
+    assert not any("{token}" in p for p in paths)
+    # without an unlocked vault there are no tokens, so uploads and restore are refused
+    assert "423" in paths["/jobs"]["post"]["responses"] and "423" in paths["/restore"]["post"]["responses"]
+
+
+def test_r6_openapi_report_json_and_pdf():
+    paths = _api()["paths"]
+    report = paths["/jobs/{job_id}/report"]["get"]
+    assert report["responses"]["200"]["content"]["application/json"]["schema"]["$ref"] == "../schemas/report.schema.json"
+    assert report["x-contains-phi-when"] == "variant=detailed"
+    pdf = paths["/jobs/{job_id}/report.pdf"]["get"]
+    assert "application/pdf" in pdf["responses"]["200"]["content"]
+    assert not pdf.get("parameters")                                   # summary only: no variant choice (R6.2)
+    assert "x-contains-phi" not in pdf
+
+
+def test_openapi_version_matches_contract_version():
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.5.0"   # 0.5.0: the two lines joined (D-40)
+
+
+# -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
+def test_r5_2_d25_default_download_is_the_same_type_as_the_source():
+    assert set(contracts.EXPORT_FORMATS) == {"txt", "docx", "pdf", "csv", "xlsx", "json", "image"}
+    for source_type, formats in contracts.EXPORT_FORMATS.items():
+        if source_type != "image":                                        # a picture: its own type, png, jpg or tiff
+            assert formats[0] == source_type                              # default: same type in, same type out
+        assert len(set(formats)) == len(formats)
+    assert contracts.EXPORT_FORMATS["image"][:3] == ("png", "jpg", "tiff")
+    assert contracts.EXPORT_FORMATS["csv"] == ("csv",)                     # CSV keeps exactly the source columns
+    for source_type in ("txt", "docx", "pdf", "xlsx", "json", "image"):
+        assert "csv" not in contracts.EXPORT_FORMATS[source_type]
+
+
+def test_d40_the_engine_service_offers_only_formats_the_contract_lists():
+    from app.engine import registry
+    assert set(registry.EXPORT_FORMATS) == set(contracts.EXPORT_FORMATS)
+    for source_type, formats in registry.EXPORT_FORMATS.items():
+        assert set(formats) == set(contracts.EXPORT_FORMATS[source_type]), source_type
+    for kind, formats in registry.FORMATS_BY_KIND.items():
+        assert formats[0] == kind                                         # D-33: the file's own type first
+        assert set(formats) <= set(contracts.EXPORT_FORMATS[registry.SOURCE_TYPES[kind]])
+
+
+def test_r5_2_d25_api_lists_every_download_format_and_its_media_type():
+    export = _api()["paths"]["/jobs/{job_id}/export"]["post"]
+    enum = export["requestBody"]["content"]["application/json"]["schema"]["properties"]["format"]["enum"]
+    assert set(enum) == {f for formats in contracts.EXPORT_FORMATS.values() for f in formats}
+    media = export["responses"]["200"]["content"]
+    assert "application/pdf" in media
+    assert "application/vnd.openxmlformats-officedocument.wordprocessingml.document" in media
+
+
+def test_r5_4_d25_rescan_takes_the_result_so_kept_text_is_permitted():
+    import inspect
+    params = inspect.signature(PrivacyEngine.rescan_export).parameters
+    assert list(params) == ["self", "data", "result", "table"]            # table: a sheet read back as CSV (D-27)
+    assert params["result"].default is None and params["table"].default is None
+
+
+def test_r5_2_d25_export_not_possible_is_a_value_error_the_service_can_tell_apart():
+    assert issubclass(contracts.ExportNotPossible, ValueError)
+    assert contracts.ExportNotPossible is not ValueError
+
+
+# -- contract 0.4.0: Excel files, task history, preferences, Test lab (D-35, D-37) --
+def _record(**changes):
+    record = {"task_id": "T-7K3Q9FA2", "created_at": "2026-11-25T22:00:00+00:00",
+              "updated_at": "2026-11-25T22:05:00+00:00", "source": "xlsx", "state": "EXPORTED", "gate": "PASS",
+              "entities": 12, "by_category": {"PATIENT": 3, "DATE": 9}, "review_open": 0, "kept": 1, "removed": 2,
+              "added": 1, "residual": 0, "downloads": 1, "last_format": "xlsx", "approved": True,
+              "engine_version": "1.2.0"}
+    record.update(changes)
+    return record
+
+
+def test_xlsx_is_a_source_type_with_an_xlsx_download_first():
+    assert contracts.EXPORT_FORMATS["xlsx"][0] == "xlsx"
+    media = _api()["paths"]["/jobs/{job_id}/export"]["post"]["responses"]["200"]["content"]
+    assert "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" in media
+
+
+def test_an_xlsx_cell_locator_needs_its_sheet_row_and_column():
+    from contracts import CanonicalDocument, ContentUnit, Locator
+    good = CanonicalDocument("j", "xlsx", "0" * 64, [ContentUnit("u1", "x", Locator("xlsx_cell", table=0, row=0, col=0))])
+    bad = CanonicalDocument("j", "xlsx", "0" * 64, [ContentUnit("u1", "x", Locator("xlsx_cell", row=0, col=0))])
+    assert good.validate() == [] and bad.validate()
+
+
+def test_invariant_3_a_history_record_has_only_fixed_shape_fields():
+    assert contracts.validate_history_record(_record()) == []
+    for changes in ({"file_name": "smith.docx"}, {"task_id": "smith-john"}, {"source": "Smith letter"},
+                    {"by_category": {"PATIENT": "John Smith"}}, {"by_category": {"Smith": 1}},
+                    {"engine_version": "John Smith 1"}, {"entities": -1}, {"approved": "yes"},
+                    {"last_format": "exe"}, {"created_at": "yesterday"}):
+        assert contracts.validate_history_record(_record(**changes)), changes
+
+
+def test_history_and_preferences_routes_are_in_the_api():
+    api = _api()
+    paths, schemas = api["paths"], api["components"]["schemas"]
+    for path in ("/history", "/history/{task_id}/audit", "/preferences", "/testlab/runs", "/testlab/runs/{run_id}",
+                 "/testlab/sample"):
+        assert path in paths
+    assert set(schemas["HistoryRecord"]["required"]) == contracts.HISTORY_FIELDS
+    assert schemas["HistoryRecord"]["additionalProperties"] is False
+    assert set(schemas["Preferences"]["properties"]) == set(contracts.DEFAULT_PREFERENCES)
+    assert "x-contains-phi" not in paths["/history"]["get"]
+    assert "task_id" in schemas["Job"]["properties"] and "task_id" not in schemas["Job"]["required"]
+
+
+def test_preferences_are_validated_and_completed():
+    prefs = contracts.validate_preferences({"language": "zh-CN", "default_formats": {"docx": "md"}})
+    assert prefs["language"] == "zh-CN" and prefs["default_formats"]["docx"] == "md"
+    assert prefs["default_formats"]["pdf"] == "same" and prefs["history_retention_days"] == 30   # same: the file's type
+    assert contracts.validate_preferences({"default_formats": {"image": "pdf"}})["default_formats"]["image"] == "pdf"
+    for bad in ({"language": "fr"}, {"default_formats": {"csv": "docx"}}, {"default_formats": {"gif": "same"}},
+                {"history_retention_days": 0},
+                {"history_retention_days": True}, {"clipboard_warning": "no"}, {"theme": "dark"}):
+        with pytest.raises(ValueError):
+            contracts.validate_preferences(bad)

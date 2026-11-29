@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://clinicsafeai.local/contracts/report.schema.json",
+  "title": "ClinicSafeAI per-document report",
+  "description": "Spec section 8 and R6. The summary variant must not contain detailed_only, original values, file names or token-to-value mappings.",
+  "type": "object",
+  "required": ["schema_version", "variant", "document", "identified", "accuracy", "hipaa_checks", "rules_applied", "release"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "variant": {"enum": ["summary", "detailed"]},
+    "document": {
+      "type": "object",
+      "required": ["source_type", "units", "hidden_units", "processed_at", "engine_version", "models", "policy"],
+      "additionalProperties": false,
+      "properties": {
+        "source_type": {"enum": ["txt", "csv", "docx", "pdf", "xlsx", "json", "image"]},
+        "units": {"type": "integer", "minimum": 0},
+        "hidden_units": {"type": "integer", "minimum": 0},
+        "processed_at": {"type": "string", "format": "date-time"},
+        "engine_version": {"type": "string"},
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "revision", "sha256"],
+            "additionalProperties": false,
+            "properties": {"name": {"type": "string"}, "revision": {"type": "string"}, "sha256": {"type": "string"}}
+          }
+        },
+        "policy": {"enum": ["Safe Harbor candidate", "Approved Safe Harbor candidate"]}
+      }
+    },
+    "identified": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["safe_harbor_ref", "category", "count", "action", "detectors"],
+        "additionalProperties": false,
+        "properties": {
+          "safe_harbor_ref": {"type": ["string", "null"], "pattern": "^[A-R]$"},
+          "category": {"type": "string"},
+          "count": {"type": "integer", "minimum": 0},
+          "action": {"enum": ["tokenized", "generalized", "tagged", "kept_permitted"]},
+          "detectors": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "accuracy": {
+      "type": "object",
+      "required": ["benchmark", "confidence", "verification", "reviewer"],
+      "additionalProperties": false,
+      "properties": {
+        "benchmark": {
+          "type": "object",
+          "required": ["dataset", "strict_recall", "precision", "per_category", "source_file"],
+          "additionalProperties": false,
+          "properties": {
+            "dataset": {"type": "string"},
+            "strict_recall": {"type": "number", "minimum": 0, "maximum": 1},
+            "precision": {"type": "number", "minimum": 0, "maximum": 1},
+            "per_category": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}},
+            "source_file": {"type": "string"}
+          }
+        },
+        "confidence": {
+          "type": "object",
+          "required": ["threshold", "low_confidence_count"],
+          "additionalProperties": false,
+          "properties": {"threshold": {"type": "number"}, "low_confidence_count": {"type": "integer", "minimum": 0}}
+        },
+        "verification": {
+          "type": "object",
+          "required": ["status", "reasons"],
+          "additionalProperties": false,
+          "properties": {
+            "status": {"enum": ["PASS", "REVIEW", "BLOCK"]},
+            "reasons": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}
+          }
+        },
+        "reviewer": {
+          "type": "object",
+          "required": ["added", "removed", "kept", "agreement"],
+          "additionalProperties": false,
+          "properties": {
+            "added": {"type": "integer", "minimum": 0},
+            "removed": {"type": "integer", "minimum": 0},
+            "kept": {"type": "integer", "minimum": 0},
+            "agreement": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
+          }
+        }
+      }
+    },
+    "hipaa_checks": {
+      "type": "array",
+      "minItems": 18,
+      "maxItems": 18,
+      "items": {
+        "type": "object",
+        "required": ["ref", "name", "state", "count"],
+        "additionalProperties": false,
+        "properties": {
+          "ref": {"type": "string", "pattern": "^[A-R]$"},
+          "name": {"type": "string"},
+          "state": {"enum": ["found_removed", "none_detected", "not_checkable_in_text"]},
+          "count": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "rules_applied": {"type": "array", "items": {"enum": ["dates_to_year", "age_over_89", "zip3_restricted_000"]}},
+    "release": {
+      "type": "object",
+      "required": ["gate", "reviewer", "approved_at", "attestation"],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {"enum": ["PASS", "REVIEW", "BLOCK"]},
+        "reviewer": {"type": ["string", "null"]},
+        "approved_at": {"type": ["string", "null"], "format": "date-time"},
+        "attestation": {"type": "boolean"}
+      }
+    },
+    "detailed_only": {
+      "type": "object",
+      "required": ["findings"],
+      "additionalProperties": false,
+      "properties": {
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["finding_id", "category", "original", "replacement", "locator"],
+            "additionalProperties": false,
+            "properties": {
+              "finding_id": {"type": "string"},
+              "category": {"type": "string"},
+              "original": {"type": "string"},
+              "replacement": {"type": "string"},
+              "locator": {"type": "object"}
+            }
+          }
+        }
+      }
+    }
+  },
+  "if": {"properties": {"variant": {"const": "summary"}}},
+  "then": {"not": {"required": ["detailed_only"]}}
+}

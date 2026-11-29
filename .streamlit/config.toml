@@ -1,0 +1,42 @@
+# Hardened Streamlit configuration for the PHI de-identification service.
+# Each setting is explained in docs/how_it_works.md and the design document.
+
+[global]
+developmentMode = false
+
+[server]
+headless = true
+address = "0.0.0.0"
+port = 8501
+# Platform ingress terminates TLS; Easy Auth sits in front. CORS and XSRF protection stay on.
+enableCORS = true
+enableXsrfProtection = true
+# Notes are text; 10 MB per upload is ample and limits memory abuse.
+maxUploadSize = 10
+maxMessageSize = 50
+# No source watching or hot reload in production.
+fileWatcherType = "none"
+runOnSave = false
+enableStaticServing = false
+# Drop server-side session state (which can hold PHI) 60 s after the browser disconnects.
+disconnectedSessionTTL = 60
+
+[browser]
+# Do not send usage statistics to Streamlit.
+gatherUsageStats = false
+
+[client]
+# Never show exception messages or tracebacks in the browser (they can echo note text).
+showErrorDetails = "none"
+showErrorLinks = false
+# Hide developer controls, including the Deploy button.
+toolbarMode = "viewer"
+# Disable CSV export from data tables; downloads go through audited buttons only.
+disableDataExport = true
+showSidebarNavigation = false
+
+[runner]
+magicEnabled = false
+
+[logger]
+level = "warning"

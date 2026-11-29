@@ -1,0 +1,978 @@
+{
+  "ours": {
+    "original (seed 7)": {
+      "notes": 40,
+      "gold": 510,
+      "found": 510,
+      "missed": 0,
+      "visible_in_output": 0,
+      "strict_recall": 1.0,
+      "char_precision": 0.946,
+      "ms_per_note": 644.6,
+      "recall_by_type": {
+        "ACCOUNT": 1.0,
+        "AGE": 1.0,
+        "CITY": 1.0,
+        "DATE": 1.0,
+        "DEVICE": 1.0,
+        "DOCTOR": 1.0,
+        "EMAIL": 1.0,
+        "FAX": 1.0,
+        "HEALTH_PLAN": 1.0,
+        "HOSPITAL": 1.0,
+        "IP": 1.0,
+        "LICENSE": 1.0,
+        "MRN": 1.0,
+        "ORGANIZATION": 1.0,
+        "PATIENT": 1.0,
+        "PERSON": 1.0,
+        "PHONE": 1.0,
+        "SSN": 1.0,
+        "STREET": 1.0,
+        "URL": 1.0,
+        "ZIP": 1.0
+      },
+      "missed_by_type": {},
+      "missed_examples": []
+    },
+    "holdout (seed 101)": {
+      "notes": 40,
+      "gold": 435,
+      "found": 435,
+      "missed": 0,
+      "visible_in_output": 0,
+      "strict_recall": 1.0,
+      "char_precision": 0.9814,
+      "ms_per_note": 531.9,
+      "recall_by_type": {
+        "AGE": 1.0,
+        "CITY": 1.0,
+        "DATE": 1.0,
+        "DEVICE": 1.0,
+        "DOCTOR": 1.0,
+        "EMAIL": 1.0,
+        "FAX": 1.0,
+        "HEALTH_PLAN": 1.0,
+        "HOSPITAL": 1.0,
+        "ID": 1.0,
+        "IP": 1.0,
+        "LICENSE": 1.0,
+        "MRN": 1.0,
+        "ORGANIZATION": 1.0,
+        "PATIENT": 1.0,
+        "PERSON": 1.0,
+        "PHONE": 1.0,
+        "SSN": 1.0,
+        "STREET": 1.0,
+        "URL": 1.0,
+        "VEHICLE": 1.0,
+        "ZIP": 1.0
+      },
+      "missed_by_type": {},
+      "missed_examples": []
+    },
+    "holdout (seed 202)": {
+      "notes": 40,
+      "gold": 435,
+      "found": 435,
+      "missed": 0,
+      "visible_in_output": 0,
+      "strict_recall": 1.0,
+      "char_precision": 0.9804,
+      "ms_per_note": 552.0,
+      "recall_by_type": {
+        "AGE": 1.0,
+        "CITY": 1.0,
+        "DATE": 1.0,
+        "DEVICE": 1.0,
+        "DOCTOR": 1.0,
+        "EMAIL": 1.0,
+        "FAX": 1.0,
+        "HEALTH_PLAN": 1.0,
+        "HOSPITAL": 1.0,
+        "ID": 1.0,
+        "IP": 1.0,
+        "LICENSE": 1.0,
+        "MRN": 1.0,
+        "ORGANIZATION": 1.0,
+        "PATIENT": 1.0,
+        "PERSON": 1.0,
+        "PHONE": 1.0,
+        "SSN": 1.0,
+        "STREET": 1.0,
+        "URL": 1.0,
+        "VEHICLE": 1.0,
+        "ZIP": 1.0
+      },
+      "missed_by_type": {},
+      "missed_examples": []
+    }
+  },
+  "baseline": {
+    "original (seed 7)": {
+      "notes": 40,
+      "gold": 510,
+      "found": 443,
+      "missed": 67,
+      "visible_in_output": 67,
+      "strict_recall": 0.8686,
+      "char_precision": 0.8175,
+      "ms_per_note": 30.1,
+      "recall_by_type": {
+        "ACCOUNT": 1.0,
+        "AGE": 1.0,
+        "CITY": 0.8,
+        "DATE": 0.911,
+        "DEVICE": 1.0,
+        "DOCTOR": 0.9,
+        "EMAIL": 1.0,
+        "FAX": 1.0,
+        "HEALTH_PLAN": 0.2,
+        "HOSPITAL": 0.95,
+        "IP": 1.0,
+        "LICENSE": 0.9,
+        "MRN": 1.0,
+        "ORGANIZATION": 0.95,
+        "PATIENT": 0.817,
+        "PERSON": 0.733,
+        "PHONE": 0.925,
+        "SSN": 1.0,
+        "STREET": 0.3,
+        "URL": 1.0,
+        "ZIP": 1.0
+      },
+      "missed_by_type": {
+        "DATE": 8,
+        "CITY": 6,
+        "HOSPITAL": 1,
+        "STREET": 14,
+        "HEALTH_PLAN": 8,
+        "PERSON": 8,
+        "PATIENT": 11,
+        "PHONE": 3,
+        "DOCTOR": 6,
+        "ORGANIZATION": 1,
+        "LICENSE": 1
+      },
+      "missed_examples": [
+        {
+          "note_id": "synth-0000",
+          "type": "DATE",
+          "context": "B: 4/19/1940 Date of service: Aug 19, 2024 Provider: Debra Jones, MD, Jo",
+          "value": "Aug 19, 2024"
+        },
+        {
+          "note_id": "synth-0000",
+          "type": "CITY",
+          "context": "d at (629) 271-3943. Lives in Brandihaven, IL and works at Coleman Publ",
+          "value": "Brandihaven"
+        },
+        {
+          "note_id": "synth-0001",
+          "type": "HOSPITAL",
+          "context": "Meza Clinic 30824 Thomas Crest Suite 821 ",
+          "value": "Meza Clinic"
+        },
+        {
+          "note_id": "synth-0001",
+          "type": "STREET",
+          "context": "Meza Clinic 30824 Thomas Crest Suite 821 West Connor, VT 08730 Tel (32",
+          "value": "30824 Thomas Crest Suite 821"
+        },
+        {
+          "note_id": "synth-0001",
+          "type": "HEALTH_PLAN",
+          "context": "in 2023. Insurance: Member ID XJ86626738. Records are available at htt",
+          "value": "XJ86626738"
+        },
+        {
+          "note_id": "synth-0002",
+          "type": "PERSON",
+          "context": "sone. Spoke with her daughter alicia who manages meds. Pharmacy co",
+          "value": "alicia"
+        },
+        {
+          "note_id": "synth-0003",
+          "type": "PATIENT",
+          "context": "ADMISSION H&P Name: Hernandez, Tracy Admit date: 2023-01-21   SSN:",
+          "value": "Hernandez, Tracy"
+        },
+        {
+          "note_id": "synth-0003",
+          "type": "STREET",
+          "context": "1   SSN: 685-10-9144 Address: 5979 Jones Course Suite 710, Deborahmouth, LA 94430  HPI:",
+          "value": "5979 Jones Course Suite 710"
+        },
+        {
+          "note_id": "synth-0003",
+          "type": "PHONE",
+          "context": "y is health care proxy, phone 411-708-8711. Remote monitoring from 63.15",
+          "value": "411-708-8711"
+        },
+        {
+          "note_id": "synth-0005",
+          "type": "HEALTH_PLAN",
+          "context": "in 2022. Insurance: Member ID XJ22562241. Records are available at htt",
+          "value": "XJ22562241"
+        },
+        {
+          "note_id": "synth-0006",
+          "type": "PERSON",
+          "context": "zine. Spoke with her daughter timothy who manages meds. Pharmacy co",
+          "value": "timothy"
+        },
+        {
+          "note_id": "synth-0006",
+          "type": "DATE",
+          "context": "nt Anita agreed to come in on Apr 20, 2025. ",
+          "value": "Apr 20, 2025"
+        },
+        {
+          "note_id": "synth-0007",
+          "type": "PATIENT",
+          "context": "ADMISSION H&P Name: Garcia, Ashley Admit date: January 16, 2025 ",
+          "value": "Garcia, Ashley"
+        },
+        {
+          "note_id": "synth-0007",
+          "type": "STREET",
+          "context": "5   SSN: 373-79-0418 Address: 96245 Wells Crescent, Kaisermouth, NJ 63918  HPI: ",
+          "value": "96245 Wells Crescent"
+        },
+        {
+          "note_id": "synth-0007",
+          "type": "DOCTOR",
+          "context": "62.149.64.166. Attending: Dr. Black ",
+          "value": "Black"
+        },
+        {
+          "note_id": "synth-0009",
+          "type": "STREET",
+          "context": "Kramer Health 63387 Simon Burgs Thomasborough, UT 79817 Tel (",
+          "value": "63387 Simon Burgs"
+        },
+        {
+          "note_id": "synth-0009",
+          "type": "CITY",
+          "context": "amer Health 63387 Simon Burgs Thomasborough, UT 79817 Tel (568) 899-6233 ",
+          "value": "Thomasborough"
+        },
+        {
+          "note_id": "synth-0009",
+          "type": "PHONE",
+          "context": "s Thomasborough, UT 79817 Tel (568) 899-6233  Fax (355) 284-2887  9/22/202",
+          "value": "(568) 899-6233"
+        },
+        {
+          "note_id": "synth-0009",
+          "type": "DOCTOR",
+          "context": "284-2887  9/22/2026  Dear Dr. West,  Thank you for seeing Mallor",
+          "value": "West"
+        },
+        {
+          "note_id": "synth-0009",
+          "type": "HEALTH_PLAN",
+          "context": "in 2019. Insurance: Member ID XJ29552354. Records are available at htt",
+          "value": "XJ29552354"
+        },
+        {
+          "note_id": "synth-0010",
+          "type": "PERSON",
+          "context": "xate. Spoke with her daughter mary who manages meds. Pharmacy co",
+          "value": "mary"
+        },
+        {
+          "note_id": "synth-0011",
+          "type": "PATIENT",
+          "context": "ADMISSION H&P Name: Casey, Karen Admit date: Oct 23, 2024   SS",
+          "value": "Casey, Karen"
+        },
+        {
+          "note_id": "synth-0011",
+          "type": "STREET",
+          "context": "4   SSN: 183-56-5448 Address: 676 Jenny Extension, North Edward, MH 61495  HPI:",
+          "value": "676 Jenny Extension"
+        },
+        {
+          "note_id": "synth-0013",
+          "type": "STREET",
+          "context": "Kent Clinic 9868 Amanda Pine Apt. 729 Port Laurenburgh, FL 62562 Te",
+          "value": "9868 Amanda Pine Apt. 729"
+        },
+        {
+          "note_id": "synth-0013",
+          "type": "HEALTH_PLAN",
+          "context": "in 2017. Insurance: Member ID XJ55987803. Records are available at htt",
+          "value": "XJ55987803"
+        },
+        {
+          "note_id": "synth-0014",
+          "type": "PERSON",
+          "context": "inib. Spoke with her daughter anna who manages meds. Pharmacy co",
+          "value": "anna"
+        },
+        {
+          "note_id": "synth-0015",
+          "type": "PATIENT",
+          "context": "ADMISSION H&P Name: Romero, Lindsay Admit date: 12/05/2024   SSN:",
+          "value": "Romero, Lindsay"
+        },
+        {
+          "note_id": "synth-0015",
+          "type": "STREET",
+          "context": "4   SSN: 254-90-8573 Address: 372 Martinez Mills Suite 136, East Elizabethville, MH 2074",
+          "value": "372 Martinez Mills Suite 136"
+        },
+        {
+          "note_id": "synth-0015",
+          "type": "PHONE",
+          "context": "g is health care proxy, phone 294.912.4278. Remote monitoring from 13.19",
+          "value": "294.912.4278"
+        },
+        {
+          "note_id": "synth-0016",
+          "type": "DATE",
+          "context": ": 11/10/1964 Date of service: Apr 29, 2024 Provider: Francisco Contreras",
+          "value": "Apr 29, 2024"
+        },
+        {
+          "note_id": "synth-0017",
+          "type": "STREET",
+          "context": "Phillips Health 31144 Rebecca Falls Katelynchester, PR 89102 Tel ",
+          "value": "31144 Rebecca Falls"
+        },
+        {
+          "note_id": "synth-0017",
+          "type": "CITY",
+          "context": "ps Health 31144 Rebecca Falls Katelynchester, PR 89102 Tel 466-398-9914  F",
+          "value": "Katelynchester"
+        },
+        {
+          "note_id": "synth-0017",
+          "type": "HEALTH_PLAN",
+          "context": "in 2018. Insurance: Member ID BCB93760773. Records are available at htt",
+          "value": "BCB93760773"
+        },
+        {
+          "note_id": "synth-0018",
+          "type": "PERSON",
+          "context": "inol. Spoke with her daughter laurie who manages meds. Pharmacy co",
+          "value": "laurie"
+        },
+        {
+          "note_id": "synth-0019",
+          "type": "PATIENT",
+          "context": "ADMISSION H&P Name: Tran, Sara Admit date: December 21, 2023",
+          "value": "Tran, Sara"
+        },
+        {
+          "note_id": "synth-0019",
+          "type": "DOCTOR",
+          "context": "m 44.32.14.34. Attending: Dr. Palmer ",
+          "value": "Palmer"
+        },
+        {
+          "note_id": "synth-0020",
+          "type": "PATIENT",
+          "context": "TOLOGY PROGRESS NOTE Patient: Danielle F. West    MRN: A2635887    DOB: 09/0",
+          "value": "Danielle F. West"
+        },
+        {
+          "note_id": "synth-0021",
+          "type": "CITY",
+          "context": " 2016 George Square Suite 072 West Sean, KS 48229 Tel (645) 399-3457 ",
+          "value": "West Sean"
+        },
+        {
+          "note_id": "synth-0022",
+          "type": "DATE",
+          "context": "TELEPHONE ENCOUNTER Jul 10, 2025 Caller: Christopher Ramirez c",
+          "value": "Jul 10, 2025"
+        },
+        {
+          "note_id": "synth-0022",
+          "type": "PERSON",
+          "context": "xate. Spoke with her daughter john who manages meds. Pharmacy co",
+          "value": "john"
+        }
+      ]
+    },
+    "holdout (seed 101)": {
+      "notes": 40,
+      "gold": 435,
+      "found": 372,
+      "missed": 63,
+      "visible_in_output": 63,
+      "strict_recall": 0.8552,
+      "char_precision": 0.8237,
+      "ms_per_note": 18.5,
+      "recall_by_type": {
+        "AGE": 1.0,
+        "CITY": 0.967,
+        "DATE": 0.829,
+        "DEVICE": 1.0,
+        "DOCTOR": 0.675,
+        "EMAIL": 1.0,
+        "FAX": 0.8,
+        "HEALTH_PLAN": 1.0,
+        "HOSPITAL": 0.8,
+        "ID": 1.0,
+        "IP": 1.0,
+        "LICENSE": 1.0,
+        "MRN": 0.8,
+        "ORGANIZATION": 0.96,
+        "PATIENT": 0.836,
+        "PERSON": 0.956,
+        "PHONE": 0.8,
+        "SSN": 0.6,
+        "STREET": 0.267,
+        "URL": 1.0,
+        "VEHICLE": 1.0,
+        "ZIP": 1.0
+      },
+      "missed_by_type": {
+        "DATE": 12,
+        "PATIENT": 9,
+        "MRN": 3,
+        "DOCTOR": 13,
+        "PHONE": 5,
+        "ORGANIZATION": 1,
+        "HOSPITAL": 3,
+        "SSN": 2,
+        "STREET": 11,
+        "FAX": 1,
+        "PERSON": 2,
+        "CITY": 1
+      },
+      "missed_examples": [
+        {
+          "note_id": "holdout-0000",
+          "type": "DATE",
+          "context": "325 MRN: 08547669 Visit date: Apr 04 2026 Date of birth: 03/14/1961 Dri",
+          "value": "Apr 04 2026"
+        },
+        {
+          "note_id": "holdout-0001",
+          "type": "PATIENT",
+          "context": "DISCHARGE SUMMARY LEWIS, TAYLOR  #HX9114867 Admitted 10-09-20",
+          "value": "LEWIS, TAYLOR"
+        },
+        {
+          "note_id": "holdout-0001",
+          "type": "MRN",
+          "context": "HARGE SUMMARY LEWIS, TAYLOR  #HX9114867 Admitted 10-09-2025, discharg",
+          "value": "HX9114867"
+        },
+        {
+          "note_id": "holdout-0001",
+          "type": "DATE",
+          "context": "mitted 10-09-2025, discharged 11/19  Hospital course: Taylor was ",
+          "value": "11/19"
+        },
+        {
+          "note_id": "holdout-0001",
+          "type": "DOCTOR",
+          "context": " of the left leg. Cardiology (Pearson) was consulted on the 23rd of",
+          "value": "Pearson"
+        },
+        {
+          "note_id": "holdout-0001",
+          "type": "DOCTOR",
+          "context": "ryland in 1 week. Dictated by Gallagher, Richard MD on 15-Nov-2026 ",
+          "value": "Gallagher, Richard"
+        },
+        {
+          "note_id": "holdout-0002",
+          "type": "PHONE",
+          "context": "a. My cell changed, it is now 1-868-839-5382. I ran out of Lasix 40 mg. My",
+          "value": "1-868-839-5382"
+        },
+        {
+          "note_id": "holdout-0002",
+          "type": "PATIENT",
+          "context": "Shawn can pick it up. Thanks, Maria  Portal link: https://mychart",
+          "value": "Maria"
+        },
+        {
+          "note_id": "holdout-0003",
+          "type": "DOCTOR",
+          "context": "/16 16:26 Ordering physician: FERGUSON, JACQUELINE MD Performing lab: Ramos Refe",
+          "value": "FERGUSON, JACQUELINE"
+        },
+        {
+          "note_id": "holdout-0005",
+          "type": "ORGANIZATION",
+          "context": "P4034024 Dispensing pharmacy: Summers Pharmacy, fax 485/267-2470 Interaction",
+          "value": "Summers Pharmacy"
+        },
+        {
+          "note_id": "holdout-0006",
+          "type": "HOSPITAL",
+          "context": "2 Referring: Dr. Stacy Smith, Schultz Urgent Care  Findings: right lower lobe c",
+          "value": "Schultz Urgent Care"
+        },
+        {
+          "note_id": "holdout-0007",
+          "type": "SSN",
+          "context": "gmail.com. SSN on file ending 6665. Referred to Ellis Community ",
+          "value": "6665"
+        },
+        {
+          "note_id": "holdout-0008",
+          "type": "STREET",
+          "context": "hone: (748) 918-7246 Address: 30957 Estrada Grove, Apt 20D, North Robertmouth, TN 36432 ",
+          "value": "30957 Estrada Grove, Apt 20D"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "PATIENT",
+          "context": "DISCHARGE SUMMARY MUNOZ, MOLLY  #01064578 Admitted Tuesday, ",
+          "value": "MUNOZ, MOLLY"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "MRN",
+          "context": "CHARGE SUMMARY MUNOZ, MOLLY  #01064578 Admitted Tuesday, February 27",
+          "value": "01064578"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "DOCTOR",
+          "context": " of the left leg. Cardiology (Martinez) was consulted on the 31st of",
+          "value": "Martinez"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "DOCTOR",
+          "context": "e Eric in 1 week. Dictated by Blair, Brenda MD on 11-22-2025 ",
+          "value": "Blair, Brenda"
+        },
+        {
+          "note_id": "holdout-0010",
+          "type": "PHONE",
+          "context": "l. My cell changed, it is now (298) 487-2884. I ran out of Foley catheter.",
+          "value": "(298) 487-2884"
+        },
+        {
+          "note_id": "holdout-0011",
+          "type": "DOCTOR",
+          "context": "025 09:50 Ordering physician: CASTILLO, DAVID MD Performing lab: Rodriguez ",
+          "value": "CASTILLO, DAVID"
+        },
+        {
+          "note_id": "holdout-0013",
+          "type": "FAX",
+          "context": " pharmacy: Cook Pharmacy, fax +1 422 351 1973 Interaction check: Wilson dis",
+          "value": "+1 422 351 1973"
+        },
+        {
+          "note_id": "holdout-0014",
+          "type": "HOSPITAL",
+          "context": "7 Referring: Dr. Stacey Todd, Avila Pharmacy  Findings: right lower lobe c",
+          "value": "Avila Pharmacy"
+        },
+        {
+          "note_id": "holdout-0015",
+          "type": "STREET",
+          "context": "on at bedside. Lives alone at 9407 Davis Shore, Apt 12B, Williamston, Iowa 00840. Dri",
+          "value": "9407 Davis Shore, Apt 12B"
+        },
+        {
+          "note_id": "holdout-0016",
+          "type": "PHONE",
+          "context": " melissa22@hotmail.com Phone: +1 893 508 4187 Address: 3680 Alyssa Station,",
+          "value": "+1 893 508 4187"
+        },
+        {
+          "note_id": "holdout-0016",
+          "type": "STREET",
+          "context": "one: +1 893 508 4187 Address: 3680 Alyssa Station, Apt 7D, Cindyberg, MN 63410 MRN: MRN",
+          "value": "3680 Alyssa Station, Apt 7D"
+        },
+        {
+          "note_id": "holdout-0016",
+          "type": "PHONE",
+          "context": "contact: Austin Garcia (aunt) +1 883 252 4407 Insurance: Group G14415, memb",
+          "value": "+1 883 252 4407"
+        },
+        {
+          "note_id": "holdout-0017",
+          "type": "PATIENT",
+          "context": "DISCHARGE SUMMARY DAVIS, KATHLEEN  #7009-150 Admitted 2026/07/2",
+          "value": "DAVIS, KATHLEEN"
+        },
+        {
+          "note_id": "holdout-0017",
+          "type": "MRN",
+          "context": "RGE SUMMARY DAVIS, KATHLEEN  #7009-150 Admitted 2026/07/22, discharg",
+          "value": "7009-150"
+        },
+        {
+          "note_id": "holdout-0017",
+          "type": "DOCTOR",
+          "context": "ial fibrillation. Cardiology (Weaver) was consulted on the 5th of ",
+          "value": "Weaver"
+        },
+        {
+          "note_id": "holdout-0017",
+          "type": "DATE",
+          "context": "ogy (Weaver) was consulted on the 5th of May. A Eliquis 5 mg twice daily w",
+          "value": "the 5th of May"
+        },
+        {
+          "note_id": "holdout-0017",
+          "type": "STREET",
+          "context": "in Jones at Mueller Pharmacy, 620 Figueroa Prairie Apt. 024, New David in 1 week. Dictate",
+          "value": "620 Figueroa Prairie Apt. 024"
+        },
+        {
+          "note_id": "holdout-0017",
+          "type": "DOCTOR",
+          "context": " David in 1 week. Dictated by Bowen, Allison MD on 2025/08/23 ",
+          "value": "Bowen, Allison"
+        },
+        {
+          "note_id": "holdout-0018",
+          "type": "DATE",
+          "context": "a.wright35@hotmail.com> Sent: Feb 03 2026 7:54 AM To: Miller Pediatrics",
+          "value": "Feb 03 2026"
+        },
+        {
+          "note_id": "holdout-0019",
+          "type": "DOCTOR",
+          "context": "025 09:41 Ordering physician: BROWN, MICHAEL MD Performing lab: Tanner Ref",
+          "value": "BROWN, MICHAEL"
+        },
+        {
+          "note_id": "holdout-0019",
+          "type": "PERSON",
+          "context": "nisms seen. Results called to Adrian RN at +1 438 951 3150. ",
+          "value": "Adrian"
+        },
+        {
+          "note_id": "holdout-0022",
+          "type": "HOSPITAL",
+          "context": "Referring: Dr. Stephen Russo, King Pediatrics  Findings: right lower lobe c",
+          "value": "King Pediatrics"
+        },
+        {
+          "note_id": "holdout-0023",
+          "type": "DATE",
+          "context": "SOCIAL WORK NOTE Mar 28 2026 Met with Leah Sanders at beds",
+          "value": "Mar 28 2026"
+        },
+        {
+          "note_id": "holdout-0023",
+          "type": "PATIENT",
+          "context": "ORK NOTE Mar 28 2026 Met with Leah Sanders at bedside. Lives alone at 92",
+          "value": "Leah Sanders"
+        },
+        {
+          "note_id": "holdout-0023",
+          "type": "STREET",
+          "context": "rs at bedside. Lives alone at 92896 Sandra Ridges Suite 912, Port Patricia, Utah 40844. D",
+          "value": "92896 Sandra Ridges Suite 912"
+        },
+        {
+          "note_id": "holdout-0024",
+          "type": "PATIENT",
+          "context": "NEW PATIENT INTAKE Patient: Crystal Cox Email: crawfordkatherine@hotm",
+          "value": "Crystal Cox"
+        },
+        {
+          "note_id": "holdout-0024",
+          "type": "STREET",
+          "context": "hone: (320) 495-8695 Address: 7516 Kelly Camp, Apt 10C, Tonyland, MN 46063 MRN: 0404",
+          "value": "7516 Kelly Camp, Apt 10C"
+        }
+      ]
+    },
+    "holdout (seed 202)": {
+      "notes": 40,
+      "gold": 435,
+      "found": 369,
+      "missed": 66,
+      "visible_in_output": 66,
+      "strict_recall": 0.8483,
+      "char_precision": 0.8221,
+      "ms_per_note": 19.2,
+      "recall_by_type": {
+        "AGE": 1.0,
+        "CITY": 0.933,
+        "DATE": 0.771,
+        "DEVICE": 1.0,
+        "DOCTOR": 0.7,
+        "EMAIL": 1.0,
+        "FAX": 0.4,
+        "HEALTH_PLAN": 1.0,
+        "HOSPITAL": 0.733,
+        "ID": 1.0,
+        "IP": 1.0,
+        "LICENSE": 1.0,
+        "MRN": 1.0,
+        "ORGANIZATION": 1.0,
+        "PATIENT": 0.873,
+        "PERSON": 1.0,
+        "PHONE": 0.76,
+        "SSN": 0.8,
+        "STREET": 0.0,
+        "URL": 1.0,
+        "VEHICLE": 1.0,
+        "ZIP": 1.0
+      },
+      "missed_by_type": {
+        "STREET": 15,
+        "PATIENT": 7,
+        "DATE": 16,
+        "DOCTOR": 12,
+        "PHONE": 6,
+        "FAX": 3,
+        "HOSPITAL": 4,
+        "CITY": 2,
+        "SSN": 1
+      },
+      "missed_examples": [
+        {
+          "note_id": "holdout-0000",
+          "type": "STREET",
+          "context": " Phone: 983/594-7683 Address: 7085 John Roads, Apt 7D, South Steven, VT 93292 MRN: ",
+          "value": "7085 John Roads, Apt 7D"
+        },
+        {
+          "note_id": "holdout-0001",
+          "type": "PATIENT",
+          "context": "DISCHARGE SUMMARY FAULKNER, TRAVIS  #MRN-7900516 Admitted Jun 06",
+          "value": "FAULKNER, TRAVIS"
+        },
+        {
+          "note_id": "holdout-0001",
+          "type": "DATE",
+          "context": "TRAVIS  #MRN-7900516 Admitted Jun 06 2024, discharged 10-11-2025  Hospi",
+          "value": "Jun 06 2024"
+        },
+        {
+          "note_id": "holdout-0001",
+          "type": "PATIENT",
+          "context": " 10-11-2025  Hospital course: Travis was admitted with acute kidne",
+          "value": "Travis"
+        },
+        {
+          "note_id": "holdout-0001",
+          "type": "STREET",
+          "context": " Lewis at Harris Urgent Care, 33634 Lee Highway Suite 735, New Jamesfurt in 1 week. Dic",
+          "value": "33634 Lee Highway Suite 735"
+        },
+        {
+          "note_id": "holdout-0001",
+          "type": "DOCTOR",
+          "context": "esfurt in 1 week. Dictated by Myers, Kathryn MD on 08-Dec-2024 ",
+          "value": "Myers, Kathryn"
+        },
+        {
+          "note_id": "holdout-0002",
+          "type": "PHONE",
+          "context": "t. My cell changed, it is now +1 467 211 2896. I ran out of Bell palsy. My ",
+          "value": "+1 467 211 2896"
+        },
+        {
+          "note_id": "holdout-0003",
+          "type": "DATE",
+          "context": "   DOB: 10/29/1949 Collected: 8/27 09:19 Ordering physician: JAC",
+          "value": "8/27"
+        },
+        {
+          "note_id": "holdout-0003",
+          "type": "DOCTOR",
+          "context": "/27 09:19 Ordering physician: JACKSON, MICHELLE MD Performing lab: Byrd Refer",
+          "value": "JACKSON, MICHELLE"
+        },
+        {
+          "note_id": "holdout-0004",
+          "type": "PHONE",
+          "context": "6 Mother: Carolyn Owens (cell +1 558 987 0940) Attends Swanson Elementary i",
+          "value": "+1 558 987 0940"
+        },
+        {
+          "note_id": "holdout-0005",
+          "type": "FAX",
+          "context": "rmacy: Crawford Pharmacy, fax 1-362-446-9104 Interaction check: Wilson dis",
+          "value": "1-362-446-9104"
+        },
+        {
+          "note_id": "holdout-0006",
+          "type": "DATE",
+          "context": "ession #36594435   Exam date: Jul 07 2024 Patient: Andrew Fernandez, ag",
+          "value": "Jul 07 2024"
+        },
+        {
+          "note_id": "holdout-0006",
+          "type": "HOSPITAL",
+          "context": "Referring: Dr. Kathryn Floyd, Young Pediatrics  Findings: right lower lobe c",
+          "value": "Young Pediatrics"
+        },
+        {
+          "note_id": "holdout-0007",
+          "type": "DATE",
+          "context": "SOCIAL WORK NOTE Dec 16 2023 Met with Jim Spencer at bedsi",
+          "value": "Dec 16 2023"
+        },
+        {
+          "note_id": "holdout-0007",
+          "type": "STREET",
+          "context": "er at bedside. Lives alone at 58986 Elliott Oval Suite 423, North Carrie, Ohio 96817. Dr",
+          "value": "58986 Elliott Oval Suite 423"
+        },
+        {
+          "note_id": "holdout-0008",
+          "type": "PATIENT",
+          "context": "NEW PATIENT INTAKE Patient: Tiffany Graves Email: lindsay59@yahoo.com Ph",
+          "value": "Tiffany Graves"
+        },
+        {
+          "note_id": "holdout-0008",
+          "type": "STREET",
+          "context": "one: +1 929 509 2111 Address: 09837 Peterson Freeway, Apt 15B, Cynthiaborough, GU 26476 MRN",
+          "value": "09837 Peterson Freeway, Apt 15B"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "PATIENT",
+          "context": "DISCHARGE SUMMARY HENSON, MATTHEW  #MRN-1133787 Admitted 4/25, ",
+          "value": "HENSON, MATTHEW"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "DATE",
+          "context": "ATTHEW  #MRN-1133787 Admitted 4/25, discharged 9/10  Hospital co",
+          "value": "4/25"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "DATE",
+          "context": "787 Admitted 4/25, discharged 9/10  Hospital course: Matthew was",
+          "value": "9/10"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "DOCTOR",
+          "context": "quired pneumonia. Cardiology (Rogers) was consulted on the 1st of ",
+          "value": "Rogers"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "HOSPITAL",
+          "context": "low-up: Dr. Alexis Johnson at Shields Imaging Center, 2916 Donna Mission, Apt 26A,",
+          "value": "Shields Imaging Center"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "STREET",
+          "context": "on at Shields Imaging Center, 2916 Donna Mission, Apt 26A, Nguyenborough in 1 week. Dic",
+          "value": "2916 Donna Mission, Apt 26A"
+        },
+        {
+          "note_id": "holdout-0009",
+          "type": "DOCTOR",
+          "context": "orough in 1 week. Dictated by Green, Karen MD on 11-21-2025 ",
+          "value": "Green, Karen"
+        },
+        {
+          "note_id": "holdout-0010",
+          "type": "DATE",
+          "context": "obert.bush53@yahoo.com> Sent: 4/2 7:44 AM To: Mccoy Cardiology ",
+          "value": "4/2"
+        },
+        {
+          "note_id": "holdout-0011",
+          "type": "DATE",
+          "context": "  DOB: 01-Jun-1958 Collected: 12/15 15:50 Ordering physician: ROG",
+          "value": "12/15"
+        },
+        {
+          "note_id": "holdout-0011",
+          "type": "DOCTOR",
+          "context": "/15 15:50 Ordering physician: ROGERS, JASON MD Performing lab: Brown Refe",
+          "value": "ROGERS, JASON"
+        },
+        {
+          "note_id": "holdout-0012",
+          "type": "DATE",
+          "context": "h Bauer, DOB 04/16/1991, seen 3/25 Mother: Helen Bauer (cell 262",
+          "value": "3/25"
+        },
+        {
+          "note_id": "holdout-0012",
+          "type": "CITY",
+          "context": ") Attends Poole Elementary in Garzaside.  Birth history: term, Apgar ",
+          "value": "Garzaside"
+        },
+        {
+          "note_id": "holdout-0013",
+          "type": "DATE",
+          "context": "arfarin. Patient counseled on 12/26; pharmacist Nicole Barnes. ",
+          "value": "12/26"
+        },
+        {
+          "note_id": "holdout-0014",
+          "type": "DATE",
+          "context": "ession #82341103   Exam date: Sep 03 2024 Patient: Timothy Stanton, age",
+          "value": "Sep 03 2024"
+        },
+        {
+          "note_id": "holdout-0015",
+          "type": "STREET",
+          "context": "az at bedside. Lives alone at 35868 William Villages, Apt 18A, East Michael, Tennessee 6133",
+          "value": "35868 William Villages, Apt 18A"
+        },
+        {
+          "note_id": "holdout-0016",
+          "type": "STREET",
+          "context": "one: +1 353 253 9690 Address: 7070 Mcneil Mountains, Apt 11C, Lake John, DC 51376 MRN: 040",
+          "value": "7070 Mcneil Mountains, Apt 11C"
+        },
+        {
+          "note_id": "holdout-0016",
+          "type": "PHONE",
+          "context": "tact: Olivia Norman (partner) +1 399 402 4941 Insurance: Group G30663, memb",
+          "value": "+1 399 402 4941"
+        },
+        {
+          "note_id": "holdout-0017",
+          "type": "PATIENT",
+          "context": "DISCHARGE SUMMARY WILLIAMS, MICHELE  #HX4946298 Admitted 02-25-20",
+          "value": "WILLIAMS, MICHELE"
+        },
+        {
+          "note_id": "holdout-0017",
+          "type": "STREET",
+          "context": "ardy at Rodriguez Pediatrics, 011 Holland Station Suite 683, South Morganport in 1 week. ",
+          "value": "011 Holland Station Suite 683"
+        },
+        {
+          "note_id": "holdout-0017",
+          "type": "DOCTOR",
+          "context": "anport in 1 week. Dictated by Smith, Angela MD on 2026/09/24 ",
+          "value": "Smith, Angela"
+        },
+        {
+          "note_id": "holdout-0019",
+          "type": "DOCTOR",
+          "context": "026 08:44 Ordering physician: MOORE, JESSICA MD Performing lab: Anderson R",
+          "value": "MOORE, JESSICA"
+        },
+        {
+          "note_id": "holdout-0020",
+          "type": "PHONE",
+          "context": "4 Mother: Cheryl Joseph (cell 1-555-662-3887) Attends Baker Elementary in ",
+          "value": "1-555-662-3887"
+        },
+        {
+          "note_id": "holdout-0023",
+          "type": "STREET",
+          "context": "ey at bedside. Lives alone at 52691 Kelly Oval Apt. 003, Morganshire, Tennessee 29932",
+          "value": "52691 Kelly Oval Apt. 003"
+        }
+      ]
+    }
+  }
+}

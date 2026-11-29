@@ -1,0 +1,223 @@
+name: desktop
+
+# Windows and macOS: the review screen in a real browser, the OS key store, and the one-click
+# launcher built with PyInstaller and started on each system (MVP plan; spec R1.1-R1.6).
+# Synthetic data only. Tests never download a model; only the "Fetch the pinned models" step does.
+
+on:
+  pull_request:
+  push:
+    branches: [main, "feat/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:                      # a new push waits for the running builds instead of cancelling them
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  PLAYWRIGHT_VERSION: "1.63.0"
+
+jobs:
+  browser:
+    if: github.repository_owner == 'Wealthy-Doctor-Institute' || github.event_name == 'workflow_dispatch'   # a personal mirror runs by hand only
+    name: browser tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      OPENMED_OFFLINE: "1"
+      PYTHON: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Text recognition for pictures and scanned pages (Tesseract 5; D-32, D-40)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            choco install tesseract --version=5.5.0.20241111 -y --no-progress
+            echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
+            "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
+          else
+            brew install tesseract
+            echo "TESSERACT_HOME=$(brew --prefix)" >> "$GITHUB_ENV"
+            "$(brew --prefix)/bin/tesseract" --version
+          fi
+      - name: Operating system key store (Credential Manager or Keychain)
+        shell: bash
+        run: |
+          python - <<'EOF'
+          from deid.vault.keys import KeyringKeyStore
+          store = KeyringKeyStore()
+          store.set("ci-probe", "synthetic")
+          assert store.get("ci-probe") == "synthetic"
+          store.delete("ci-probe")
+          print("key store ok:", type(store).__name__)
+          EOF
+      - name: Disk encryption probe (reported, not required on build machines)
+        shell: bash
+        run: python -c "from app.engine import disk, launch; print(disk.check(launch.vault_path()))"
+      - name: Review screen unit tests and build
+        working-directory: app/ui
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Playwright and Chromium
+        shell: bash
+        run: |
+          npm install -g "playwright@${PLAYWRIGHT_VERSION}"
+          npx -y "playwright@${PLAYWRIGHT_VERSION}" install chromium
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+      - name: Browser tests, rules only (every screen feature, every file type)
+        working-directory: app/ui
+        run: npm run e2e
+
+  launcher:
+    if: github.repository_owner == 'Wealthy-Doctor-Institute' || github.event_name == 'workflow_dispatch'   # a personal mirror runs by hand only
+    name: launcher (${{ matrix.os }})
+    permissions:
+      contents: read
+      id-token: write                 # OIDC sign-in to Azure for Artifact Signing (no stored secret)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -r requirements-dev.txt -r requirements-build.txt
+      - name: Text recognition for pictures and scanned pages (Tesseract 5; D-32, D-40)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            choco install tesseract --version=5.5.0.20241111 -y --no-progress
+            echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
+            "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
+          else
+            brew install tesseract
+            echo "TESSERACT_HOME=$(brew --prefix)" >> "$GITHUB_ENV"
+            "$(brew --prefix)/bin/tesseract" --version
+          fi
+      - name: Review screen build
+        working-directory: app/ui
+        run: |
+          npm ci
+          npm run build
+      - name: Cache the pinned models
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: models-${{ runner.os }}-${{ hashFiles('model_pins.json', 'requirements*.txt') }}
+      - name: Fetch the pinned models (network, once per cache key)
+        shell: bash
+        run: |
+          if [ ! -f models/MANIFEST.json ]; then python scripts/fetch_models.py --out models; fi
+      - name: Build the app with the models next to it and text recognition inside (PyInstaller)
+        shell: bash
+        run: python scripts/build_launcher.py --models models --tesseract "$TESSERACT_HOME"
+      # Windows Smart App Control blocks every unsigned .exe, .dll and .pyd (D-28). Files already
+      # signed by their publisher with RSA keep that signature; everything else is signed with the
+      # WDI Artifact Signing certificate profile. Signing runs when the repository variable
+      # ARTIFACT_SIGNING_ENDPOINT is set (see docs/SIGNING.md); without it the build is a test build.
+      - name: List the binaries that need a signature (Windows)
+        if: runner.os == 'Windows'
+        run: python scripts/windows_signing.py list-unsigned --root dist/ClinicSafeAI --catalog dist/unsigned-binaries.txt
+      - name: Sign in to Azure for signing (OIDC, no stored secret)
+        if: runner.os == 'Windows' && vars.ARTIFACT_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the binaries (Artifact Signing, RSA, timestamped)
+        if: runner.os == 'Windows' && vars.ARTIFACT_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-catalog: ${{ github.workspace }}\dist\unsigned-binaries.txt
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+          timeout: 1800
+      - name: Every binary has a signature Smart App Control accepts (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [ -n "${{ vars.ARTIFACT_SIGNING_ENDPOINT }}" ] && [ "${{ github.event_name }}" != "pull_request" ]; then
+            python scripts/windows_signing.py verify --root dist/ClinicSafeAI
+          else
+            echo "::warning::Unsigned test build: Smart App Control will block it. Not for clinics (docs/SIGNING.md)."
+            python scripts/windows_signing.py verify --root dist/ClinicSafeAI --report-only
+          fi
+      - name: Pack the app (after signing)
+        run: python scripts/build_launcher.py --zip-only
+      - name: Self-test of the built app, rules only (OS key store, SQLCipher, review screen)
+        shell: bash
+        env:
+          DEID_DEV_UNVERIFIED_MODELS: "1"
+          DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
+        run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-rules" -- --self-test-vault --rules-only --require-text-recognition
+      - name: Self-test of the built app with the verified models (found next to the app)
+        shell: bash
+        env:
+          DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
+        run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-models" -- --self-test-vault --require-text-recognition
+      - name: Launcher window starts and closes (Tk)
+        shell: bash
+        env:
+          DEID_DEV_UNVERIFIED_MODELS: "1"
+          DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
+        run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-window" --window -- --rules-only --no-browser --close-after 5
+      - name: App window (WebView2 or WKWebView) shows the screen and saves a download of a synthetic note (D-35, D-40)
+        shell: bash
+        env:
+          DEID_DEV_UNVERIFIED_MODELS: "1"
+          DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
+          DEID_DEV_MEMORY_KEYSTORE: "1"
+        run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-native" -- --self-test-window --rules-only
+      - name: Upload the app with its models (ready to unzip and start)
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: ClinicSafeAI-${{ runner.os }}
+          path: dist/ClinicSafeAI-*.zip
+          retention-days: 7
+          compression-level: 0

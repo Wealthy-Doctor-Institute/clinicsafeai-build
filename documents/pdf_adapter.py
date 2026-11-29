@@ -1,0 +1,479 @@
+"""PDF adapter (R3.5, R3.6, R3.7), on pdfminer.six, in memory.
+
+A page can hold text (a text layer), pictures (a scan, a photo, a stamp), shapes, or all of them:
+
+- text layer: one visible unit per text block, with the page number, the block position and one
+  box per character (`ContentUnit.char_boxes`, for the page download);
+- pictures, and shapes that are not plain lines or rectangles (text drawn as outlines, a drawn
+  signature): their areas are read with OCR (documents/ocr.py, decision D-32). Each block of words
+  read becomes a visible "picture" unit with its boxes. A word the text layer already has at the
+  same place is not read twice; a word read with low confidence is left out, with a warning;
+- a page with no text layer at all is read with OCR as a whole (a scan);
+- without Tesseract installed, a page with no text layer is unsupported, which blocks release, and
+  pictures on a page with text get a warning (they are not checked and not in a text download);
+- text that comes out as character codes (fonts without a character map): unsupported.
+
+Every page is listed in `CanonicalDocument.pages` with its picture areas: in a page download only
+the words read from them stay visible (documents/page_writer.py).
+
+Values typed into form fields are visible units. Notes, link targets, properties, bookmarks, XMP
+metadata, signatures and form field names are hidden units. Attached files, scripts, XFA forms
+and password-protected files are unsupported.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import re
+from xml.etree import ElementTree as ET
+
+from pdfminer.converter import PDFPageAggregator
+from pdfminer.layout import LAParams, LTAnno, LTChar, LTCurve, LTFigure, LTImage, LTLine, LTRect, LTTextBox
+from pdfminer.pdfdocument import PDFDocument, PDFNoOutlines
+from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+from pdfminer.pdfpage import PDFPage
+from pdfminer.pdfparser import PDFParser
+from pdfminer.pdftypes import PDFStream, resolve1
+from pdfminer.utils import decode_text
+
+from contracts import CanonicalDocument, Locator, Page
+
+from . import ocr, pages
+from .inventory import (
+    EMBEDDED_OBJECT, IMAGES_NOT_INCLUDED, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE, Inventory,
+    pictures_not_read_clearly, pictures_without_text,
+)
+
+# pdfminer logs warnings that can quote values from the file; logs must never carry PHI (invariant 3).
+_log = logging.getLogger("pdfminer")
+_log.addHandler(logging.NullHandler())
+_log.propagate = False
+_log.setLevel(logging.CRITICAL + 1)
+
+MAX_PAGES = 1000
+MAX_READ_PAGES = 200                   # pages read with OCR in one file
+MIN_SHAPES_FOR_OUTLINED_TEXT = 10      # fewer drawn shapes with no text: a blank page with a rule or border
+SCAN_AREA_SHARE = 0.5                  # a picture covering this share of the page is treated as a scan
+OCR_DPI = 300
+MIN_READABLE_POINTS = 14               # a picture narrower or lower than this holds no readable word
+SHAPE_GAP = 4.0                        # shapes closer than this (points) are one drawing
+
+SCRIPTS = "This file contains scripts, which could not be read."
+XFA_FORM = "This file contains a form of a kind that could not be read."
+_CID = re.compile(r"\(cid:\d+\)")
+_PDF_DATE = re.compile(r"^D:(\d{4})(\d{2})?(\d{2})?")
+_INFO_CATEGORIES = {"Author": "PERSON", "CreationDate": "DATE", "ModDate": "DATE"}
+_UNREADABLE_ANNOTATIONS = {"FileAttachment": EMBEDDED_OBJECT, "Sound": UNKNOWN_PART, "Movie": UNKNOWN_PART,
+                           "Screen": UNKNOWN_PART, "RichMedia": UNKNOWN_PART, "3D": UNKNOWN_PART}
+
+
+def scanned_page(page: int) -> str:
+    return (f"Page {page} is a scan or a picture of text. Reading it needs the text recognition "
+            "component, which is not installed on this computer.")
+
+
+TOO_MANY_SCANS = (f"This file has more than {MAX_READ_PAGES} scanned pages or pages with pictures, more than "
+                  "the app reads in one file. Please split it into smaller files.")
+
+
+def unreadable_text(page: int) -> str:
+    return f"Some text on page {page} could not be read."
+
+
+def scan_with_text_layer(page: int) -> str:
+    return (f"Page {page} looks like a scan with a text layer. Only the text layer was checked; "
+            "please compare it with the page.")
+
+
+def _text(value) -> str | None:
+    """A PDF text string as str; None for anything that is not text (names, numbers, objects)."""
+    value = resolve1(value)
+    if isinstance(value, bytes):
+        return decode_text(value).replace("\x00", "").strip() or None
+    if isinstance(value, str):
+        return value.strip() or None
+    return None
+
+
+def _name(value) -> str | None:
+    value = resolve1(value)
+    return getattr(value, "name", None) if value is not None else None
+
+
+def _date(text: str) -> str:
+    match = _PDF_DATE.match(text)
+    return "-".join(part for part in match.groups() if part) if match else text
+
+
+class _Reader:
+    def __init__(self, inv: Inventory, document: PDFDocument, data: bytes) -> None:
+        self.inv = inv
+        self.document = document
+        self.data = data
+        self.metadata_seen: set[tuple[str, str]] = set()
+        self.fields_done: set[int] = set()
+        self.unread_pictures = False          # pictures that could not be read (no OCR)
+        self.read_pages = 0
+        self.page_list: list[Page] = []
+        self.unclear_pages: list[int] = []     # pages with words read with low confidence
+        self.textless_pages: list[int] = []    # pages with a picture that holds no readable text
+
+    def metadata(self, field: str, text: str | None, category: str | None = None) -> None:
+        if text and (field, text) not in self.metadata_seen:
+            self.metadata_seen.add((field, text))
+            self.inv.metadata(field, text, category)
+
+    # -- pages ------------------------------------------------------------------------------
+    def page(self, number: int, layout, annotations) -> None:
+        width, height = float(layout.bbox[2]), float(layout.bbox[3])
+        area = max(width * height, 1.0)
+        boxes, images, drawings, shapes = [], [], [], 0
+        stack = [layout]
+        while stack:
+            for item in stack.pop():
+                if isinstance(item, LTTextBox):
+                    boxes.append(item)
+                elif isinstance(item, LTImage):
+                    images.append(item)
+                elif isinstance(item, LTFigure):
+                    stack.append(item)
+                elif isinstance(item, LTCurve):
+                    shapes += 1
+                    if not isinstance(item, (LTLine, LTRect)):
+                        drawings.append(self.position(item.bbox, height))
+        blocks = []                                  # (top, left, text, char boxes, bbox)
+        for box in boxes:
+            text, char_boxes = self.characters(box, height)
+            if text:
+                blocks.append((char_boxes_top(char_boxes), box.x0, text, char_boxes, self.position(box.bbox, height)))
+                if _CID.search(text):
+                    self.inv.block(unreadable_text(number))
+        pictures = [self.position(i.bbox, height) for i in images] + _clusters(drawings)
+        if not blocks and not pictures and shapes >= MIN_SHAPES_FOR_OUTLINED_TEXT:
+            pictures = [(0.0, 0.0, width, height)]  # lines and boxes only: read the whole page
+        readings = self.read_pictures(number, pictures, blocks, bool(blocks), width, height, images, area)
+        for top, left, text, char_boxes, bbox, kind in sorted(
+                [(*b, "page_block") for b in blocks] + [(*r, "picture") for r in readings], key=lambda e: (e[0], e[1])):
+            self.inv.add(text, Locator(kind, page=number, bbox=bbox), char_boxes=tuple(char_boxes))
+        self.annotations(number, annotations, height)
+        self.page_list.append(Page(number, round(width, 2), round(height, 2), tuple(pictures)))
+
+    def characters(self, box, height: float) -> tuple[str, list]:
+        """The text of a block and one box per character (None between lines and words)."""
+        text, char_boxes = "", []
+        for line in box:
+            for item in line if hasattr(line, "__iter__") else [line]:
+                if isinstance(item, LTChar):
+                    piece = item.get_text()
+                    text += piece
+                    char_boxes += [self.position(item.bbox, height)] * len(piece)
+                elif isinstance(item, LTAnno):
+                    piece = item.get_text()
+                    text += piece
+                    char_boxes += [None] * len(piece)
+        start = len(text) - len(text.lstrip())
+        end = len(text.rstrip())
+        return text[start:end], char_boxes[start:end]
+
+    def read_pictures(self, number: int, pictures: list, blocks: list, has_text: bool, width: float,
+                      height: float, images: list, area: float) -> list:
+        """OCR of the picture areas of one page (the whole page when it has no text layer).
+        Returns (top, left, text, char boxes, bbox) for each block of words read."""
+        readable = [p for p in pictures if p[2] - p[0] >= MIN_READABLE_POINTS and p[3] - p[1] >= MIN_READABLE_POINTS]
+        if not has_text and pictures:
+            readable = [(0.0, 0.0, width, height)]   # a scan: read the page as it looks
+        if not readable:
+            return []
+        if not ocr.available():
+            if not has_text:
+                self.inv.block(scanned_page(number))
+            else:
+                self.unread_pictures = True
+                if images and max((i.x1 - i.x0) * (i.y1 - i.y0) for i in images) / area >= SCAN_AREA_SHARE:
+                    self.inv.warn(scan_with_text_layer(number))
+            return []
+        self.read_pages += 1
+        if self.read_pages > MAX_READ_PAGES:
+            self.inv.block(TOO_MANY_SCANS)
+            return []
+        try:
+            picture = pages.render_pdf_page(self.data, number, OCR_DPI)
+        except pages.PictureTooLarge:
+            self.inv.block(TOO_LARGE)
+            return []
+        scale = OCR_DPI / 72.0
+        layer = _layer_words(blocks)
+        found, dropped, empty = [], 0, False
+        for left, top, right, bottom in readable:
+            crop = picture.crop((int(left * scale), int(top * scale), int(right * scale) + 1, int(bottom * scale) + 1))
+            try:
+                words = ocr.read_words(crop)
+            except ocr.OcrUnavailable:
+                if not has_text:
+                    self.inv.block(scanned_page(number))
+                else:
+                    self.unread_pictures = True
+                return []
+            offset = (int(left * scale) / scale, int(top * scale) / scale)
+            words = [w for w in words if not _typed_already(w, 1 / scale, offset, layer)]
+            readings, left_out = ocr.blocks(words, 1 / scale, offset)
+            dropped += left_out
+            empty = empty or not readings
+            found += [(r.box[1], r.box[0], r.text, r.char_boxes, r.box) for r in readings]
+        if dropped:
+            self.unclear_pages.append(number)
+        if empty:
+            self.textless_pages.append(number)
+        return found
+
+    @staticmethod
+    def position(bbox, height: float) -> tuple[float, float, float, float]:
+        """Left, top, right, bottom in points, measured from the top-left corner of the page."""
+        x0, y0, x1, y1 = (float(v) for v in bbox)
+        return (round(x0, 2), round(height - y1, 2), round(x1, 2), round(height - y0, 2))
+
+    def rect(self, annotation: dict, height: float):
+        rect = resolve1(annotation.get("Rect"))
+        try:
+            x0, y0, x1, y1 = (float(resolve1(v)) for v in rect)
+        except (TypeError, ValueError):
+            return None
+        return self.position((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)), height)
+
+    def annotations(self, number: int, annotations, height: float) -> bool:
+        """Notes and links become hidden units; values typed into form fields become visible units."""
+        visible = False
+        for reference in resolve1(annotations) or []:
+            annotation = resolve1(reference)
+            if not isinstance(annotation, dict):
+                continue
+            subtype = _name(annotation.get("Subtype"))
+            locator = Locator("page_block", page=number, bbox=self.rect(annotation, height))
+            if subtype in _UNREADABLE_ANNOTATIONS:
+                self.inv.block(_UNREADABLE_ANNOTATIONS[subtype])
+            if subtype == "Widget":
+                owner = self.field_owner(annotation)
+                if id(owner) not in self.fields_done:
+                    self.fields_done.add(id(owner))
+                    for value in self.field_values(owner.get("V")):
+                        self.inv.add(value, locator)
+                        visible = True
+                    self.field_extras(owner)
+                continue
+            for key in ("Contents", "RC", "Subj"):
+                text = _text(annotation.get(key))
+                if text:
+                    self.inv.add(text, locator, True)
+            self.metadata("annotation_author", _text(annotation.get("T")), "PERSON")
+            for key in ("M", "CreationDate"):
+                text = _text(annotation.get(key))
+                self.metadata("annotation_date", _date(text) if text else None, "DATE")
+            action = resolve1(annotation.get("A"))
+            if isinstance(action, dict):
+                target = _text(action.get("URI")) or _text(action.get("F"))
+                if target:
+                    self.inv.add(target, locator, True, "URL")
+                if _name(action.get("S")) == "JavaScript":
+                    self.inv.block(SCRIPTS)
+        return visible
+
+    # -- form fields ------------------------------------------------------------------------
+    @staticmethod
+    def field_owner(widget: dict) -> dict:
+        """The field a widget belongs to: the nearest ancestor that carries the value."""
+        node, steps = widget, 0
+        while "V" not in node and "FT" not in node and steps < 32:
+            parent = resolve1(node.get("Parent"))
+            if not isinstance(parent, dict):
+                break
+            node, steps = parent, steps + 1
+        return node
+
+    def field_values(self, value) -> list[str]:
+        value = resolve1(value)
+        if isinstance(value, list):
+            return [text for item in value for text in self.field_values(item)]
+        if isinstance(value, PDFStream):
+            text = decode_text(value.get_data()).strip()
+            return [text] if text else []
+        if isinstance(value, dict):                      # a signature
+            self.metadata("signature", _text(value.get("Name")), "PERSON")
+            for key in ("Reason", "Location", "ContactInfo"):
+                self.metadata("signature", _text(value.get(key)))
+            return []
+        text = _text(value)
+        return [text] if text else []
+
+    def field_extras(self, field: dict) -> None:
+        for key in ("T", "TU", "TM"):
+            self.metadata("form_field_name", _text(field.get(key)))
+        for text in self.field_values(field.get("DV")) + self.field_values(field.get("Opt")):
+            self.metadata("form_field", text)
+
+    def form(self, catalog: dict) -> None:
+        form = resolve1(catalog.get("AcroForm"))
+        if not isinstance(form, dict):
+            return
+        if form.get("XFA") is not None:
+            self.inv.block(XFA_FORM)
+        pending = [(resolve1(f), 0) for f in resolve1(form.get("Fields")) or []]
+        while pending:
+            field, depth = pending.pop()
+            if not isinstance(field, dict) or depth > 32:
+                continue
+            if id(field) not in self.fields_done:
+                self.fields_done.add(id(field))
+                for value in self.field_values(field.get("V")):      # a field that is on no page
+                    self.metadata("form_field", value)
+                self.field_extras(field)
+            pending += [(resolve1(kid), depth + 1) for kid in resolve1(field.get("Kids")) or []]
+
+    # -- document level ---------------------------------------------------------------------
+    def properties(self) -> None:
+        for info in self.document.info:
+            for key, value in (info or {}).items():
+                text = _text(value)
+                if not text:
+                    continue
+                category = _INFO_CATEGORIES.get(key)
+                if key in ("Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate"):
+                    self.metadata(key, _date(text) if category == "DATE" else text, category)
+                else:
+                    self.metadata("custom_property_name", key)
+                    self.metadata("custom_property", text)
+
+    def xmp(self, catalog: dict) -> None:
+        stream = resolve1(catalog.get("Metadata"))
+        if not isinstance(stream, PDFStream):
+            return
+        data = stream.get_data()
+        if b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
+            self.inv.block(UNKNOWN_PART)
+            return
+        try:
+            root = ET.fromstring(data.strip(b"\x00 \r\n\t"))
+        except ET.ParseError:
+            self.inv.block(UNKNOWN_PART)
+            return
+        for element in root.iter():
+            pieces = [element.text, element.tail] + [v for k, v in element.attrib.items() if not k.endswith("}about")]
+            for piece in pieces:
+                self.metadata("xmp", piece.strip() if piece else None)
+
+    def bookmarks(self) -> None:
+        try:
+            for entry in self.document.get_outlines():
+                self.metadata("bookmark", _text(entry[1]))
+        except PDFNoOutlines:
+            pass
+
+    def attachments_and_scripts(self, catalog: dict) -> None:
+        names = resolve1(catalog.get("Names"))
+        if isinstance(names, dict):
+            if names.get("EmbeddedFiles") is not None:
+                self.inv.block(EMBEDDED_OBJECT)
+            if names.get("JavaScript") is not None:
+                self.inv.block(SCRIPTS)
+        for key in ("OpenAction", "AA"):
+            action = resolve1(catalog.get(key))
+            if key == "AA" and action is not None:
+                self.inv.block(SCRIPTS)
+            elif isinstance(action, dict) and _name(action.get("S")) == "JavaScript":
+                self.inv.block(SCRIPTS)
+        if catalog.get("Collection") is not None:
+            self.inv.block(EMBEDDED_OBJECT)
+
+
+class PdfAdapter:
+    """Implements contracts.DocumentAdapter for .pdf files."""
+
+    source_type = "pdf"
+
+    def read(self, data: bytes, job_id: str) -> CanonicalDocument:
+        inv = Inventory(job_id, self.source_type, data)
+        if b"%PDF-" not in data[:1024]:
+            inv.block(UNREADABLE_FILE)
+            return inv.document()
+        try:
+            self._read(data, inv)
+        except Exception:                       # fail closed: the parser can raise anything on a damaged file
+            inv.units.clear()
+            inv.warnings.clear()
+            inv.unsupported.clear()
+            inv.block(UNREADABLE_FILE)
+        return inv.document()
+
+    def _read(self, data: bytes, inv: Inventory) -> None:
+        document = PDFDocument(PDFParser(io.BytesIO(data)))          # password-protected files raise here
+        reader = _Reader(inv, document, data)
+        resources = PDFResourceManager()
+        device = PDFPageAggregator(resources, laparams=LAParams(all_texts=True))
+        interpreter = PDFPageInterpreter(resources, device)
+        for number, page in enumerate(PDFPage.create_pages(document), start=1):
+            if number > MAX_PAGES:
+                inv.units.clear()
+                inv.block(TOO_LARGE)
+                return
+            interpreter.process_page(page)
+            reader.page(number, device.get_result(), page.annots)
+        catalog = document.catalog if isinstance(document.catalog, dict) else {}
+        reader.form(catalog)
+        reader.properties()
+        reader.xmp(catalog)
+        reader.bookmarks()
+        reader.attachments_and_scripts(catalog)
+        if reader.unread_pictures:
+            inv.warn(IMAGES_NOT_INCLUDED)
+        if reader.textless_pages:
+            inv.warn(pictures_without_text(reader.textless_pages))
+        if reader.unclear_pages:
+            inv.warn(pictures_not_read_clearly(reader.unclear_pages))
+        inv.pages = reader.page_list
+
+
+def char_boxes_top(char_boxes: list) -> float:
+    drawn = [b for b in char_boxes if b]
+    return min(b[1] for b in drawn) if drawn else 0.0
+
+
+def _clusters(boxes: list) -> list:
+    """Drawn shapes grouped into drawings: boxes closer than SHAPE_GAP become one area."""
+    areas: list[list[float]] = []
+    for box in sorted(boxes):
+        grown = [box[0] - SHAPE_GAP, box[1] - SHAPE_GAP, box[2] + SHAPE_GAP, box[3] + SHAPE_GAP]
+        merged = [a for a in areas if a[0] <= grown[2] and grown[0] <= a[2] and a[1] <= grown[3] and grown[1] <= a[3]]
+        for a in merged:
+            areas.remove(a)
+        group = [list(box)] + merged
+        areas.append([min(g[0] for g in group), min(g[1] for g in group), max(g[2] for g in group), max(g[3] for g in group)])
+    return [tuple(round(v, 2) for v in a) for a in areas]
+
+
+def _norm_word(word: str) -> str:
+    return word.strip(".,;:!?()[]{}\"'").casefold()
+
+
+def _layer_words(blocks: list) -> list:
+    """Words of the text layer with their boxes, to tell a word OCR reads again from a new one."""
+    out = []
+    for _, _, text, char_boxes, _ in blocks:
+        for m in re.finditer(r"\S+", text):
+            drawn = [b for b in char_boxes[m.start():m.end()] if b]
+            if drawn:
+                out.append((_norm_word(m.group()), (min(b[0] for b in drawn), min(b[1] for b in drawn),
+                                                    max(b[2] for b in drawn), max(b[3] for b in drawn))))
+    return out
+
+
+def _typed_already(word: ocr.Word, scale: float, offset: tuple[float, float], layer: list) -> bool:
+    """True when the text layer has the same word at the same place: a scan with a recognised-text
+    layer, or typed text under a transparent picture. A different word there is read on its own."""
+    text = _norm_word(word.text)
+    cx = offset[0] + (word.box[0] + word.box[2]) / 2 * scale
+    cy = offset[1] + (word.box[1] + word.box[3]) / 2 * scale
+    for other, (left, top, right, bottom) in layer:
+        pad = (bottom - top) / 2
+        if other == text and left - pad <= cx <= right + pad and top - pad <= cy <= bottom + pad:
+            return True
+    return False

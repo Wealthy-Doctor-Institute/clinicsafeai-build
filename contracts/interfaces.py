@@ -1,0 +1,214 @@
+"""Interfaces each workstream implements (typing.Protocol, so no inheritance is required).
+
+| Interface        | Implemented by | Lives in            | Called by        |
+|------------------|----------------|---------------------|------------------|
+| DocumentAdapter  | Dev 2          | documents/          | Dev 3 (app/engine) |
+| ExportWriter     | Dev 2          | documents/          | Dev 3 (app/engine) |
+| PageWriter       | Dev 2          | documents/          | Dev 3 (app/engine) |
+| FileRestorer     | Dev 2          | documents/          | Dev 3 Restore names |
+| PrivacyEngine    | Dev 1          | deid/               | Dev 3 (app/engine) |
+| TokenVault       | Dev 1          | deid/vault/         | Dev 1 engine, Dev 3 Restore names |
+| VaultAccess      | Dev 1          | deid/vault/         | Dev 3 (app/engine) |
+
+Integration tests in tests/integration/ exercise these boundaries end to end.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Protocol, runtime_checkable
+
+from .document import Box, CanonicalDocument, CoveredArea, SourceType
+from .findings import DocumentResult, Finding
+from .vault import VaultState
+
+
+@runtime_checkable
+class DocumentAdapter(Protocol):
+    """Reads one source format into a CanonicalDocument (R3)."""
+
+    source_type: SourceType
+
+    def read(self, data: bytes, job_id: str) -> CanonicalDocument:
+        """Parse bytes. Never writes to disk. Unreadable content goes to `unsupported`."""
+        ...
+
+
+class ExportNotPossible(ValueError):
+    """Raised by ExportWriter.write when this document cannot be written in the requested format
+    (for example characters the PDF font cannot show). Nothing is released and the job does not
+    change state; the physician chooses another format (D-25)."""
+
+
+@runtime_checkable
+class ExportWriter(Protocol):
+    """Writes the approved redacted output in an AI-ready format (R5.2)."""
+
+    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str,
+              header: str | None = None, source: bytes | None = None) -> bytes:
+        """fmt is "md", "txt", "csv", "xlsx", "docx", "json" or "pdf" (one of the job's export formats,
+        `contracts.EXPORT_FORMATS`). Uses result.redacted_units only; never original text. A "docx"
+        or "xlsx" download is a new file built from the redacted text, never a copy of the source, so
+        no hidden part, property or picture of the source can carry over (D-25, D-33). "pdf" here is
+        the plain PDF built from the redacted text of a PDF that has a text layer (D-40): the engine
+        service uses it only when page downloads (PageWriter) are not available on this computer.
+
+        `header` is the optional first line (R5.5), built by the caller with
+        `contracts.export_header_text()`. The writer puts it on a line of its own before the
+        content: as `<!-- header -->` for "md", as plain text for "txt". A header with any other
+        format raises ValueError, because those downloads keep the shape of the source (R5.2). The
+        caller re-scans everything after that first line (R5.4).
+
+        `source` is the uploaded file. Only "json" uses it, for the shape (objects, lists, numbers)
+        the redacted values go back into; a value is taken from the source only where the redacted
+        text shows it unchanged (contract 0.4.0).
+
+        Raises ExportNotPossible when this document cannot be written in this format."""
+        ...
+
+    def read_back(self, data: bytes, fmt: str) -> list[tuple[int | None, bytes]]:
+        """What the re-scan reads of a written download (R5.4), as (table, UTF-8 text) pairs: the
+        file itself for "md", "txt" and "csv" (table None), one CSV text per sheet for "xlsx"
+        (table = sheet index, contract 0.3.0), and all text of a "docx", "json" or text-built "pdf"
+        file read as an upload is (contract 0.4.0)."""
+        ...
+
+
+@runtime_checkable
+class PageWriter(Protocol):
+    """Downloads that keep the look of the pages, for PDF and picture files (contract 0.3.0).
+
+    Built from the original pages (`source`, the uploaded bytes): every replaced item is painted
+    over at its `ContentUnit.char_boxes` and shows its replacement, the reviewer's covered areas
+    are painted over, and in each picture area of a page (`Page.pictures`) only the words read from
+    it stay visible. The result has pages only: no text layer, no metadata, no form fields."""
+
+    formats: tuple[str, ...]                 # ("pdf", "png", "jpg", "tiff")
+
+    def item_boxes(self, doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str, int, Box]]:
+        """Where each item is on its page, as (finding id, page, box), one box per line of the item."""
+        ...
+
+    def page_image(self, source: bytes, doc: CanonicalDocument, result: DocumentResult,
+                   areas: list[CoveredArea], page: int, shared: bool) -> bytes:
+        """PNG of one page for the review screen: as uploaded (shared=False, patient data) or as it
+        will be shared (shared=True; items that still need a check are painted over)."""
+        ...
+
+    def write(self, source: bytes, doc: CanonicalDocument, result: DocumentResult,
+              areas: list[CoveredArea], fmt: str) -> bytes:
+        """The download: "pdf" (every page) or "png" (a picture file with one page)."""
+        ...
+
+    def read_back(self, data: bytes, fmt: str, labels: Sequence[str] = ()) -> bytes:
+        """The text of a finished page download, read with OCR, for the re-scan (R5.4). `labels` are
+        the replacements written on the pages: a replacement that OCR misread a little is put back to
+        it, so it is not taken for a missed value. Raises when the text cannot be read (OCR not
+        installed or failing), so the download is not released."""
+        ...
+
+
+@runtime_checkable
+class PrivacyEngine(Protocol):
+    """Detection, transformation, verification and gate over canonical units (R4)."""
+
+    def process_document(self, doc: CanonicalDocument) -> DocumentResult: ...
+
+    def apply_decision(self, result: DocumentResult, finding_id: str, action: str) -> DocumentResult:
+        """action is "remove" or "keep" for a review item, or "undo" for an item the reviewer added
+        (contract 0.3.0), which takes it out again; re-runs replacement and verification for that
+        unit. A kept item stays kept: the second check does not send it back to review (D-25)."""
+        ...
+
+    def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
+                    start: int, end: int, category: str) -> DocumentResult: ...
+
+    def rescan_export(self, data: bytes, result: DocumentResult | None = None,
+                      table: int | None = None) -> list[Finding]:
+        """Final scan of the text of the written export, as UTF-8 (R5.4). Any finding blocks the save.
+
+        With `result` (the job's current result), text the reviewer kept (status "kept_by_user") is
+        permitted where it appears whole: the physician's Keep is final (D-25); and a CSV export is
+        checked cell by cell under that job's column plans (D-27). `table` names the sheet of a
+        spreadsheet read back as CSV (ExportWriter.read_back, contract 0.3.0). Every other
+        identifier still blocks."""
+        ...
+
+
+@runtime_checkable
+class FileRestorer(Protocol):
+    """Puts the stored details back into a file, such as an AI service's answer, and returns a file
+    of the same type (contract 0.4.0, D-33). Works in memory; the result holds patient data and
+    goes only to the person who entered the PIN."""
+
+    kinds: tuple[str, ...]                   # "txt", "md", "csv", "json", "docx", "xlsx", "pdf", "png", ...
+
+    def restore(self, data: bytes, kind: str, lookup: Callable[[str], str | None]) -> tuple[bytes, int, list[str]]:
+        """Replace every token (`contracts.TOKEN_PATTERN`) that `lookup` knows. Returns (file,
+        tokens replaced, tokens not known). Raises ValueError for a file it cannot read. A PDF or a
+        picture is read with OCR; without it the call raises, as PageWriter.read_back does."""
+        ...
+
+
+@runtime_checkable
+class TokenVault(Protocol):
+    """Random re-identification tokens and their mapping (spec section 9; 45 CFR 164.514(c))."""
+
+    def token_for(self, category: str, value: str, doc_id: str) -> str:
+        """Return the existing token for (category, normalized value) or issue a new random one."""
+        ...
+
+    def restore(self, text: str) -> tuple[str, int, list[str]]:
+        """Replace known tokens with values. Returns (text, restored_count, unknown_tokens)."""
+        ...
+
+
+@runtime_checkable
+class VaultAccess(Protocol):
+    """Setup, unlocking and upkeep of the encrypted vault (R7, spec 9.4). Desktop mode.
+
+    Every refusal is a `contracts.VaultError` with a stable code. No method returns or logs a
+    PIN, a token-to-value mapping or an original; `setup` returns the recovery passphrase once.
+    """
+
+    def state(self) -> VaultState: ...
+
+    def setup(self, pin: str, retention_days: int) -> str:
+        """Create the vault and leave it unlocked. Returns the recovery passphrase, which is
+        shown once and stored nowhere (R7.5). `retention_days` has no default (D-8)."""
+        ...
+
+    def unlock(self, pin: str) -> None:
+        """Open the vault for issuing tokens (R7.3). Raises wrong_pin or pin_locked."""
+        ...
+
+    def lock(self) -> None:
+        """Close the vault. Safe to call in any state."""
+        ...
+
+    def check_pin(self, pin: str) -> None:
+        """Ask for the PIN again before Restore names or per-patient deletion (R7.3). Counts
+        towards the five-attempt lock."""
+        ...
+
+    def change_pin(self, current_pin: str, new_pin: str) -> None: ...
+
+    def recover(self, recovery_passphrase: str, new_pin: str) -> None:
+        """Regain access with the recovery passphrase and set a new PIN; leaves the vault unlocked."""
+        ...
+
+    def retention_days(self) -> int | None:
+        """The retention period, or None when the vault is not unlocked."""
+        ...
+
+    def set_retention_days(self, days: int) -> None: ...
+
+    def delete_patient(self, token: str) -> dict[str, int]:
+        """Per-patient deletion by patient token (R7.4). Returns counts only:
+        {"documents": n, "tokens": n, "decisions": n}."""
+        ...
+
+    def purge_if_due(self) -> dict[str, int] | None:
+        """Daily retention purge (R7.4). Returns counts, or None when it is not due or the
+        vault is not unlocked."""
+        ...

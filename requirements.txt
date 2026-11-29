@@ -1,0 +1,37 @@
+# Versions verified on Python 3.12 (the project version, see pyproject.toml), CPU-only.
+# CPU wheel for torch:  pip install torch --index-url https://download.pytorch.org/whl/cpu
+presidio-analyzer==2.2.366
+spacy==3.8.18
+gliner==0.2.29
+gliner2==2.1.0
+openmed[hf]==3.1.0
+torch==2.15.0
+transformers==5.16.1
+huggingface_hub==1.33.0
+Faker==40.44.0
+streamlit==1.66.1
+pandas==3.0.5
+pytest==9.1.1
+# Engine service (app/engine): Starlette on Uvicorn. FastAPI is not used: release 0.162 ships a
+# telemetry module and depends on opentelemetry-api (CLAUDE.md invariant 1).
+starlette==1.10.0
+uvicorn==0.54.0
+python-multipart==0.0.33
+# PDF adapter (documents/pdf_adapter.py): MIT licence. PyMuPDF is not used (AGPL-3.0 or commercial).
+pdfminer.six==20260107
+# Pages and pictures (documents/pages.py, page_writer.py; D-32): PDFium through pypdfium2 to draw
+# PDF pages (BSD-3-Clause / Apache-2.0), Pillow for pictures (MIT-CMU). Text in pictures is read
+# by the Tesseract program (Apache-2.0), installed separately or bundled with the Windows app
+# (scripts/build_launcher.py --tesseract); without it pictures and scanned pages are not read.
+pypdfium2==5.15.2
+pillow==13.0.0
+# Encrypted vault (deid/vault): SQLCipher binding, OS key store, Argon2id for the PIN and the
+# recovery key, AES key wrap for the recovery key.
+sqlcipher3==0.6.5
+keyring==25.7.0
+argon2-cffi==25.1.0
+cryptography==50.0.2
+# Optional: Azure Health Data Services engine
+azure-health-deidentification==1.0.0
+azure-identity==1.27.0
+# spaCy model en_core_web_lg 3.8.0 is installed by requirements-dev.txt (pinned in model_pins.json).

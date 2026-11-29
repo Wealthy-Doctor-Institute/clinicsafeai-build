@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Models and caches (bundled at build time, never committed)
+models/
+.cache/
+*.safetensors
+*.bin
+*.onnx
+
+# Local secrets and environment
+.env
+.env.*
+*.pem
+*.key
+
+# PHI safety: never commit vaults, real documents or exports
+*.vault
+*.db
+*.sqlite
+real_data/
+exports/
+reports/benchmark_run.log
+
+# Node / UI / Tauri
+node_modules/
+ui/dist/
+desktop/src-tauri/target/
+
+# Local build files on a developer PC (scripts, logs, release copies)
+_local_build/

@@ -1,0 +1,180 @@
+"""Column plans for CSV tables (R3.3, D-27).
+
+A claims or billing export is mostly structured values: amounts, counts, flags, status codes and
+payer names repeated on every row. Sending each of those cells to the name and clinical models
+is slow (a 1,500-row export took hours) and wrong (amounts were tagged as ZIP codes and IP
+addresses, an aging bucket "120+" as an age over 89, which then hid every date in the file).
+
+`plan_columns` looks at each column once, from its header and all of its values, and decides:
+
+- ``whole``: every cell is one identifier of a category. Used for day counts measured from an
+  event ("days_since_dos"), which give the exact date back once the export date is known, and
+  for code-like identifiers that no header rule names ("patient_ref", a column of 6-digit codes).
+- ``skip``: no identifier can be in the column, so its cells are neither detected nor verified:
+  true/false flags, numbers that the header or their format names as amounts or counts, and
+  operational fields such as a status or the payer, when the column has few distinct values.
+  The engine checks each distinct operational value once before it trusts the column
+  (`ClinicPrivacyEngine._confirm_skips`). Every skipped value must keep that shape in the
+  download, or the download re-scan checks it like any other text.
+- ``scan``: everything else, detected as before. Identical cells are detected once.
+
+Columns that the adapter already classified from the header (`ContentUnit.column_category`)
+keep that rule; a plan never weakens it.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+SCAN, SKIP, WHOLE = "scan", "skip", "whole"
+
+_BOOLEAN = frozenset({"true", "false", "yes", "no", "y", "n", "t", "f"})
+_NUMBER = re.compile(r"[-+]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?|[-+]?\$?\.\d+")
+_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-./]{3,}")
+# Normalized headers (letters and digits only, lower case).
+_DERIVED_DATE = re.compile(
+    r"^(?:days?|weeks?|months?|hours?|hrs?)(?:since|ago|elapsed|old|outstanding|open|aged)"
+    r"|^(?:age|aged)(?:in)?(?:days|weeks|months)$"
+    r"|(?:since|ago)(?:dos|service|visit|admit|admission|discharge|birth|dob|appointment|encounter|claim|bill(?:ed|ing)?)?$"
+)
+_ID_HEADER = re.compile(r"(?:id|ids|ref|reference|number|num|nbr|no|key|uuid|guid|identifier)$")
+_PERSON_HEADER = re.compile(r"^(?:patient|pt|person|member|subscriber|client|subject|resident|guarantor)")
+_MEASURE_HEADER = re.compile(
+    r"(?:count|total|amount|amt|charge|charges|balance|bal|adjustment|adjustments|receipt|receipts|payment|"
+    r"payments|paid|fee|fees|cost|price|qty|quantity|units|lines|percent|pct|rate|score|days|minutes|hours)$"
+    r"|^(?:total|line|num|number|count|sum|avg|mean|min|max)"
+)
+_OPERATIONAL_HEADER = re.compile(
+    r"(?:status|statusmixed|bucket|priority|escalation|escalationlevel|level|tier|type|category|flag|ambiguous|"
+    r"mixed|stage|workflow|queue|payer|payor|payername|payercanonical|insurer|insurername|carrier|carriername|"
+    r"financialclass|lineofbusiness|lob)$"
+    r"|^(?:payer|payor|insurer|carrier|financialclass|workflow|aging)"
+)
+MAX_OPERATIONAL_VALUES = 50
+MIN_CODE_VALUES = 20
+
+
+@dataclass(frozen=True)
+class ColumnPlan:
+    action: str                                # scan | skip | whole
+    reason: str                                # shown in the report and the decision log
+    category: str | None = None                # for whole
+    shape: str | None = None                   # for skip: "boolean" | "number" | "values"
+    values: frozenset[str] = field(default_factory=frozenset)   # for skip by values
+
+    def allows(self, value: str) -> bool:
+        """A skipped column's exported value still has the profiled shape (download re-scan)."""
+        text = value.strip()
+        if not text:
+            return True
+        if self.shape == "boolean":
+            return text.casefold() in _BOOLEAN
+        if self.shape == "number":
+            return bool(_NUMBER.fullmatch(text))
+        if self.shape == "values":
+            return text in self.values
+        return False
+
+
+def normalize_header(header: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", header.casefold())
+
+
+def plan_column(header: str, values: list[str]) -> ColumnPlan:
+    """Plan for one column without a header rule. `values` are the cells below the header."""
+    key = normalize_header(header)
+    filled = [v.strip() for v in values if v.strip()]
+    distinct = set(filled)
+    if not filled:
+        return ColumnPlan(SKIP, "empty", shape="values", values=frozenset())
+    if key and _DERIVED_DATE.search(key) and all(_NUMBER.fullmatch(v) for v in filled):
+        return ColumnPlan(WHOLE, "days_from_a_date", category="DATE")
+    if _is_code_column(key, filled, distinct):
+        category = "MRN" if _PERSON_HEADER.match(key) else "ID"
+        return ColumnPlan(WHOLE, "code_like_identifier", category=category)
+    if all(v.casefold() in _BOOLEAN for v in filled):
+        return ColumnPlan(SKIP, "true_false", shape="boolean")
+    if all(_NUMBER.fullmatch(v) for v in filled) and _is_measure(key, filled):
+        return ColumnPlan(SKIP, "amount_or_count", shape="number")
+    if key and _OPERATIONAL_HEADER.search(key) and len(distinct) <= MAX_OPERATIONAL_VALUES:
+        return ColumnPlan(SKIP, "operational_field", shape="values", values=frozenset(distinct))
+    return ColumnPlan(SCAN, "free_text")
+
+
+def _is_code_column(key: str, filled: list[str], distinct: set[str]) -> bool:
+    """Codes that identify a record: no spaces, a digit in each, many distinct values. Named by
+    the header ("patient_ref", "account_no"), or, without a telling header, fixed-width numbers of
+    five or more digits (a 6-digit patient code is never an amount)."""
+    if len(distinct) < min(MIN_CODE_VALUES, len(filled)):
+        return False
+    if key and _MEASURE_HEADER.search(key):
+        return False                            # "total_cents" of equal width is still an amount
+    if key and _ID_HEADER.search(key):
+        return all(_CODE.fullmatch(v) and any(ch.isdigit() for ch in v) for v in filled)
+    widths = {len(v) for v in filled}
+    return len(widths) == 1 and min(widths) >= 5 and all(v.isdigit() for v in filled)
+
+
+def _is_measure(key: str, filled: list[str]) -> bool:
+    """An amount or count, never an identifier: the header says so, or the values are written as
+    money (decimals, signs, thousands separators). Short whole numbers under any other header are
+    checked: an unlabelled column of 92s and 97s can be ages."""
+    if key and _MEASURE_HEADER.search(key):
+        return True
+    return sum(("." in v) or v[0] in "+-$" or "," in v for v in filled) >= max(1, len(filled) // 10)
+
+
+def plan_columns(header: list[str], columns: dict[int, list[str]],
+                 schema: dict[int, str | None]) -> dict[int, ColumnPlan]:
+    """Plans for every column. A column with a header rule (`schema[col]` is a category) keeps it."""
+    plans: dict[int, ColumnPlan] = {}
+    for col, values in columns.items():
+        if schema.get(col):
+            plans[col] = ColumnPlan(WHOLE, "header", category=schema[col])
+            continue
+        plans[col] = plan_column(header[col] if col < len(header) else "", values)
+    return plans
+
+
+def split_csv_cells(text: str) -> list[list[tuple[int, int]]]:
+    """Offsets (start, end) of every field of a CSV text, row by row, without the quotes around a
+    quoted field. Used by the download re-scan to map a hit back to its column."""
+    rows: list[list[tuple[int, int]]] = []
+    row: list[tuple[int, int]] = []
+    i, n = 0, len(text)
+    while i <= n:
+        if i < n and text[i] == '"':
+            start = i + 1
+            i += 1
+            while i < n:
+                if text[i] == '"' and i + 1 < n and text[i + 1] == '"':
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    break
+                i += 1
+            end = i
+            i += 1                                   # the closing quote
+            while i < n and text[i] not in ",\r\n":
+                i += 1                               # stray text after a closing quote
+        else:
+            start = i
+            while i < n and text[i] not in ",\r\n":
+                i += 1
+            end = i
+        row.append((start, end))
+        if i >= n:
+            rows.append(row)
+            break
+        if text[i] == ",":
+            i += 1
+            continue
+        if text[i] == "\r" and i + 1 < n and text[i + 1] == "\n":
+            i += 1
+        i += 1
+        rows.append(row)
+        row = []
+        if i >= n:
+            break
+    return [r for r in rows if r != [(r[0][0], r[0][0])] or len(r) > 1]

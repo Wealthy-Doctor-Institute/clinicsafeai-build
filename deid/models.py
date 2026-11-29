@@ -1,0 +1,177 @@
+"""Model integrity and offline enforcement (SEC-1, SEC-2; CLAUDE.md invariant 2).
+
+- Models are loaded only from local directories, never by a Hugging Face repository id.
+- Every model is checked against the SHA-256 manifest written by scripts/fetch_models.py
+  (`MANIFEST.json` next to the model directories) before it is loaded. A missing manifest, a
+  missing or changed file, or a file that is not listed refuses the load.
+- The offline switches of the model libraries are set as soon as `deid` is imported, and the
+  domain-suffix lookup used by the email and URL recognizers is pinned to its bundled list.
+
+Locations: `DEID_MODELS_DIR` is the bundle directory (`gliner2/`, `openmed/`, `nvidia/`,
+`MANIFEST.json`). `DEID_GLINER2_MODEL`, `DEID_OPENMED_MODEL` and `DEID_NVIDIA_MODEL` override one
+model directory each; the manifest is then expected in that directory's parent.
+
+Development only: with `DEID_DEV_UNVERIFIED_MODELS=1` the spaCy package may load without a manifest
+entry (tests run on a plain checkout). It is recorded as unverified, and `all_verified()` is False.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.metadata
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+OFFLINE_ENV = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "OPENMED_OFFLINE": "1",
+               "HF_HUB_DISABLE_TELEMETRY": "1"}
+MANIFEST_NAME = "MANIFEST.json"
+_IGNORED_NAMES = {".openmed-integrity.json"}        # written after the manifest; OpenMed verifies it itself
+_IGNORED_DIRS = {".cache", "__pycache__"}
+
+_registry: dict[str, dict] = {}
+
+
+class ModelIntegrityError(RuntimeError):
+    """A model cannot be verified. The engine refuses to load it."""
+
+
+def dev_switch(name: str) -> bool:
+    """Whether the development switch `name` (DEID_DEV_*, set to "1") is honoured here. The one
+    rule for every switch: DEID_DEV_UNVERIFIED_MODELS (here), DEID_DEV_ALLOW_UNENCRYPTED_DISK and
+    DEID_DEV_MEMORY_KEYSTORE (app/engine).
+
+    A packaged app (PyInstaller sets sys.frozen) honours a switch only in the build workflow,
+    CI=true, the rule --self-test-vault already follows. On a physician's computer a leftover
+    variable must not turn off model verification, the disk-encryption check or the key store."""
+    if os.environ.get(name) != "1":
+        return False
+    return not getattr(sys, "frozen", False) or os.environ.get("CI") == "true"
+
+
+def enforce_offline() -> None:
+    """Force the offline switches and stop the domain-suffix list from being fetched."""
+    os.environ.update(OFFLINE_ENV)
+    try:
+        import tldextract.tldextract as tld
+    except ImportError:
+        return
+    # The default extractor downloads the public suffix list on first use. Use the copy bundled
+    # with the package, with no download and no cache on disk.
+    tld.TLD_EXTRACTOR = tld.TLDExtract(suffix_list_urls=(), cache_dir=None, fallback_to_snapshot=True)
+
+
+def reset() -> None:
+    _registry.clear()
+
+
+def records() -> list[dict]:
+    """Models loaded in this process, for DocumentResult.models and the audit record."""
+    return [{"name": r["name"], "revision": r["revision"], "sha256": r["sha256"]} for r in _registry.values()]
+
+
+def all_verified() -> bool:
+    return all(r["verified"] for r in _registry.values())
+
+
+def model_path(engine: str) -> str:
+    """Local directory of a model engine ("gliner2", "openmed", "nvidia")."""
+    explicit = os.getenv(f"DEID_{engine.upper()}_MODEL")
+    if explicit:
+        return explicit
+    bundle = os.getenv("DEID_MODELS_DIR")
+    if not bundle:
+        raise ModelIntegrityError(
+            f"no local model directory for {engine}: set DEID_MODELS_DIR to the model bundle")
+    return str(Path(bundle) / engine)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(block)
+    return "sha256:" + digest.hexdigest()
+
+
+def _ignored(relative: Path) -> bool:
+    return (relative.name in _IGNORED_NAMES or relative.suffix == ".pyc"
+            or bool(_IGNORED_DIRS & set(relative.parts)))
+
+
+def _entries(manifest: Path) -> list[dict]:
+    if not manifest.is_file():
+        raise ModelIntegrityError(f"no integrity manifest at {manifest}; refusing to load")
+    try:
+        entries = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ModelIntegrityError(f"integrity manifest at {manifest} cannot be read") from exc
+    if not isinstance(entries, list):
+        raise ModelIntegrityError(f"integrity manifest at {manifest} has an unexpected format")
+    return entries
+
+
+def _check(root: Path, entry: dict) -> dict:
+    """Compare every file under `root` with the manifest entry. Returns the registry record."""
+    expected: dict[str, str] = entry.get("files") or {}
+    if not expected:
+        raise ModelIntegrityError(f"integrity manifest lists no files for {root.name}")
+    present = {p.relative_to(root).as_posix() for p in root.rglob("*")
+               if p.is_file() and not _ignored(p.relative_to(root))}
+    missing, extra = sorted(set(expected) - present), sorted(present - set(expected))
+    changed = sorted(rel for rel in set(expected) & present if _sha256(root / rel) != expected[rel])
+    if missing or extra or changed:
+        raise ModelIntegrityError(
+            f"model {root.name} failed its integrity check "
+            f"(missing: {missing}, not in manifest: {extra}, changed: {changed}); refusing to load")
+    listing = json.dumps(sorted(expected.items()), separators=(",", ":")).encode("utf-8")
+    return {"name": entry.get("repo") or root.name, "revision": str(entry.get("revision", "")),
+            "sha256": hashlib.sha256(listing).hexdigest(), "verified": True}
+
+
+def verify_model_dir(path: str) -> dict:
+    """Verify a local model directory before it is loaded. Raises ModelIntegrityError."""
+    root = Path(path)
+    key = f"dir:{root}"
+    if key in _registry:
+        return _registry[key]
+    if not root.is_dir():
+        raise ModelIntegrityError(f"model {path!r} is not a local directory; models are never downloaded")
+    entry = next((e for e in _entries(root.parent / MANIFEST_NAME)
+                  if isinstance(e, dict) and Path(str(e.get("path", ""))).name == root.name), None)
+    if entry is None:
+        raise ModelIntegrityError(f"integrity manifest has no entry for {root.name}; refusing to load")
+    _registry[key] = _check(root, entry)
+    return _registry[key]
+
+
+def _package_dir(name: str) -> Path:
+    spec = importlib.util.find_spec(name)
+    if spec is None or not spec.submodule_search_locations:
+        raise ModelIntegrityError(f"spaCy model package {name} is not installed")
+    return Path(list(spec.submodule_search_locations)[0])
+
+
+def verify_spacy(name: str) -> dict:
+    """Verify the installed spaCy model package against the bundle manifest."""
+    key = f"spacy:{name}"
+    if key in _registry:
+        return _registry[key]
+    bundle = os.getenv("DEID_MODELS_DIR")
+    entry = None
+    if bundle:
+        entry = next((e for e in _entries(Path(bundle) / MANIFEST_NAME)
+                      if isinstance(e, dict) and e.get("package") == name), None)
+    if entry is not None:
+        _registry[key] = _check(_package_dir(name), entry)
+    elif dev_switch("DEID_DEV_UNVERIFIED_MODELS"):
+        try:
+            version = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            version = ""
+        _registry[key] = {"name": f"spacy/{name}", "revision": version, "sha256": "", "verified": False}
+    else:
+        raise ModelIntegrityError(f"no integrity manifest entry for spaCy model {name}; refusing to load")
+    return _registry[key]

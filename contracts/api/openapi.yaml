@@ -1,0 +1,681 @@
+openapi: 3.1.0
+info:
+  title: ClinicSafeAI local engine API
+  version: 0.5.0
+  description: >
+    Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
+    turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
+    127.0.0.1 and requires a per-launch bearer token; server mode uses HTTPS and session sign-in.
+    Responses marked x-contains-phi carry patient data and must never be logged or cached to disk.
+    Calls marked x-contains-secret carry a PIN, a recovery passphrase or a patient code in the
+    request or the response; these are never logged, cached or echoed in an error. The /vault
+    paths are for desktop mode; server mode uses roles in place of the PIN (decision D-2).
+servers:
+  - url: http://127.0.0.1:{port}/v1
+    variables:
+      port: {default: "0", description: "Random free port chosen at launch"}
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}
+  schemas:
+    GateState: {type: string, enum: [PASS, REVIEW, BLOCK]}
+    JobState: {type: string, enum: [DRAFT, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED]}
+    Job:
+      type: object
+      required: [job_id, state, gate, source_type, unit_count, unsupported, warnings, export_formats]
+      properties:
+        job_id: {type: string}
+        state: {$ref: "#/components/schemas/JobState"}
+        gate: {$ref: "#/components/schemas/GateState"}
+        gate_reasons: {type: object, additionalProperties: {type: integer}}
+        source_type: {type: string, enum: [txt, csv, docx, pdf, xlsx, json, image]}
+        unit_count: {type: integer}
+        unsupported: {type: array, items: {type: string}}
+        warnings: {type: array, items: {type: string}}
+        export_formats:
+          type: array
+          description: "Download formats for this file, the same type as the upload first (D-33); always among contracts.EXPORT_FORMATS[source_type]"
+          items: {type: string, enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff]}
+        task_id: {type: [string, "null"], description: "History task code of this job (D-35); random, never the job id"}
+    Highlight:
+      type: object
+      required: [finding_id, start, end, category, status]
+      properties:
+        finding_id: {type: string}
+        start: {type: integer}
+        end: {type: integer}
+        category: {type: string}
+        status: {type: string, enum: [auto, review, removed_by_user, kept_by_user, added_by_user]}
+        review_reason: {type: [string, "null"]}
+    UnitView:
+      type: object
+      required: [unit_id, locator, hidden, original, redacted, highlights_original, highlights_redacted]
+      properties:
+        unit_id: {type: string}
+        locator: {type: object}
+        hidden: {type: boolean}
+        original: {type: string}
+        redacted: {type: string}
+        highlights_original: {type: array, items: {$ref: "#/components/schemas/Highlight"}}
+        highlights_redacted: {type: array, items: {$ref: "#/components/schemas/Highlight"}}
+    PageView:
+      type: object
+      required: [number, width, height]
+      properties:
+        number: {type: integer, description: "1-based page of a PDF, or frame of a picture file"}
+        width: {type: number}
+        height: {type: number}
+    Box:
+      type: array
+      items: {type: number}
+      minItems: 4
+      maxItems: 4
+      description: "left, top, right, bottom in the page's units (points for PDF, pixels for pictures), from the top-left corner"
+    PageBox:
+      type: object
+      required: [finding_id, page, box]
+      properties:
+        finding_id: {type: string}
+        page: {type: integer}
+        box: {$ref: "#/components/schemas/Box"}
+    CoveredArea:
+      type: object
+      required: [area_id, page, box]
+      properties:
+        area_id: {type: string}
+        page: {type: integer}
+        box: {$ref: "#/components/schemas/Box"}
+    VaultState: {type: string, enum: [not_set_up, locked, unlocked]}
+    VaultStatus:
+      type: object
+      required: [state, retention_days]
+      properties:
+        state: {$ref: "#/components/schemas/VaultState"}
+        retention_days: {type: [integer, "null"], description: "Null unless the vault is unlocked"}
+    Pin: {type: string, minLength: 6, maxLength: 64, description: "App PIN (desktop mode); never logged"}
+    RetentionDays: {type: integer, minimum: 1, description: "Chosen by the clinic at setup; there is no default (D-8)"}
+    Problem:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: "Stable error code, safe to log"
+          x-vault-codes: [vault_not_set_up, vault_exists, vault_locked, wrong_pin, pin_locked,
+                          recovery_failed, invalid_pin, invalid_retention, invalid_token]
+        message: {type: string, description: "Plain-language text for the physician; no PHI"}
+        reasons: {type: object, additionalProperties: {type: integer}}
+        retry_after_seconds: {type: integer, description: "With pin_locked: how long until the PIN can be tried again"}
+    HistoryRecord:
+      type: object
+      description: >
+        Facts about one task, never its content (contract 0.4.0, contracts/workspace.py). Every
+        field has a fixed shape, so no file name, text, detected value or patient code can be stored.
+      required: [task_id, created_at, updated_at, source, state, gate, entities, by_category, review_open,
+                 kept, removed, added, residual, downloads, last_format, approved, engine_version]
+      additionalProperties: false
+      properties:
+        task_id: {type: string, pattern: "^T-[0-9A-HJKMNP-TV-Z]{8}$", description: "Random task code, not the job id"}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        source: {type: string, enum: [txt, csv, docx, pdf, xlsx, json, image, paste]}
+        state: {type: string, enum: [DRAFT, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED, DISCARDED]}
+        gate: {$ref: "#/components/schemas/GateState"}
+        entities: {type: integer, minimum: 0, description: "Items found, including items the reviewer added"}
+        by_category: {type: object, additionalProperties: {type: integer, minimum: 0}}
+        review_open: {type: integer, minimum: 0, description: "Items still waiting for the reviewer"}
+        kept: {type: integer, minimum: 0}
+        removed: {type: integer, minimum: 0}
+        added: {type: integer, minimum: 0}
+        residual: {type: integer, minimum: 0, description: "Items the second check or the download re-scan still found"}
+        downloads: {type: integer, minimum: 0}
+        last_format: {type: [string, "null"], enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff, null]}
+        approved: {type: boolean}
+        engine_version: {type: string}
+    Preferences:
+      type: object
+      additionalProperties: false
+      properties:
+        language: {type: string, enum: [en, zh-CN], default: en}
+        density: {type: string, enum: [standard, compact], default: standard}
+        clipboard_warning: {type: boolean, default: true}
+        history_retention_days: {type: integer, minimum: 1, maximum: 365, default: 30}
+        default_formats:
+          type: object
+          description: "Download format chosen first for each source type: same (the type of the file, the default) or one of contracts.EXPORT_FORMATS[type]"
+          additionalProperties: {type: string, enum: [same, md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff]}
+    TestLabRun:
+      type: object
+      description: "Accuracy check on synthetic notes only (no patient data); scores as deid/evaluate.py"
+      required: [run_id, state, corpus, notes, done]
+      properties:
+        run_id: {type: string}
+        state: {type: string, enum: [running, done, failed]}
+        corpus: {type: string, enum: [original, holdout]}
+        notes: {type: integer}
+        done: {type: integer}
+        result:
+          type: [object, "null"]
+          properties:
+            identifiers: {type: integer}
+            replaced: {type: integer}
+            held_for_review: {type: integer}
+            missed: {type: integer}
+            strict_recall: {type: number}
+            char_precision: {type: number}
+            ms_per_note: {type: number}
+            by_category:
+              type: object
+              additionalProperties:
+                type: object
+                properties: {identifiers: {type: integer}, replaced: {type: integer}, held: {type: integer}, missed: {type: integer}}
+            missed_examples:
+              type: array
+              description: "Synthetic values only"
+              items: {type: object, properties: {category: {type: string}, value: {type: string}, context: {type: string}}}
+  responses:
+    Problem:
+      description: Refused; the code says why
+      content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}
+    VaultStatus:
+      description: Current vault status
+      content: {application/json: {schema: {$ref: "#/components/schemas/VaultStatus"}}}
+paths:
+  /health:
+    get:
+      summary: Engine status (no PHI)
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, engine_version, contract_version, models_verified, text_recognition]
+                properties:
+                  status: {type: string, enum: [ok, degraded]}
+                  engine_version: {type: string}
+                  contract_version: {type: string}
+                  models_verified: {type: boolean}
+                  text_recognition: {type: boolean, description: "Pictures can be read (OCR installed); page downloads need it (contract 0.3.0)"}
+  /jobs:
+    post:
+      summary: Upload a file and start processing (R2.2)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+                origin: {type: string, enum: [file, paste], default: file, description: "paste: text the physician pasted, sent as a .txt file (0.4.0); recorded in history as the source"}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "415": {description: Unsupported file type, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "423": {description: "The vault is not set up or not unlocked, so no codes can be issued (vault_not_set_up, vault_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /jobs/{job_id}:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Job state and gate
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+    delete:
+      summary: Discard the job and its in-memory data
+      responses:
+        "204": {description: Deleted}
+  /jobs/{job_id}/view:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Side-by-side panes (R2.3-R2.5)
+      x-contains-phi: true
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [units, pages, page_boxes, areas]
+                properties:
+                  units: {type: array, items: {$ref: "#/components/schemas/UnitView"}}
+                  pages: {type: array, items: {$ref: "#/components/schemas/PageView"}, description: "PDF and picture files only (contract 0.3.0)"}
+                  page_boxes: {type: array, items: {$ref: "#/components/schemas/PageBox"}, description: "Where each item is on its page"}
+                  areas: {type: array, items: {$ref: "#/components/schemas/CoveredArea"}, description: "Areas the reviewer covered by hand"}
+  /jobs/{job_id}/pages/{page}:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: string}}
+      - {name: page, in: path, required: true, schema: {type: integer, minimum: 1}}
+      - {name: version, in: query, required: false, schema: {type: string, enum: [original, shared], default: shared}}
+    get:
+      summary: "One page as a PNG: as uploaded, or as it will be shared (contract 0.3.0)"
+      x-contains-phi: true
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: PNG picture of the page, content: {image/png: {schema: {type: string, format: binary}}}}
+        "404": {$ref: "#/components/responses/Problem"}   # page_not_found, or a file without pages
+  /jobs/{job_id}/areas:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: "Cover an area of a page by hand (contract 0.3.0); painted over in every page download"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [page, box]
+              properties:
+                page: {type: integer, minimum: 1}
+                box: {$ref: "#/components/schemas/Box"}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_area
+  /jobs/{job_id}/areas/{area_id}:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: string}}
+      - {name: area_id, in: path, required: true, schema: {type: string}}
+    delete:
+      summary: Uncover an area the reviewer covered
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "404": {$ref: "#/components/responses/Problem"}   # area_not_found
+  /jobs/{job_id}/findings/{finding_id}:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: string}}
+      - {name: finding_id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Resolve a finding (R2.6), or take back an item the reviewer added (undo, contract 0.3.0)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {type: string, enum: [remove, keep, undo]}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+  /jobs/{job_id}/findings:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: Add a missed identifier (R2.7)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [unit_id, start, end, category]
+              properties:
+                unit_id: {type: string}
+                start: {type: integer}
+                end: {type: integer}
+                category: {type: string}
+                everywhere:
+                  type: boolean
+                  default: false
+                  description: "Also mark every other place in the file where the same words appear (contract 0.3.0)"
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+  /jobs/{job_id}/approve:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: Approve with attestation (R5.1)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [attestation]
+              properties:
+                attestation: {type: boolean, const: true}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
+        "200": {description: Approved, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "409": {description: Not approvable, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /jobs/{job_id}/export:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: Download for AI (R5.2-R5.5); re-scanned before bytes are returned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [format]
+              properties:
+                format: {type: string, enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff], description: "One of the job's export_formats"}
+                header: {type: boolean, default: false, description: "First line per R5.5; md and txt only (422 otherwise)"}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
+        "200":
+          description: File bytes with a neutral Content-Disposition name (deidentified_YYYY-MM-DD_NNNN.ext)
+          content:
+            text/markdown: {schema: {type: string}}
+            text/plain: {schema: {type: string}}
+            text/csv: {schema: {type: string}}
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {schema: {type: string, format: binary}}
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document: {schema: {type: string, format: binary}}
+            application/json: {schema: {type: string}}
+            application/pdf: {schema: {type: string, format: binary}}
+            image/png: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/tiff: {schema: {type: string, format: binary}}
+        "409":
+          description: >
+            Re-scan found an identifier (code export_blocked). Text the reviewer kept is not a finding (D-25). No bytes are returned. The job, whether
+            APPROVED or already EXPORTED, returns to NEEDS_REVIEW with gate REVIEW and gate_reasons
+            {export_rescan: n}; it can be approved again only after the reviewer removes, keeps or
+            adds an item and the gate is PASS.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}
+        "422": {description: Format or header not available for this file, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /jobs/{job_id}/report:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: string}}
+      - {name: variant, in: query, required: false, schema: {type: string, enum: [summary, detailed], default: summary}}
+    get:
+      summary: Report JSON (contracts/schemas/report.schema.json); detailed variant contains PHI
+      x-contains-phi-when: variant=detailed
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
+        "200": {description: OK, content: {application/json: {schema: {$ref: "../schemas/report.schema.json"}}}}
+  /jobs/{job_id}/report.pdf:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Summary report as a PDF (R6.2); never the detailed variant, so it carries no PHI
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
+        "200":
+          description: PDF bytes with a neutral Content-Disposition name (report_YYYY-MM-DD_NNNN.pdf)
+          content:
+            application/pdf: {schema: {type: string, format: binary}}
+  /restore:
+    post:
+      summary: Restore names from tokens (R7.2); requires PIN (desktop) or Re-identifier role (server)
+      x-contains-phi: true
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: {type: string}
+                pin: {type: string, description: "Desktop mode only"}
+      responses:
+        "200":
+          description: Restored text
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text, restored, unknown_tokens]
+                properties:
+                  text: {type: string}
+                  restored: {type: integer}
+                  unknown_tokens: {type: array, items: {type: string}}
+        "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /restore/file:
+    post:
+      summary: >
+        Restore names in a file (contract 0.4.0, D-33): the same type of file comes back with every
+        known code replaced. Text, Markdown, CSV, JSON, Word and Excel keep their content and layout;
+        PDF and pictures are read with OCR and come back as pictures of the pages. Requires the PIN
+        (desktop) or the Re-identifier role (server). Nothing is written to disk.
+      x-contains-phi: true
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary, description: ".txt .md .csv .json .docx .xlsx .pdf .png .jpg .jpeg .tif .tiff"}
+                pin: {type: string, description: "Desktop mode only"}
+      responses:
+        "200":
+          description: >
+            The restored file with a neutral Content-Disposition name (restored_YYYY-MM-DD_NNNN.ext,
+            the upload's type; a picture with several pages comes back as .tiff)
+          headers:
+            X-Restored-Count: {schema: {type: integer}, description: "Codes replaced"}
+            X-Unknown-Count: {schema: {type: integer}, description: "Codes not on this computer, left as they are"}
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "413": {description: File too large (file_too_large), content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "415": {description: Not a type that can be restored (restore_type), content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "422": {description: "File could not be read (restore_unreadable), or a PDF or picture without text recognition (needs_ocr)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+  /vault:
+    get:
+      summary: Vault status (R7.3); no PHI
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+  /vault/setup:
+    post:
+      summary: First-run setup (R7.4, R7.5); creates the vault, leaves it unlocked and returns the recovery passphrase once
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin, retention_days]
+              properties:
+                pin: {$ref: "#/components/schemas/Pin"}
+                retention_days: {$ref: "#/components/schemas/RetentionDays"}
+      responses:
+        "201":
+          description: Created. The recovery passphrase is shown once and stored nowhere.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recovery_passphrase, vault]
+                properties:
+                  recovery_passphrase: {type: string}
+                  vault: {$ref: "#/components/schemas/VaultStatus"}
+        "409": {$ref: "#/components/responses/Problem"}   # vault_exists
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_pin, invalid_retention
+  /vault/unlock:
+    post:
+      summary: Enter the PIN to open the vault (R7.3); also runs the retention purge if one is due
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up
+        "423": {$ref: "#/components/responses/Problem"}   # pin_locked, with retry_after_seconds
+  /vault/lock:
+    post:
+      summary: Close the vault (also done on idle timeout, SEC-7)
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+  /vault/pin:
+    post:
+      summary: Change the PIN
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_pin, new_pin]
+              properties:
+                current_pin: {type: string}
+                new_pin: {$ref: "#/components/schemas/Pin"}
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_pin
+        "423": {$ref: "#/components/responses/Problem"}   # pin_locked
+  /vault/recover:
+    post:
+      summary: Regain access with the recovery passphrase and set a new PIN (R7.5)
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recovery_passphrase, new_pin]
+              properties:
+                recovery_passphrase: {type: string}
+                new_pin: {$ref: "#/components/schemas/Pin"}
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+        "403": {$ref: "#/components/responses/Problem"}   # recovery_failed
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_pin
+  /vault/retention:
+    put:
+      summary: Change the retention period (R7.4); desktop user or Administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [retention_days]
+              properties:
+                retention_days: {$ref: "#/components/schemas/RetentionDays"}
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_retention
+        "423": {$ref: "#/components/responses/Problem"}   # vault_locked
+  /vault/patients/delete:
+    post:
+      summary: Delete one patient from the vault (R7.4); the patient code travels in the body, never in the URL
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, pin]
+              properties:
+                token: {type: string, description: "Patient code, for example [PATIENT-7K3Q9F]"}
+                pin: {type: string, description: "Desktop mode only"}
+      responses:
+        "200":
+          description: Counts of what was deleted; no values
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [documents, tokens, decisions]
+                properties:
+                  documents: {type: integer}
+                  tokens: {type: integer}
+                  decisions: {type: integer}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_token
+        "423": {$ref: "#/components/responses/Problem"}   # vault_locked, pin_locked
+  /history:
+    get:
+      summary: Task history, newest first (contract 0.4.0). Metadata only, never content
+      parameters:
+        - {name: state, in: query, required: false, schema: {type: string}}
+        - {name: q, in: query, required: false, schema: {type: string}, description: "Matches the task code or the source type only"}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, retention_days]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/HistoryRecord"}}
+                  retention_days: {type: integer}
+    delete:
+      summary: Clear the whole history on this workstation
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {deleted: {type: integer}}}}}}
+  /history/{task_id}/audit:
+    parameters: [{name: task_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Audit report of one task as JSON, with a neutral name (audit_YYYY-MM-DD_NNNN.json); no PHI
+      responses:
+        "200": {description: JSON attachment, content: {application/json: {schema: {type: object}}}}
+        "404": {$ref: "#/components/responses/Problem"}   # task_not_found
+  /preferences:
+    get:
+      summary: Settings of this workstation (contract 0.4.0)
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Preferences"}}}}
+    put:
+      summary: Change settings; missing keys keep their current value
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/Preferences"}}}
+      responses:
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/Preferences"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_preferences
+  /testlab/runs:
+    post:
+      summary: Start an accuracy check on synthetic notes (contract 0.4.0); one run at a time
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [corpus, notes]
+              properties:
+                corpus: {type: string, enum: [original, holdout]}
+                notes: {type: integer, minimum: 4, maximum: 40}
+                seed: {type: integer, minimum: 1, maximum: 999999}
+      responses:
+        "202": {description: Started, content: {application/json: {schema: {$ref: "#/components/schemas/TestLabRun"}}}}
+        "409": {$ref: "#/components/responses/Problem"}   # testlab_busy
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_request
+  /testlab/runs/{run_id}:
+    parameters: [{name: run_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Progress and result of a Test lab run
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/TestLabRun"}}}}
+        "404": {$ref: "#/components/responses/Problem"}
+  /testlab/sample:
+    post:
+      summary: One synthetic note to try the review with (no patient data)
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {corpus: {type: string, enum: [original, holdout]}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, required: [text], properties: {text: {type: string}}}}}}

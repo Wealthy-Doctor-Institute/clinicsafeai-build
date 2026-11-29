@@ -1,0 +1,257 @@
+name: installers
+
+# Production release of the clinic installers (spec R1.1, R1.4, R1.5; decisions D-34, D-39):
+# ClinicSafeAI-Setup-<v>.exe for Windows and ClinicSafeAI-<v>.dmg for macOS (Apple silicon), each
+# with the SHA-256-checked models inside. Nothing reaches a release unless, on both systems:
+#   1. lint, every Python test and the screen unit tests pass;
+#   2. the accuracy release gate passes with the verified models (tests/test_release_gate.py:
+#      no identifier left visible in the reference and both held-out synthetic sets);
+#   3. the installer installs on a clean runner (Windows silently, macOS from the disk image);
+#   4. the installed app passes its self-test (OS key store, SQLCipher, verified models, text
+#      recognition inside the app); in its own window a synthetic note goes from set-up through
+#      approval to a download saved on disk (app/launcher/window_check.py: the one path a browser
+#      test cannot see); and every file type runs end to end with the models
+#      (app/ui/e2e/formats.mjs against the installed app, pictures and scanned pages included);
+#   5. every file is under 2 GB, so the release can hold it.
+# Run it from the Actions tab ("Run workflow") for artifacts, or push a tag v* (for example v1.3.0)
+# to also create a draft GitHub release with both installers, SHA256SUMS.txt and INSTALL.md.
+# Synthetic data only; only the model fetch and the package installs use the network.
+
+on:
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: "Which installers to build"
+        type: choice
+        options: [both, macos, windows]
+        default: both
+      delivery:
+        description: "artifact (organization) or release (a personal account: its 500 MB artifact storage cannot hold an installer)"
+        type: choice
+        options: [artifact, release]
+        default: artifact
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "scripts/build_installer.py"
+      - "scripts/build_launcher.py"
+      - "app/launcher/**"
+      - "app/ui/e2e/**"
+      - "tests/test_release_gate.py"
+      - "requirements*.txt"
+      - ".github/workflows/installers.yml"
+      - ".github/scripts/run_built_app.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  PLAYWRIGHT_VERSION: "1.63.0"
+
+jobs:
+  build:
+    name: installer (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.systems == 'macos' && '["macos-latest"]' || inputs.systems == 'windows' && '["windows-latest"]' || '["windows-latest", "macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    if: github.repository_owner == 'Wealthy-Doctor-Institute' || github.event_name == 'workflow_dispatch'   # a personal mirror runs by hand only
+    permissions:
+      contents: write                     # delivery=release attaches the installer to a draft release
+    timeout-minutes: 150
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -r requirements-dev.txt -r requirements-build.txt
+      - name: Text recognition for pictures and scanned pages (Tesseract 5; D-32, D-40)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            choco install tesseract --version=5.5.0.20241111 -y --no-progress
+            echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
+            "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
+          else
+            brew install tesseract
+            echo "TESSERACT_HOME=$(brew --prefix)" >> "$GITHUB_ENV"
+            "$(brew --prefix)/bin/tesseract" --version
+          fi
+
+      # 1. Code checks
+      - name: Lint
+        run: python -m ruff check .
+      - name: Python tests (rules only)
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+          OPENMED_OFFLINE: "1"
+        run: python -m pytest -q
+      - name: Review screen unit tests and build
+        working-directory: app/ui
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      # 2. Accuracy release gate with the verified models
+      - name: Cache the pinned models
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: models-${{ runner.os }}-${{ hashFiles('model_pins.json', 'requirements*.txt') }}
+      - name: Fetch the pinned models (network, once per cache key)
+        shell: bash
+        run: |
+          if [ ! -f models/MANIFEST.json ]; then python scripts/fetch_models.py --out models; fi
+      - name: Accuracy release gate (verified models, 1,380 synthetic identifiers)
+        env:
+          DEID_DEV_UNVERIFIED_MODELS: "0"
+          DEID_MODELS_DIR: models
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+          OPENMED_OFFLINE: "1"
+        run: python -m pytest -q -m models tests/test_release_gate.py
+
+      # 3. Build and install
+      - name: Build the app with the models next to it and text recognition inside (PyInstaller)
+        shell: bash
+        run: python scripts/build_launcher.py --models models --tesseract "$TESSERACT_HOME"
+      - name: Inno Setup (Windows)
+        if: runner.os == 'Windows'
+        run: choco install innosetup -y --no-progress
+      - name: Build the installer
+        run: python scripts/build_installer.py
+
+      - name: Install it silently and self-test the installed app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"     # build machines have no BitLocker
+        run: |
+          $setup = Get-ChildItem dist/installer/ClinicSafeAI-Setup-*.exe | Select-Object -First 1
+          $target = Join-Path $env:RUNNER_TEMP "csa-install"
+          $run = Start-Process -FilePath $setup.FullName -Wait -PassThru `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$target`""
+          if ($run.ExitCode -ne 0) { throw "setup exit code $($run.ExitCode)" }
+          if (-not (Test-Path (Join-Path $target "models/MANIFEST.json"))) { throw "models not installed" }
+          if (-not (Test-Path (Join-Path $env:APPDATA "Microsoft/Windows/Start Menu/Programs/ClinicSafeAI.lnk"))) { throw "no Start-menu shortcut" }
+          "INSTALLED_APP=$(Join-Path $target 'ClinicSafeAI.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          python .github/scripts/run_built_app.py --home (Join-Path $env:RUNNER_TEMP "home-installed") --app (Join-Path $target "ClinicSafeAI.exe") -- --self-test-vault --require-text-recognition
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Open the disk image, copy the app out and self-test it (macOS)
+        if: runner.os == 'macOS'
+        env:
+          DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"     # build machines have no FileVault
+        run: |
+          dmg=dist/installer/$(ls dist/installer | grep -E '^ClinicSafeAI-[0-9.]+\.dmg$' | head -n 1)
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/csa-dmg" "$dmg"   # opens split parts too
+          test -L "$RUNNER_TEMP/csa-dmg/Applications"
+          mkdir -p "$RUNNER_TEMP/Applications"
+          ditto "$RUNNER_TEMP/csa-dmg/ClinicSafeAI.app" "$RUNNER_TEMP/Applications/ClinicSafeAI.app"
+          hdiutil detach "$RUNNER_TEMP/csa-dmg"
+          test -f "$RUNNER_TEMP/Applications/ClinicSafeAI.app/Contents/Resources/models/MANIFEST.json"
+          echo "INSTALLED_APP=$RUNNER_TEMP/Applications/ClinicSafeAI.app/Contents/MacOS/ClinicSafeAI" >> "$GITHUB_ENV"
+          python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-installed" --app "$RUNNER_TEMP/Applications/ClinicSafeAI.app/Contents/MacOS/ClinicSafeAI" -- --self-test-vault --require-text-recognition
+
+      # 4. The installed app: its window and every file type with the models
+      - name: Installed app opens its own window and saves a download of a synthetic note inside it (D-35, D-40)
+        shell: bash
+        env:
+          DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
+          DEID_DEV_MEMORY_KEYSTORE: "1"
+        run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-window" --app "$INSTALLED_APP" -- --self-test-window
+      - name: Playwright and Chromium
+        shell: bash
+        run: |
+          npm install -g "playwright@${PLAYWRIGHT_VERSION}"
+          npx -y "playwright@${PLAYWRIGHT_VERSION}" install chromium
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+      - name: Every file type end to end through the installed app with the verified models
+        working-directory: app/ui
+        shell: bash
+        env:
+          E2E_APP: ${{ env.INSTALLED_APP }}
+          E2E_MODELS: "1"
+          PYTHON: python
+        # Pictures and scanned pages are read by the text recognition inside the installed app:
+        # the built app never runs a Tesseract found elsewhere on a Windows computer's PATH.
+        run: node e2e/formats.mjs
+
+      # 5. Sizes and upload
+      - name: Every file fits in a GitHub release (under 2 GB)
+        shell: bash
+        run: |
+          ls -l dist/installer/
+          python -c "import pathlib,sys; big=[p.name for p in pathlib.Path('dist/installer').iterdir() if p.stat().st_size > 2_000_000_000]; sys.exit('over 2 GB: ' + ', '.join(big) if big else 0)"
+      - name: Upload the installer
+        if: inputs.delivery != 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClinicSafeAI-installer-${{ runner.os }}
+          path: dist/installer/
+          retention-days: 30
+          compression-level: 0
+      - name: Attach the installer to a draft release (personal account)
+        if: inputs.delivery == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="installer-${RUNNER_OS}-${GITHUB_RUN_NUMBER}"
+          version=$(python -c "import re; print(re.search(r'__version__ = \"([^\"]+)\"', open('deid/__init__.py').read()).group(1))")
+          cp docs/install/INSTALL.md dist/installer/INSTALL.md
+          (cd dist/installer && shasum -a 256 ClinicSafeAI-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "ClinicSafeAI ${version} for ${RUNNER_OS} (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Built and tested by run ${GITHUB_RUN_ID} from ${GITHUB_SHA}." dist/installer/*
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size)"'
+
+  release:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+      - name: The tag matches the app version
+        run: |
+          version=$(python3 -c "import re; print(re.search(r'__version__ = \"([^\"]+)\"', open('deid/__init__.py').read()).group(1))")
+          test "v${version}" = "${GITHUB_REF_NAME}" || { echo "::error::tag ${GITHUB_REF_NAME} but app version ${version}"; exit 1; }
+          ls installers/ClinicSafeAI-installer-Windows/*.exe installers/ClinicSafeAI-installer-macOS/*.dmg
+      - name: Checksums, install guide and release notes
+        run: |
+          mkdir -p release
+          cp installers/*/* release/
+          cp docs/install/INSTALL.md release/INSTALL.md
+          (cd release && sha256sum ClinicSafeAI-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          notes="docs/release/${GITHUB_REF_NAME}.md"
+          test -f "$notes" || { echo "::error::missing release notes $notes"; exit 1; }
+          cp "$notes" release-notes.md
+      - name: Create the draft release with every file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft \
+            --title "ClinicSafeAI ${GITHUB_REF_NAME}" --notes-file release-notes.md release/*
+          gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name'

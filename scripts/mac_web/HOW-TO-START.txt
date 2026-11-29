@@ -1,0 +1,27 @@
+ClinicSafeAI for Mac - opens in your web browser
+================================================
+
+Before you start (once)
+- A Mac with Apple silicon (M1 or newer) and macOS 14 (Sonoma) or newer.
+- FileVault turned on: System Settings > Privacy & Security > FileVault. Wait until it is finished.
+- About 8 GB of free space, and the internet for the first start.
+
+First start
+1. Double-click the zip file to unpack it. Move the "ClinicSafeAI" folder somewhere it can stay,
+   for example your Documents folder.
+2. Open the folder. Hold Control, click "Start ClinicSafeAI.command", choose Open, then Open again.
+   If your Mac says it cannot be opened: open System Settings > Privacy & Security, scroll down,
+   click "Open Anyway" next to "Start ClinicSafeAI.command", then click Open.
+3. A window with text opens. The first time, ClinicSafeAI sets itself up there: this takes
+   10 to 20 minutes. If your Mac asks whether Terminal may use a folder, click OK.
+4. Your browser opens ClinicSafeAI. Choose your PIN and write down the recovery phrase it shows.
+5. Keep the text window open while you use ClinicSafeAI. Close it to stop ClinicSafeAI.
+
+Next time
+Double-click "Start ClinicSafeAI.command". Your browser opens in about a minute.
+
+Pictures and scanned pages
+These need the free Tesseract program. Ask your IT contact to install it (Homebrew:
+brew install tesseract). Text, Word, Excel, CSV and typed PDF files work without it.
+
+Patient files stay on this Mac. ClinicSafeAI shows its screen to this Mac only.

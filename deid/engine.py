@@ -1,0 +1,745 @@
+"""Privacy engine over canonical documents: implements contracts.PrivacyEngine (R4, spec section 5).
+
+Reuses the v1.1.0 pipeline (`Deidentifier`) for detection, replacement and verification, and adds:
+
+- unit-aware processing with offsets that refer to each unit's original text (R4.3, R4.4);
+- `tokenize` replacements from the token vault, with one age-over-89 decision per document (R4.2, SEC-6);
+- review items that stay hidden behind a category tag until the reviewer decides (R2.6), and
+  reviewer-added findings (R2.7);
+- CSV schema rules: a cell in a known identifier column is one finding (R3.3);
+- the BLOCK gate state for unsupported content, detector errors and timeouts (R3.7, R4.5, R4.6);
+- the final scan of exported bytes (R5.4).
+
+The engine keeps the normalized unit text of each job in memory only, until `forget(job_id)`.
+"""
+
+from __future__ import annotations
+
+import bisect
+import copy
+import re
+import time
+from dataclasses import dataclass, field
+from datetime import date
+
+from contracts import CATEGORIES, CanonicalDocument, DocumentResult, Finding
+
+from . import __version__
+from .columns import SCAN, SKIP, WHOLE, ColumnPlan, plan_columns, split_csv_cells
+from .models import records as model_records
+from .release import release_gate
+from .names import NAME_TYPES, NameIndex, promotable, relative_context
+from .pipeline import DeidConfig, Deidentifier, _trim, normalize_text
+from .recognizers import _STATE_ABBR
+from .taxonomy import CLINICAL_TERMS, PAYER_NAMES, RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
+from .vault import InMemoryTokenVault
+
+_REVIEW_REASON = {"near_miss": "low_confidence", "lowercase_name": "lowercase_name"}
+# The reviewer decides on review items and, since D-41, on automatic replacements too: the reviewer
+# attests to the whole file, so a word replaced by mistake ("insurance", a pet's name) can be put back.
+_DECIDABLE = ("auto", "review", "removed_by_user", "kept_by_user")
+_LINKABLE = ("auto", "added_by_user", "removed_by_user")     # findings whose text is replaced
+_PLACEHOLDER = re.compile(r"\[[A-Z_]+(?:-[0-9A-HJKMNP-TV-Z]{6})?\]")     # tag or token
+
+# A CSV header cell made only of column-label words ("Email", "Member ID", "Date of birth") names a
+# column; it is not an identifier, so it is not sent to the detectors (R3.3). Any other header text
+# is checked like every other cell.
+_LABEL_WORDS = (
+    "patient|patients|member|subscriber|policy|account|insurance|insured|medical|record|records|chart|first|last|"
+    "full|middle|given|family|maiden|preferred|date|dates|of|birth|visit|admission|admit|discharge|encounter|"
+    "service|appointment|home|work|mobile|cell|primary|secondary|emergency|contact|street|postal|zip|zipcode|"
+    "e-?mail|phone|telephone|tel|fax|name|names|surname|dob|address|addr|city|town|state|county|country|mrn|ssn|"
+    "id|ids|number|num|no|code|diagnosis|dx|notes?|comments?|provider|physician|doctor|clinician|age|sex|gender|"
+    "plan|group|year|month|day|time|status|type|reason|medication|medications|allergies|unit|room|bed|npi|"
+    "license|device|serial|ip|url|website|web|employer|occupation|relationship|guardian|caregiver|next|kin|and|or|the|"
+    # billing and claims exports
+    "claim|claims|ref|reference|payer|payor|insurer|carrier|canonical|ambiguous|mixed|line|lines|count|total|"
+    "charge|charges|adjustment|adjustments|receipt|receipts|payment|payments|paid|balance|amount|due|billed|"
+    "allowed|workflow|priority|escalation|level|has|is|unreviewed|reviewed|change|changes|days|since|dos|aging|"
+    "bucket|category|flag|stage|queue|tier|source|financial|class|cpt|icd|modifier|place|pos|units|charge")
+# The words may be joined by spaces, underscores or other separators ("Member ID", "member_id").
+_COLUMN_LABEL = re.compile(rf"(?i)^\s*(?:(?:{_LABEL_WORDS})(?![a-z0-9])[\s_\-/#.:()]*)+$")
+# A machine-style column name ("tebra_status_mixed", "lineCount"): never a person's name or code.
+_MACHINE_LABEL = re.compile(r"^(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z]+(?:[A-Z][a-z0-9]+)+)$")
+
+
+def _label_text(text: str) -> bool:
+    text = text.strip()
+    return bool(text) and bool(_COLUMN_LABEL.match(text) or _MACHINE_LABEL.fullmatch(text))
+
+
+_TABLE_CELLS = ("csv_cell", "xlsx_cell")      # a CSV file, or a sheet of a workbook (contract 0.3.0)
+
+
+def _column_label(unit) -> bool:
+    loc = unit.locator
+    return loc.kind in _TABLE_CELLS and loc.row == 0 and _label_text(unit.text)
+
+
+def _column(loc) -> tuple[int, int] | None:
+    """(sheet, column) of a table cell; a CSV file is sheet 0."""
+    if loc.kind not in _TABLE_CELLS or loc.col is None:
+        return None
+    return (loc.table or 0, loc.col)
+
+
+def _permitted_year(text: str, today_year: int) -> bool:
+    """A bare year is allowed under Safe Harbor (C), except a year that points to an age over 89."""
+    if not re.fullmatch(r"(?:19|20)\d{2}", text):
+        return False
+    year = int(text)
+    return today_year - 89 <= year <= today_year + 1
+
+
+_STATE = re.compile(_STATE_ABBR)
+_ADDRESS_TOKEN_BEFORE = re.compile(r"\[(?:CITY|STREET|ADDRESS|LOCATION)[A-Z_]*-[0-9A-Z]{6}\],? ?$")
+_LABEL = re.compile(r"(?i)(?:mrn|mr#|dob|ssn|npi|dea|acct|account|member|id|phone|tel|cell|fax|e-?mail|"
+                    r"policy|chart|claim|encounter|license|serial|plan|group)")
+_TOKEN_AFTER = re.compile(r"[ \t]*(?:#|no\.?)?[ \t]*:?[ \t]*\[[A-Z_]+-[0-9A-Z]{6}\]")
+
+
+def _permitted_generalized(text: str, start: int, end: int) -> bool:
+    """Text the Safe Harbor rules leave in the output on purpose (Safe Harbor B, C): a three-digit
+    ZIP followed by "**" (000 for restricted areas, so a restricted prefix is never permitted), "90+",
+    a state after an address token, and a field label ("MRN") right before a code."""
+    hit = text[start:end]
+    if re.fullmatch(r"\d{3}(?:\*\*)?", hit) and re.match(r"\d{3}\*\*", text[start:start + 5]):
+        return (start == 0 or not text[start - 1].isdigit()) and (hit[:3] == "000" or hit[:3] not in RESTRICTED_ZIP3)
+    if re.fullmatch(r"90\+?", hit) and text[start:start + 3] == "90+":
+        return True
+    if _STATE.fullmatch(hit):     # a state is kept; after an address token it cannot be initials
+        return bool(_ADDRESS_TOKEN_BEFORE.search(text, max(0, start - 24), start))
+    return bool(_LABEL.fullmatch(hit)) and bool(_TOKEN_AFTER.match(text, end))
+
+
+_VERIFY_ROUNDS = 3
+_ORGANIZATIONS = frozenset({"HOSPITAL", "ORGANIZATION"})
+_TITLE = re.compile(r"\b(?:Mr|Mrs|Ms|Miss|Mx|Dr|Prof)\.?\s+[A-Z]")
+_AGE = re.compile(r"\d{1,3}")
+
+
+def _is_label(value: str, spans: list, review: list[dict]) -> bool:
+    """A value of an operational column that may stay as it is (`_confirm_skips`)."""
+    if any(item["kind"] == "detector_error" for item in review):
+        return False
+    for s in spans:
+        if s.entity in NAME_TYPES:
+            if value[s.start:s.end].strip().casefold() not in PAYER_NAMES:
+                return False
+        elif "rules" in s.sources and CATEGORIES.get(s.entity) and s.entity not in _ORGANIZATIONS:
+            return False                # a pattern the rules report: phone, MRN, date, ...
+    return not any(item["entity"] in NAME_TYPES for item in review)
+
+
+@dataclass
+class _Unit:
+    text: str                    # normalized text; internal offsets refer to it
+    index_map: list[int]         # normalized offset -> offset in the original unit text
+    failed: bool = False         # detector error or timeout: nothing from this unit is released
+
+
+@dataclass
+class _Job:
+    units: dict[str, _Unit]
+    spans: dict[str, tuple[int, int]] = field(default_factory=dict)   # finding_id -> normalized offsets
+    canonical: dict[str, str] = field(default_factory=dict)  # finding_id -> full name looked up in the vault
+    blocks: dict[str, int] = field(default_factory=dict)
+    counter: int = 0
+    plans: dict[tuple[int, int], ColumnPlan] = field(default_factory=dict)  # (sheet, column) -> plan (deid/columns.py)
+    header: dict[int, list[str]] = field(default_factory=dict)  # sheet -> header row; a CSV file is sheet 0
+    table_source: bool = False                                  # a CSV file or a workbook
+    skipped: set[str] = field(default_factory=set)              # units in skipped columns: not detected or verified
+    # Second-check results of the current pass by (rendered text, protected ranges).
+    verified: dict[tuple, list[dict]] = field(default_factory=dict)
+
+
+def _unprotected_text(text: str, protected: list[tuple[int, int]]) -> bool:
+    """Whether any letter or digit lies outside the protected (replaced) ranges."""
+    pos = 0
+    for start, end in sorted(protected):
+        if any(ch.isalnum() for ch in text[pos:start]):
+            return True
+        pos = max(pos, end)
+    return any(ch.isalnum() for ch in text[pos:])
+
+
+def _subtract(span: tuple[int, int], taken: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Parts of `span` not covered by the sorted ranges in `taken`."""
+    start, end = span
+    parts = []
+    for a, b in taken:
+        if b <= start or a >= end:
+            continue
+        if a > start:
+            parts.append((start, a))
+        start = max(start, b)
+    if start < end:
+        parts.append((start, end))
+    return parts
+
+
+class ClinicPrivacyEngine:
+    """Detection, transformation, verification and gate for one CanonicalDocument per job."""
+
+    def __init__(self, vault=None, engines: tuple[str, ...] = ("rules", "gliner2"),
+                 verify_engines: tuple[str, ...] = ("openmed",), threshold: float = 0.30,
+                 timeout_s: float | None = 120.0, models: list[dict] | None = None):
+        # timeout_s: per-document limit (R4.6). 120 s is provisional until the spec sets a value.
+        self.vault = vault if vault is not None else InMemoryTokenVault()
+        self.timeout_s = timeout_s
+        self.threshold = threshold       # shown in the report's accuracy evidence (R6.3)
+        self.models = models             # None: report the models verified and loaded in this process
+        self._deid = Deidentifier(DeidConfig(
+            engines=tuple(engines), mode="tokenize", threshold=threshold, secret="not-used-by-tokenize",
+            verify_engines=tuple(verify_engines), vault=self.vault, allow_list=tuple(CLINICAL_TERMS)))
+        self._jobs: dict[str, _Job] = {}
+
+    # -- contracts.PrivacyEngine -------------------------------------------------------------
+    def process_document(self, doc: CanonicalDocument) -> DocumentResult:
+        job = _Job({})
+        for unit in doc.units:
+            text, _, index_map = normalize_text(unit.text)
+            job.units[unit.unit_id] = _Unit(text, index_map)
+        self._jobs[doc.job_id] = job
+        unreadable = len(doc.unsupported) + len(doc.validate())
+        if unreadable:
+            job.blocks["unsupported_content"] = unreadable
+
+        findings: list[Finding] = []
+        deadline = None if self.timeout_s is None else time.monotonic() + self.timeout_s
+        detected: dict[str, tuple] = {}             # identical cells are detected once
+        if doc.source_type in ("csv", "xlsx"):
+            job.table_source = True
+            self._plan_columns(job, doc)
+            detected = self._confirm_skips(job)
+        for unit in doc.units:
+            u = job.units[unit.unit_id]
+            if deadline is not None and time.monotonic() >= deadline:
+                job.blocks["timeout"] = 1
+                u.failed = True
+                continue
+            category = unit.column_category
+            plan = self._plan(job, unit)
+            if plan is not None and plan.action == WHOLE and category is None:
+                category = plan.category
+            if category in CATEGORIES and category not in SAFE_HARBOR_PERMITTED:
+                # Schema rule: the whole cell of a known identifier column is one finding.
+                start, end = len(u.text) - len(u.text.lstrip()), len(u.text.rstrip())
+                if end > start:
+                    findings.append(self._finding(job, unit.unit_id, start, end, category, 1.0, ["schema"], "auto"))
+                continue
+            if plan is not None and plan.action == SKIP:
+                job.skipped.add(unit.unit_id)
+                continue
+            if _column_label(unit):
+                job.skipped.add(unit.unit_id)       # a column name: neither detected nor checked again
+                continue
+            try:
+                if u.text not in detected:
+                    detected[u.text] = self._deid.detect_with_review(u.text)
+                spans, review = detected[u.text]
+            except Exception:                       # fail closed; the message may quote document text
+                self._fail(job, u)
+                continue
+            if any(item["kind"] == "detector_error" for item in review):
+                self._fail(job, u)
+                continue
+            for s in spans:
+                findings.append(self._finding(job, unit.unit_id, s.start, s.end, s.entity, s.score,
+                                              sorted(s.sources), "auto"))
+            for item in review:
+                findings.append(self._finding(job, unit.unit_id, item["start"], item["end"], item["entity"],
+                                              item["score"], list(item["sources"]), "review",
+                                              _REVIEW_REASON.get(item["kind"], "low_confidence")))
+        self._link_names(job, findings)
+        redacted: dict[str, str] = {}
+        self._refresh(job, doc.job_id, findings, list(job.units), redacted)
+        return self._result(job, doc.job_id, findings, redacted)
+
+    @staticmethod
+    def _plan_columns(job: _Job, doc: CanonicalDocument) -> None:
+        """One plan per column of each table: the CSV file, or each sheet of a workbook."""
+        header: dict[int, dict[int, str]] = {}
+        columns: dict[int, dict[int, list[str]]] = {}
+        schema: dict[int, dict[int, str | None]] = {}
+        for unit in doc.units:
+            key = _column(unit.locator)
+            if key is None or unit.hidden:
+                continue
+            table, col = key
+            if unit.locator.row == 0:
+                header.setdefault(table, {})[col] = unit.text
+                continue
+            columns.setdefault(table, {}).setdefault(col, []).append(unit.text)
+            if unit.column_category:
+                schema.setdefault(table, {})[col] = unit.column_category
+        for table in sorted(set(header) | set(columns)):
+            names, values = header.get(table, {}), columns.get(table, {})
+            job.header[table] = [names.get(c, "") for c in range(max([*names, *values], default=-1) + 1)]
+            for col, plan in plan_columns(job.header[table], values, schema.get(table, {})).items():
+                job.plans[(table, col)] = plan
+
+    def _confirm_skips(self, job: _Job) -> dict[str, tuple]:
+        """An operational column (status, payer, bucket) is skipped only while every one of its
+        values is a label. Each distinct value is detected once, like any cell; it is a label when
+        it has at most six words, no title before a name, nothing the pattern rules report, and no
+        name the models report. The models' other answers are not used here: they read aging
+        buckets as ages and ZIP codes ("120+", "91-120") and payer names as hospitals. A model name
+        hit that is exactly a known payer ("Molina") is the payer. One value that is not a label
+        puts the whole column back to detection (D-27, D-31). Returns the detections made, so the
+        cells are not detected twice."""
+        detected: dict[str, tuple] = {}
+        for col, plan in list(job.plans.items()):
+            if plan.action != SKIP or plan.shape != "values":
+                continue
+            for value in sorted(plan.values):
+                if len(value.split()) > 6 or _TITLE.search(value):
+                    labels = False
+                else:
+                    try:
+                        if value not in detected:
+                            detected[value] = self._deid.detect_with_review(value)
+                    except Exception:       # noqa: BLE001 - the cell loop detects it again and fails closed
+                        labels = False
+                    else:
+                        labels = _is_label(value, *detected[value])
+                if not labels:
+                    job.plans[col] = ColumnPlan(SCAN, "operational_field_with_identifier")
+                    break
+        return detected
+
+    @staticmethod
+    def _plan(job: _Job, unit) -> ColumnPlan | None:
+        key = _column(unit.locator)
+        if not job.plans or key is None or not unit.locator.row or unit.hidden:
+            return None
+        return job.plans.get(key)
+
+    def column_plans(self, job_id: str) -> list[dict]:
+        """The decision for each column, for the report and the decision log (no cell values). A
+        workbook's columns also name their sheet (0-based)."""
+        job = self._job(job_id)
+        out = []
+        for (table, c), p in sorted(job.plans.items()):
+            names = job.header.get(table, [])
+            row = {"column": c, "header": names[c] if c < len(names) else "", "action": p.action,
+                   "reason": p.reason, "category": p.category}
+            out.append({"sheet": table, **row} if len(job.header) > 1 or table else row)
+        return out
+
+    def apply_decision(self, result: DocumentResult, finding_id: str, action: str) -> DocumentResult:
+        job = self._job(result.job_id)
+        if action not in ("remove", "keep", "undo"):
+            raise ValueError("action must be 'remove', 'keep' or 'undo'")
+        findings = copy.deepcopy(result.findings)
+        finding = next((f for f in findings if f.finding_id == finding_id), None)
+        if finding is None or finding_id not in job.spans:
+            raise ValueError(f"unknown finding {finding_id!r}")
+        if action == "undo":
+            return self._undo(job, result, findings, finding)
+        if finding.status not in _DECIDABLE:
+            raise ValueError("only replaced words and review items can be hidden or shown")
+        finding.status = "removed_by_user" if action == "remove" else "kept_by_user"
+        redacted = dict(result.redacted_units)
+        changed = [finding.unit_id]
+        if finding.category in NAME_TYPES and self._link_names(job, findings):
+            changed = list(job.units)       # linked to a full name, or the name was propagated
+        self._refresh(job, result.job_id, findings, changed, redacted)
+        return self._result(job, result.job_id, findings, redacted)
+
+    def _undo(self, job: _Job, result: DocumentResult, findings: list[Finding], finding: Finding) -> DocumentResult:
+        """Take back an item the reviewer added (contract 0.3.0). For a name, the other mentions
+        that only that name found ("propagation") go with it; the rest of the file is worked out
+        again, as the name or an age over 89 can change every unit."""
+        if finding.status != "added_by_user":
+            raise ValueError("only items the reviewer added can be taken back")
+        findings.remove(finding)
+        if finding.category in NAME_TYPES:
+            index = NameIndex()
+            for f in findings:
+                if f.status in _LINKABLE and "propagation" not in f.detectors:
+                    start, end = job.spans[f.finding_id]
+                    index.add(f.category, job.units[f.unit_id].text[start:end])
+
+            def still_known(f: Finding) -> bool:
+                start, end = job.spans[f.finding_id]
+                return bool(index) and index.owner(f.category, job.units[f.unit_id].text[start:end]) is not None
+
+            findings[:] = [f for f in findings if "propagation" not in f.detectors or still_known(f)]
+            self._link_names(job, findings)
+        redacted = dict(result.redacted_units)
+        self._refresh(job, result.job_id, findings, list(job.units), redacted)
+        return self._result(job, result.job_id, findings, redacted)
+
+    def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
+                    start: int, end: int, category: str) -> DocumentResult:
+        job = self._job(result.job_id)
+        if category not in CATEGORIES:
+            raise ValueError(f"unknown category {category!r}")
+        u = job.units.get(unit_id)
+        if u is None or u.failed:
+            raise ValueError(f"unknown unit {unit_id!r}")
+        if not 0 <= start < end <= u.index_map[-1]:
+            raise ValueError("selection is outside the unit text")
+        kept = u.index_map[:-1]
+        ns, ne = bisect.bisect_left(kept, start), bisect.bisect_left(kept, end)
+        if ne <= ns or not any(ch.isalnum() for ch in u.text[ns:ne]):
+            raise ValueError("selection contains no text")
+        findings = copy.deepcopy(result.findings)
+        age_before = self._age_over_89(job, findings)
+        findings.append(self._finding(job, unit_id, ns, ne, category, 1.0, ["reviewer"], "added_by_user"))
+        redacted = dict(result.redacted_units)
+        changed = [unit_id] if self._age_over_89(job, findings) == age_before else list(job.units)
+        if category in NAME_TYPES and self._link_names(job, findings):
+            changed = list(job.units)       # the name was propagated to, or relinked in, other units
+        self._refresh(job, result.job_id, findings, changed, redacted)
+        return self._result(job, result.job_id, findings, redacted)
+
+    def warm_up(self) -> None:
+        """Load every detector and the second check once on a fixed synthetic sentence, so the first
+        file does not wait for the models (launcher start-up, R1.2). Issues no code and keeps nothing."""
+        text = "Synthetic warm-up note: Jane Roe, seen 01/02/2020 at Springfield General Hospital."
+        self._deid.detect_with_review(text)
+        self._deid.residual(text, [])
+
+    def rescan_export(self, data: bytes, result: DocumentResult | None = None,
+                      table: int | None = None) -> list[Finding]:
+        """Final scan of the written download (R5.4). With `result`, text the reviewer kept is
+        permitted where it appears whole (D-25), and a CSV export, or one sheet of a workbook read
+        back as CSV (`table`), is checked cell by cell under that job's column plans (D-27).
+        Everything else that is found blocks the save."""
+        job_id = result.job_id if result is not None else None
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("export is not valid UTF-8") from exc
+        text, _, index_map = normalize_text(text)
+        protected = [m.span() for m in _PLACEHOLDER.finditer(text)]
+        for value in self._kept_values(result):
+            pattern = re.compile(r"(?<![\w])" + re.escape(value) + r"(?![\w])")
+            protected.extend(m.span() for m in pattern.finditer(text))
+        protected.sort()
+        findings: list[Finding] = []
+        taken: list[tuple[int, int]] = []
+        this_year = date.today().year
+        job = self._jobs.get(job_id) if job_id else None
+        if job is not None and table is None and job.table_source and set(job.header) == {0}:
+            table = 0                               # a CSV download of a CSV file
+        hits = (self._rescan_csv(job, text, protected, table) if job is not None and table is not None
+                else self._deid.residual(text, protected))
+        for hit in hits:
+            span = (hit["start"], hit["end"])
+            if _subtract(span, taken) != [span]:
+                continue                            # same text reported by a second recognizer
+            if _permitted_year(text[span[0]:span[1]], this_year):
+                continue                            # a year left by the date rule (dates to year)
+            if _permitted_generalized(text, *span):
+                continue                            # "087**" or "90+" left by the ZIP and age rules
+            taken = sorted(taken + [span])
+            findings.append(Finding(f"export-f{len(findings):03d}", "export", index_map[span[0]],
+                                    index_map[span[1] - 1] + 1, hit["entity"], float(hit["score"]),
+                                    [hit["engine"]], "review", f"[{hit['entity']}]", review_reason="verifier"))
+        return findings
+
+    def _kept_values(self, result: DocumentResult | None) -> list[str]:
+        """Normalized text of every item the reviewer kept, longest first. In memory only."""
+        if result is None:
+            return []
+        job = self._jobs.get(result.job_id)
+        if job is None:
+            return []
+        values = set()
+        for f in result.findings:
+            if f.status == "kept_by_user" and f.finding_id in job.spans and f.unit_id in job.units:
+                start, end = job.spans[f.finding_id]
+                value = job.units[f.unit_id].text[start:end].strip()
+                if any(ch.isalnum() for ch in value):
+                    values.add(value)
+        return sorted(values, key=len, reverse=True)
+    def _rescan_csv(self, job: _Job, text: str, protected: list[tuple[int, int]], table: int) -> list[dict]:
+        """Download re-scan of a CSV export, or of one sheet of a workbook read back as CSV, cell by
+        cell. A cell of a skipped column is passed only while it keeps the profiled shape (a number,
+        true/false, one of the column's values); any other cell, and every cell of a scanned column,
+        is checked as before. Identical cells are checked once. Offsets are those of the text."""
+        rows = split_csv_cells(text)
+        header = [text[a:b] for a, b in rows[0]] if rows else []
+        planned = job.header.get(table, [])
+        # Rows keep their own width, so the header may be shorter than the widest row; the columns
+        # it leaves out have no name in the source either.
+        if not rows or header != planned[:len(header)] or any(planned[len(header):]):
+            return list(self._deid.residual(text, protected))    # not the table we planned: check it all
+        cache: dict[tuple, list[dict]] = {}
+        hits: list[dict] = []
+        for r, row in enumerate(rows):
+            for c, (start, end) in enumerate(row):
+                cell = text[start:end]
+                plan = job.plans.get((table, c)) if r else None
+                if plan is not None and plan.action == SKIP and plan.allows(cell):
+                    continue
+                if r == 0 and _label_text(cell):
+                    continue                        # a column name, as in the source header
+
+                inside = [(a - start, b - start) for a, b in protected if start <= a and b <= end]
+                if not _unprotected_text(cell, inside):
+                    continue
+                key = (cell, tuple(inside))
+                if key not in cache:
+                    cache[key] = list(self._deid.residual(cell, inside))
+                hits.extend({**h, "start": h["start"] + start, "end": h["end"] + start} for h in cache[key])
+        return hits
+
+    # -- job state ---------------------------------------------------------------------------
+    def forget(self, job_id: str) -> None:
+        """Drop the in-memory text of a job (job deleted or engine closing)."""
+        self._jobs.pop(job_id, None)
+
+    def _job(self, job_id: str) -> _Job:
+        job = self._jobs.get(job_id)
+        if job is None:
+            raise ValueError(f"unknown job {job_id!r}")
+        return job
+
+    @staticmethod
+    def _fail(job: _Job, unit: _Unit) -> None:
+        job.blocks["detector_error"] = job.blocks.get("detector_error", 0) + 1
+        unit.failed = True
+
+    @staticmethod
+    def _finding(job: _Job, unit_id: str, start: int, end: int, category: str, score: float,
+                 detectors: list[str], status: str, reason: str | None = None) -> Finding:
+        """New finding from normalized offsets; the public offsets refer to the original unit text."""
+        finding_id = f"{unit_id}-f{job.counter:03d}"
+        job.counter += 1
+        job.spans[finding_id] = (start, end)
+        index_map = job.units[unit_id].index_map
+        return Finding(finding_id, unit_id, index_map[start], index_map[end - 1] + 1, category,
+                       round(float(score), 3), detectors, status, "", review_reason=reason)
+
+    # -- names (spec 9.2) ------------------------------------------------------------------------
+    def _link_names(self, job: _Job, findings: list[Finding]) -> bool:
+        """Link name variants across the whole document to one full name, and add findings for
+        capitalized mentions of known name parts that no detector reported (deid/names.py).
+        Returns True when anything changed."""
+        for f in findings:                   # a name after "daughter", "husband", ... is a relative
+            if f.category == "PATIENT":
+                start, _ = job.spans[f.finding_id]
+                if relative_context(job.units[f.unit_id].text, start):
+                    f.category = "PERSON"
+        index = NameIndex()
+        for f in findings:
+            if f.status in _LINKABLE:
+                start, end = job.spans[f.finding_id]
+                index.add(f.category, job.units[f.unit_id].text[start:end])
+        if not index:
+            return False
+        changed = False
+        for f in findings:
+            if f.category not in NAME_TYPES:
+                continue
+            start, end = job.spans[f.finding_id]
+            value = job.units[f.unit_id].text[start:end]
+            weak = (f.status == "review" and f.review_reason in ("low_confidence", "verifier")
+                    and promotable(value, job.units[f.unit_id].text, start))
+            if not (weak or f.status in _LINKABLE):
+                continue
+            key = index.owner(f.category, value)
+            if key is None:
+                continue
+            if weak:                         # a detector's low-confidence guess on a known name part
+                f.status, f.review_reason = "auto", None
+                f.detectors = sorted(set(f.detectors) | {"propagation"})
+                changed = True
+            category, canonical = index.resolve(key)
+            if (f.category, job.canonical.get(f.finding_id)) != (category, canonical):
+                f.category, job.canonical[f.finding_id] = category, canonical
+                changed = True
+        taken: dict[str, list[tuple[int, int]]] = {}
+        for f in findings:
+            taken.setdefault(f.unit_id, []).append(job.spans[f.finding_id])
+        for unit_id, u in job.units.items():
+            if u.failed:
+                continue
+            for start, end, review_only in index.mentions(u.text):
+                if any(a < end and start < b for a, b in taken.get(unit_id, ())):
+                    continue
+                key = index.owner("PERSON", u.text[start:end])
+                category, canonical = index.resolve(key) if key else ("PERSON", None)
+                f = self._finding(job, unit_id, start, end, category, 0.25 if review_only else 0.8,
+                                  ["propagation"], "review" if review_only else "auto",
+                                  "low_confidence" if review_only else None)
+                if canonical:
+                    job.canonical[f.finding_id] = canonical
+                findings.append(f)
+                taken.setdefault(unit_id, []).append((start, end))
+                changed = True
+        return changed
+
+    # -- replacement and verification ----------------------------------------------------------
+    @staticmethod
+    def _age_over_89(job: _Job, findings: list[Finding]) -> bool:
+        for f in findings:
+            if f.category == "AGE":
+                start, end = job.spans[f.finding_id]
+                match = _AGE.search(job.units[f.unit_id].text[start:end])
+                if match and int(match.group()) > 89:
+                    return True
+        return False
+
+    def _refresh(self, job: _Job, job_id: str, findings: list[Finding], unit_ids: list[str],
+                 redacted: dict[str, str]) -> None:
+        age = self._age_over_89(job, findings)
+        job.verified = {}                              # identical cells are checked once per pass
+        by_unit = self._by_unit(findings)
+        for unit_id in unit_ids:
+            redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age, by_unit)
+        if self._link_names(job, findings):              # the second check found a known name part
+            by_unit = self._by_unit(findings)
+            for unit_id in job.units:
+                redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age, by_unit)
+        if self._age_over_89(job, findings) != age:      # verification found an age over 89
+            by_unit = self._by_unit(findings)
+            for unit_id in job.units:
+                redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, True, by_unit)
+
+    @staticmethod
+    def _by_unit(findings: list[Finding]) -> dict[str, list[Finding]]:
+        out: dict[str, list[Finding]] = {}
+        for f in findings:
+            out.setdefault(f.unit_id, []).append(f)
+        return out
+
+    def _refresh_unit(self, job: _Job, job_id: str, unit_id: str, findings: list[Finding], age: bool,
+                      by_unit: dict[str, list[Finding]] | None = None) -> str:
+        """Replace, verify the output, hide anything verification finds, and repeat."""
+        if by_unit is None:
+            by_unit = self._by_unit(findings)
+        mine = by_unit.setdefault(unit_id, [])
+        for round_no in range(_VERIFY_ROUNDS + 1):
+            output, segments, protected = self._render(job, job_id, unit_id, mine, age)
+            if round_no == _VERIFY_ROUNDS or unit_id in job.skipped:
+                break
+            before = [job.spans[f.finding_id] for f in mine]
+            new = self._verify(job, unit_id, output, segments, protected, mine)
+            if not new and before == [job.spans[f.finding_id] for f in mine]:
+                break                               # nothing new and no town widened (D-40)
+            findings.extend(new)
+            mine.extend(new)
+        return output
+
+    def _render(self, job: _Job, job_id: str, unit_id: str, findings: list[Finding], age: bool):
+        """Redacted text of one unit. Review items are shown as a category tag until decided, so a
+        suspected identifier never appears in redacted text; kept items show the original text."""
+        u = job.units[unit_id]
+        if u.failed:
+            return "", [], []
+        items = sorted((f for f in findings if f.unit_id == unit_id), key=lambda f: job.spans[f.finding_id])
+        out, segments, protected = [], [], []
+        cursor = pos = 0
+        for f in items:
+            start, end = job.spans[f.finding_id]
+            start = max(start, cursor)
+            if end <= start:
+                f.replacement = ""              # inside an earlier finding
+                continue
+            out.append(u.text[cursor:start])
+            pos += start - cursor
+            value = u.text[start:end]
+            if f.status == "kept_by_user":
+                # The reviewer's Keep is final (D-25): the kept text is shown as it is and is not
+                # scanned again, so the second check never sends it back to review.
+                new, shield, f.replacement = value, True, ""
+            else:
+                new, shield = f"[{f.category}]", True
+                if f.status != "review":
+                    try:
+                        rep = self._deid.transformer.replace(f.category, job.canonical.get(f.finding_id, value),
+                                                             job_id, age, job_id)
+                        new, shield = rep.new_text, rep.action != "keep"
+                    except ValueError:
+                        pass                    # no usable value for a token: keep the tag
+                f.replacement = new
+            out.append(new)
+            segments.append((pos, pos + len(new), start, end))
+            if shield:
+                protected.append((pos, pos + len(new)))
+            pos += len(new)
+            cursor = end
+        out.append(u.text[cursor:])
+        return "".join(out), segments, protected
+
+    def _verify(self, job: _Job, unit_id: str, output: str, segments, protected,
+                findings: list[Finding]) -> list[Finding]:
+        """Scan the redacted text; anything found outside existing findings becomes a review item.
+        Replacements and kept text are protected, so a kept item stays kept (D-25)."""
+        u = job.units[unit_id]
+        if u.failed:
+            return []
+
+        def source(pos: int, is_end: bool) -> int:
+            shift = 0
+            for out_start, out_end, start, end in segments:
+                if out_start <= pos < out_end and not (is_end and pos == out_start):
+                    return end if is_end else start
+                if out_end <= pos:
+                    shift += (out_end - out_start) - (end - start)
+            return pos - shift
+
+        taken = sorted(job.spans[f.finding_id] for f in findings if f.unit_id == unit_id)
+        new = []
+        if not _unprotected_text(output, protected):
+            return new                          # the whole cell is a code or tag: nothing left to check
+        key = (output, tuple(protected))
+        if key not in job.verified:
+            job.verified[key] = list(self._deid.residual(output, protected))
+        for hit in job.verified[key]:
+            if _permitted_generalized(output, hit["start"], hit["end"]):
+                continue                        # same rule as the download re-scan ("MRN" before a code)
+            span = (source(hit["start"], False), source(hit["end"], True))
+            for start, end in _subtract(span, taken):
+                start, end = _trim(u.text, start, end)
+                if end <= start or not any(ch.isalnum() for ch in u.text[start:end]):
+                    continue
+                if self._widen_town(job, unit_id, findings, hit, start, end):
+                    taken = sorted(job.spans[f.finding_id] for f in findings if f.unit_id == unit_id)
+                    continue
+                new.append(self._finding(job, unit_id, start, end, hit["entity"], hit["score"],
+                                         [hit["engine"]], "review", "verifier"))
+                taken = sorted(taken + [(start, end)])
+        return new
+
+    @staticmethod
+    def _widen_town(job: _Job, unit_id: str, findings: list[Finding], hit: dict, start: int, end: int) -> bool:
+        """A town the second check reports one word wider than the town already found ("North"
+        next to "Kara" in "North Kara, WA") is one town: the town found grows, instead of a second
+        code and a second review item (D-40). Only a town, only one space apart, and never a kept
+        item: the reviewer's Keep is final (D-25)."""
+        if hit["entity"] != "CITY":
+            return False
+        text = job.units[unit_id].text
+        for f in findings:
+            if f.unit_id != unit_id or f.category != "CITY" or f.status in ("kept_by_user", "review"):
+                continue
+            a, b = job.spans[f.finding_id]
+            if text[end:a] == " " or text[b:start] == " ":
+                a, b = min(a, start), max(b, end)
+                job.spans[f.finding_id] = (a, b)
+                index_map = job.units[unit_id].index_map
+                f.start, f.end = index_map[a], index_map[b - 1] + 1
+                if hit["engine"] not in f.detectors:
+                    f.detectors = [*f.detectors, hit["engine"]]
+                return True
+        return False
+
+    # -- result ------------------------------------------------------------------------------
+    def _result(self, job: _Job, job_id: str, findings: list[Finding], redacted: dict[str, str]) -> DocumentResult:
+        order = {unit_id: n for n, unit_id in enumerate(job.units)}
+        findings.sort(key=lambda f: (order[f.unit_id], f.start, f.end))
+        reasons: dict[str, int] = {}
+        for f in findings:
+            if f.status == "review":
+                key = f.review_reason or "low_confidence"
+                reasons[key] = reasons.get(key, 0) + 1
+        reasons.update(job.blocks)
+        gate = release_gate(reasons, job.blocks)
+        models = model_records() if self.models is None else list(self.models)
+        return DocumentResult(job_id, findings, redacted, gate.value, reasons, __version__, models)

@@ -1,0 +1,475 @@
+"""Detection engines exposed as Presidio recognizers.
+
+Engines
+-------
+rules    Clinical regex recognizers defined here (labelled IDs, dates, ages, addresses,
+         titled names) plus Presidio's predefined pattern recognizers.
+spacy    Presidio's SpacyRecognizer (en_core_web_lg NER: PERSON, GPE, ORG, FAC, DATE).
+gliner2  Fastino GLiNER2-PII (fastino/gliner2-privacy-filter-PII-multi, Apache-2.0, CPU).
+nvidia   NVIDIA GLiNER-PII (nvidia/gliner-PII, NVIDIA Open Model License).
+openmed  OpenMed clinical PII model (OpenMed-PII-SuperClinical-Small-44M-v1, Apache-2.0, CPU).
+
+Every engine runs locally. The remote Azure Health Data Services engine of the cloud prototype
+was removed: no document content may leave the machine (CLAUDE.md invariant 1, SEC-1).
+
+All recognizers emit canonical entity names from deid.taxonomy.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from functools import lru_cache
+from typing import Callable, Iterable, Iterator
+
+from presidio_analyzer import AnalysisExplanation, EntityRecognizer, RecognizerResult
+
+from .models import model_path, verify_model_dir
+from .taxonomy import CANONICAL, GLINER_LABELS, OPENMED_MAP, to_canonical
+
+log = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Text chunking (GLiNER-family models have a bounded context window). Chunks break on newlines or sentence ends so entities are
+# not split.
+# ---------------------------------------------------------------------------
+
+_SENT_END = re.compile(r"(?<=[.!?;])\s+|\n+")
+
+
+def chunk_text(text: str, max_chars: int = 1000) -> Iterator[tuple[int, str]]:
+    """Yield (offset, chunk) pairs covering `text` with chunks of at most ~max_chars."""
+    if len(text) <= max_chars:
+        yield 0, text
+        return
+    start = 0
+    n = len(text)
+    while start < n:
+        end = min(start + max_chars, n)
+        if end < n:
+            window = text[start:end]
+            cut = None
+            for m in _SENT_END.finditer(window):
+                if m.start() > max_chars * 0.4:
+                    cut = m.end()
+            if cut is None:
+                ws = window.rfind(" ")
+                cut = ws + 1 if ws > max_chars * 0.4 else len(window)
+            end = start + cut
+        yield start, text[start:end]
+        start = end
+
+
+# ---------------------------------------------------------------------------
+# Clinical regex recognizer
+# ---------------------------------------------------------------------------
+
+_MONTH = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+          r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)")
+_ID = r"(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]{3,19}"  # must contain a digit
+_LBL_SEP = r"(?i:\s*(?:id|no\.?|number|num|#)?\s*[:#]?\s*)"
+# A name token: capitalized word with at least one lowercase letter (excludes MRN, DOB).
+# Latin-1 and Latin Extended-A letters are included so "José Peña-Álvarez" and "Łukasz" match.
+_UP = "A-ZÀ-ÖØ-ÞĀ-ſ"
+_LO = "a-zß-öø-ÿĀ-ſ"
+_NAME_TOK = rf"(?:[{_UP}][{_LO}][{_UP}{_LO}'-]*|[{_UP}]'[{_UP}][{_LO}]+)"
+_STATE_ABBR = (r"(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|"
+               r"MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|"
+               r"AS|GU|MP|PR|VI|FM|MH|PW|AA|AE|AP)")      # territories, freely associated states, military
+# Words that commonly follow a kinship word and are not names.
+_KIN_STOP = (r"(?:who|whom|whose|which|that|is|was|has|had|have|will|would|can|could|says|said|reports|"
+             r"reported|states|stated|called|calls|lives|lived|and|or|but|with|at|in|on|of|for|to|from|"
+             r"by|about|as|are|were|does|did|also|then|today|yesterday|tomorrow|here|there|present|"
+             r"accompanied|accompanies|drives|drove|helps|helped|manages|managed|brought|brings|"
+             r"passed|died|works|worked|recently|currently|now|again|alone|too|both|all|the|a|an|his|"
+             r"her|their|our|my|your|its|this|these|those|being|been|be|not|no|later|earlier|first|"
+             r"last|next|older|younger|oldest|youngest|age|aged|years|year|months|month|"
+             r"denies|denied|deceased|died|dead|alive|living|healthy|well|unknown|adopted|"
+             r"history|hx|diagnosed|dx|negative|positive|status|"
+             r"rheumatoid|arthritis|lupus|gout|psoriasis|psoriatic|osteoporosis|osteoarthritis|"
+             r"hypertension|htn|diabetes|dm|cancer|ca|stroke|cva|mi|cad|chf|copd|asthma|dementia|"
+             r"alzheimer|parkinson|thyroid|hypothyroidism|hyperthyroidism|depression|anxiety|"
+             r"kidney|renal|liver|heart|lung|breast|colon|prostate|leukemia|lymphoma|"
+             r"smoker|smokes|smoked|drinks|etoh|nonsmoker|cardiac|vascular|autoimmune|"
+             r"pmh|fhx|fh|ra|sle|oa|ibd|ckd|esrd|afib|dvt|pe)")
+_KIN_WORDS = (r"(?:wife|husband|spouse|daughter|son|mother|father|sister|brother|niece|nephew|aunt|uncle|"
+              r"partner|fianc[eé]e?|caregiver|grandson|granddaughter|grandmother|grandfather|guardian|"
+              r"stepson|stepdaughter|stepmother|stepfather|son-in-law|daughter-in-law|friend|neighbou?r)")
+_FAMILY_HISTORY_LINE = re.compile(r"(?i)\b(?:family history|family hx|fhx|fh\s*:)")
+_STREET_SUFFIX = (r"(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Court|Ct|"
+                  r"Way|Place|Pl|Terrace|Ter|Parkway|Pkwy|Circle|Cir|Highway|Hwy|Trail|Trl|Square|Sq|"
+                  r"Garden|Gardens|Lodge|Village|Villages|Ridge|Ridges|Crossing|Crossroad|Point|Points|"
+                  r"Mission|Hill|Hills|Park|Glen|Glens|Shoal|Shoals|Heights|Hts|Loop|Run|Row|Pass|"
+                  r"Path|Pike|Plaza|Port|Prairie|Ranch|Mill|Mills|Manor|Meadow|Meadows|Estate|Estates|"
+                  r"Fork|Forks|Grove|Groves|Harbor|Haven|Isle|Junction|Key|Knoll|Lake|Lakes|Landing|"
+                  r"Light|Lights|Neck|Orchard|Oval|Overpass|Spring|Springs|Station|Stravenue|Summit|"
+                  r"Throughway|Trace|Track|Tunnel|Turnpike|Union|Unions|Valley|Valleys|Via|View|Views|"
+                  r"Vista|Walk|Walks|Wall|Well|Wells|Bypass|Burg|Brook|Brooks|Bridge|Branch|Bluff|"
+                  r"Bluffs|Bend|Beach|Camp|Canyon|Cape|Causeway|Center|Centers|Cliff|Cliffs|Club|"
+                  r"Common|Commons|Corner|Corners|Course|Courts|Cove|Coves|Creek|Crescent|Crest|Curve|"
+                  r"Dale|Dam|Divide|Drives|Expressway|Extension|Falls|Ferry|Field|Fields|Flat|Flats|"
+                  r"Ford|Fords|Forest|Forge|Forges|Fort|Freeway|Gateway|Green|Greens|Harbors|Inlet|"
+                  r"Island|Islands|Locks|Lock|Mall|Motorway|Mount|Mountain|Mountains|Radial|Ramp|"
+                  r"Rapid|Rapids|Rest|Route|Shore|Shores|Skyway|Spur|Spurs|Stream|Streets|Ville|"
+                  # Remaining USPS suffixes, plural forms first so "Burgs" is not cut to "Burg"
+                  r"Alley|Burgs|Circles|Extensions|Fall|Hollow|Junctions|Keys|Knolls|Land|Loaf|"
+                  r"Manors|Mews|Parks|Parkways|Passage|Pines|Pine|Plains|Plain|Ports|River|Roads|"
+                  r"Rue|Squares|Trafficway|Underpass|Viaduct|Ways)")
+
+_WEEKDAY = r"(?:Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)(?:day|nesday|sday|rsday|urday)?\.?"
+_ORDINAL_WORD = (r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|"
+                 r"thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|"
+                 r"twenty[- ](?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)|thirtieth|"
+                 r"thirty[- ]first)")
+# Dates written in full; a weekday before one is part of the date (held-out benchmark, D-36).
+_DATE_FORMS = (r"(?:" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}"
+               r"|\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"\.?,?\s+\d{4}"
+               r"|\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})"
+               r"|(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}"
+               r"|\d{1,2}-" + _MONTH + r"-(?:\d{4}|\d{2})"
+               r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?)")
+# Specialties and services written before a consultant's surname in brackets: "Cardiology (Weaver)".
+_SERVICE = (r"(?:cardiology|nephrology|neurology|neurosurgery|oncology|hematology|pulmonology|pulmonary|"
+            r"gastroenterology|gi|endocrinology|endocrine|rheumatology|dermatology|urology|gynecology|obstetrics|"
+            r"ob/gyn|ophthalmology|ent|otolaryngology|orthopedics|ortho|psychiatry|psychology|surgery|"
+            r"general surgery|vascular surgery|anesthesia|anesthesiology|radiology|pathology|pediatrics|"
+            r"geriatrics|palliative care|infectious disease|id|critical care|icu|hospitalist|hospital medicine|"
+            r"internal medicine|family medicine|emergency medicine|ed|er|pharmacy|physical therapy|pt|ot|"
+            r"social work|nutrition|team|service|consult|consultant|attending|resident|fellow|surgeon)")
+# Eponyms that can sit in brackets after a specialty without naming a person ("Neurology (Parkinson)").
+_EPONYM_WORDS = (r"(?:Parkinson|Alzheimer|Crohn|Hashimoto|Raynaud|Sjogren|Behcet|Still|Felty|Heberden|"
+                 r"Bouchard|Wilson|Bell|Huntington|Graves|Addison|Cushing|Hodgkin|Kawasaki|Lyme|Paget|"
+                 r"Marfan|Reiter|Tourette|Guillain|Barre|Meniere|Wegener|Takayasu|Kaposi|Lou Gehrig)")
+
+_STREET = (r"\b\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?(?:[A-Z][a-zA-Z]+[ \t]+){1,3}" + _STREET_SUFFIX
+           + r"\b\.?(?:,?[ \t]+(?:Apt|Suite|Ste|Unit|#)\.?[ \t]*[A-Za-z0-9-]+)?")
+
+# (canonical entity or None for classifier, regex, score). A named group "v" marks the
+# value span when the regex also matches a label such as "MRN:".
+_PATTERNS: list[tuple[str | None, str, float]] = [
+    # Labelled identifiers
+    ("SSN", r"\b(?i:ssn|social security(?: number| no\.?)?)\s*[:#]?\s*(?P<v>\d{3}-?\d{2}-?\d{4})\b", 0.95),
+    ("SSN", r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b", 0.85),
+    ("MRN", r"\b(?i:mrn|mr#|medical record(?: number| no\.?| #)?|chart(?: number| no\.?| #))\s*[:#]?\s*(?P<v>" + _ID + r")\b", 0.95),
+    ("HEALTH_PLAN", r"\b(?i:member|subscriber|policy|insurance|beneficiary|medicaid|medicare|plan|group)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
+    ("ACCOUNT", r"\b(?i:account|acct|billing|invoice)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
+    ("LICENSE", r"\b(?i:license|lic\.?|dea|npi|certificate)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
+    ("DEVICE", r"\b(?i:serial|device|implant|pacemaker|s/n|sn)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
+    ("VEHICLE", r"\b(?i:license plate|plate|vin)" + _LBL_SEP + r"(?P<v>[A-Z0-9-]{5,17})\b", 0.9),
+    ("ID", r"\b(?i:patient id|pt id|encounter|visit id|claim|case|accession|specimen)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.85),
+    ("ID", r"\b(?i:rx|prescription)" + _LBL_SEP + r"(?P<v>[A-Z]?\d{5,12})\b", 0.9),
+    # Contact
+    ("EMAIL", r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", 0.99),
+    ("URL", r"\b(?:https?://|www\.)[^\s<>\"']+[^\s<>\"'.,;:)]", 0.95),
+    ("IP", r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b", 0.9),
+    (None, r"(?<![\d-])(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b(?:\s*(?:x|ext\.?)\s*\d{1,5})?", 0.9),  # PHONE / FAX
+    # Dates (years alone are permitted by Safe Harbor and are not matched)
+    ("DATE", r"\b\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})\b", 0.9),
+    ("DATE", r"\b(?:19|20)\d{2}-\d{1,2}-\d{1,2}\b", 0.9),
+    ("DATE", r"\b" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b", 0.9),
+    ("DATE", r"\b\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"\.?,?\s+\d{4}\b", 0.9),
+    ("DATE", r"\b" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?\b(?!,?\s+\d{4})", 0.75),
+    ("DATE", r"\b" + _MONTH + r"\.?,?\s+(?:19|20)\d{2}\b", 0.8),
+    ("DATE", r"\b\d{1,2}/\d{1,2}\b(?!/)", 0.55),
+    ("DATE", r"\b(?:19|20)\d{2}/\d{1,2}/\d{1,2}\b", 0.9),
+    ("DATE", r"\b\d{1,2}-" + _MONTH + r"-(?:\d{4}|\d{2})\b", 0.9),
+    ("DATE", r"\b" + _WEEKDAY + r",?\s+" + _DATE_FORMS + r"\b", 0.92),
+    ("DATE", r"\b(?i:the)\s+(?:\d{1,2}(?:st|nd|rd|th)|(?i:" + _ORDINAL_WORD + r"))\s+(?i:of)\s+" + _MONTH
+             + r"\b(?:,?\s+\d{4}\b)?", 0.9),
+    # Ages (the transform decides: only ages over 89 are identifiers)
+    ("AGE", r"\b(?P<v>\d{1,3})[- ](?:year|yr)s?[- ]old\b", 0.9),
+    ("AGE", r"\b(?i:age[d]?|aged)\s*:?\s*(?P<v>\d{1,3})\b", 0.85),
+    ("AGE", r"\b(?P<v>\d{1,3})\s*(?i:yo|y/o|y\.o\.|yrs? old)\b", 0.85),
+    # Geography
+    # One line only: "2025<blank line>Dear Dr." is not an address (found in the download re-scan).
+    ("STREET", _STREET, 0.9),
+    # The city right after a street address, when no state follows ("..., Suite 683, South Morganport
+    # in 1 week"; held-out benchmark, D-36). The comma is required, so a new sentence is not a city.
+    ("CITY", _STREET + r",[ \t]+(?P<v>[" + _UP + "][" + _LO + "]+(?:[ \t][" + _UP + "][" + _LO + r"]+){0,2})\b(?![ \t]*,?[ \t]*" + _STATE_ABBR + r"\b)", 0.8),
+    ("STREET", r"\b(?i:p\.?\s?o\.?\s+box)\s+\d+\b", 0.9),
+    ("ZIP", r"\b" + _STATE_ABBR + r",? (?P<v>\d{5}(?:-\d{4})?)\b", 0.9),
+    ("ZIP", r"\b(?i:zip(?: code)?|postal code)\s*:?\s*(?P<v>\d{5}(?:-\d{4})?)\b", 0.95),
+    ("HOSPITAL", r"\b(?:St\.? )?(?:(?!(?:MD|DO|NP|RN|PA|PhD|FACR)\b)[A-Z][a-zA-Z'&-]+ ){1,4}(?:Hospital|Medical Center|Medical Group|Clinic|Health System|Healthcare|Health|Infirmary|Rheumatology|Associates|Specialists|Physicians)\b", 0.7),
+    # Names introduced by titles or field labels
+    (None, r"\b(?P<t>Dr|Mr|Mrs|Ms|Miss|Mx)\.? (?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)?(?: " + _NAME_TOK + r"){0,2})", 0.85),
+    ("PATIENT", r"\b(?i:patient(?: name)?|pt(?: name)?|name|caller|guardian|proxy)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK + r"(?:,? (?:" + _NAME_TOK + r"|[A-Z]\.)){1,3})", 0.9),
+    ("DOCTOR", r"\b(?i:attending|provider|physician|pcp|referring(?: physician| provider)?|signed by|electronically signed by|cc)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK + r"(?:,? (?:" + _NAME_TOK + r"|[A-Z]\.)){1,3})", 0.9),
+    ("DOCTOR", r"\b(?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)? " + _NAME_TOK + r"),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
+    # "Gallagher, Richard MD": surname first, then the credential (held-out benchmark, D-36).
+    ("DOCTOR", r"\b(?P<v>" + _NAME_TOK + r", " + _NAME_TOK + r"(?: [A-Z]\.?)?),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
+    # "Cardiology (Weaver)": a consultant's surname in brackets after a specialty or service.
+    ("DOCTOR", r"\b(?i:" + _SERVICE + r")\s*\((?:Dr\.?\s+)?(?P<v>(?!" + _EPONYM_WORDS + r"\))" + _NAME_TOK
+               + r"(?: " + _NAME_TOK + r")?)\)", 0.85),
+    # "LEWIS, TAYLOR  #HX9114867": a patient header in capitals, surname first, at the start of a
+    # line and followed by an identifier cue, so headings such as "ASSESSMENT, PLAN" do not match.
+    ("PATIENT", r"(?m)^[ \t]*(?P<v>[A-Z][A-Z'-]+, [A-Z][A-Z'-]+(?: [A-Z]\.?)?)(?=[ \t]*(?:#|\(|\d|(?i:mrn|dob|d\.o\.b|"
+                r"age|sex|acct|account)\b)|[ \t]*\n[ \t]*(?i:dob|mrn|date of birth|d\.o\.b|#))", 0.9),
+    # Review-only signal (score below the 0.30 threshold, so it is never auto-transformed): a
+    # lower-case word right after a kinship or caregiver word, as in "her daughter alicia".
+    # Every detector misses lower-case names; this routes the note to REVIEW instead.
+    ("PERSON", r"\b(?i:wife|husband|daughter|son|mother|father|sister|brother|niece|nephew|aunt|uncle|"
+               r"partner|fianc[eé]e?|caregiver|grandson|granddaughter|grandmother|grandfather|friend|neighbou?r) "
+               r"(?P<v>(?!" + _KIN_STOP + r"\b)[a-z][a-z'-]{2,})\b", 0.2),
+    # A capitalized name right after a kinship or caregiver word ("daughter Ana Ruiz",
+    # "son, Jacob", "Caregiver: Mateo Silva"). Conditions and verbs are excluded ("Mother Breast
+    # cancer", "Father Deceased"). Safe Harbor covers identifiers of relatives and household members.
+    ("PERSON", r"\b(?i:" + _KIN_WORDS + r")[ \t]*[,:]?[ \t]*(?P<v>(?!(?i:" + _KIN_STOP + r")\b)" + _NAME_TOK
+               + r"(?: (?!(?i:" + _KIN_STOP + r")\b)" + _NAME_TOK + r")?)", 0.85),
+    # The patient's employer ("works at Ely Lumber Co", "retired from Harlan County Schools"):
+    # Safe Harbor covers identifiers of employers.
+    ("ORGANIZATION", r"\b(?i:works|worked|working|employed|employee|retired|job)\s+(?i:at|for|by|from|with)\s+"
+                     r"(?:the\s+)?(?P<v>(?!(?i:home|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"
+                     r"[A-Z][\w&'-]*(?:\s(?:(?:of|and|&|the)\s)?[A-Z][\w&'-]*){0,4})", 0.8),
+    ("CITY", r"\b(?P<v>[" + _UP + "][" + _LO + "]+(?: [" + _UP + "][" + _LO + "]+){0,2}),? (?:" + _STATE_ABBR + r"|Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming)\b(?=,|\.|;|\)|\s+\d{5}|[ \t]*\n|[ \t]*$)", 0.8),
+]
+
+_FAX_CTX = re.compile(r"(?i)fax\W{0,3}(?:no\.?|number|#)?\W{0,3}$")
+# A city followed by a state abbreviation with no comma and no ZIP ("Member ID", "Patient ID")
+# is usually a field label. "Boise, ID" and "Boise ID 83702" stay cities.
+_NOT_A_CITY = re.compile(r" " + _STATE_ABBR + r"$")
+_ZIP_AFTER = re.compile(r"\s+\d{5}")
+# Capitalized words that commonly precede a facility word without naming a facility
+# ("Return To Clinic", "Follow Up Rheumatology", "Bone Health").
+_FACILITY_COMMON = {
+    "return", "to", "follow", "up", "followup", "bone", "health", "primary", "care", "urgent",
+    "physical", "therapy", "mental", "behavioral", "family", "sports", "pain", "sleep", "heart",
+    "eye", "skin", "joint", "the", "our", "your", "outpatient", "inpatient", "infusion", "home",
+    "public", "community", "general", "internal", "medicine", "women's", "children's", "men's",
+    "spine", "back", "foot", "hand", "lab", "laboratory", "imaging", "radiology", "and", "of",
+    "new", "patient", "visit", "next", "see", "seen", "at", "in", "from", "for", "with", "per",
+    "rheumatology", "cardiology", "dermatology", "neurology", "oncology", "orthopedics",
+    "orthopedic", "pediatric", "pediatrics", "specialty", "specialists", "associates", "clinic",
+}
+_FACILITY_SUFFIX = re.compile(r"(?:Hospital|Medical Center|Medical Group|Clinic|Health System|Healthcare|"
+                              r"Health|Infirmary|Rheumatology|Associates|Specialists|Physicians)$")
+_DOCTOR_TRAIL = re.compile(r",?\s+(?:MD|DO|NP|PA-C|RN|PhD|FACR)\b.*$")
+
+
+class ClinicalRegexRecognizer(EntityRecognizer):
+    """Deterministic recognizers for structured PHI found in clinical text."""
+
+    def __init__(self) -> None:
+        self._compiled = [(e, re.compile(p), s) for e, p, s in _PATTERNS]
+        super().__init__(supported_entities=list(CANONICAL), name="ClinicalRegex",
+                         supported_language="en")
+
+    def load(self) -> None:  # nothing to load
+        pass
+
+    def analyze(self, text, entities, nlp_artifacts=None):
+        out: list[RecognizerResult] = []
+        for entity, rx, score in self._compiled:
+            for m in rx.finditer(text):
+                if "v" in rx.groupindex and m.group("v") is not None:
+                    start, end = m.span("v")
+                else:
+                    start, end = m.span()
+                ent = entity
+                if ent is None:
+                    if "t" in rx.groupindex:
+                        ent = "DOCTOR" if m.group("t") == "Dr" else "PERSON"
+                    else:
+                        ent = "FAX" if _FAX_CTX.search(text[max(0, start - 20):start]) else "PHONE"
+                value = text[start:end]
+                if ent == "CITY" and _NOT_A_CITY.match(text, end, m.end()) and not _ZIP_AFTER.match(text, m.end()):
+                    continue                        # "Member ID": a label, not a city in Idaho
+                if ent == "HOSPITAL":
+                    head = _FACILITY_SUFFIX.sub("", value).replace("St.", "").split()
+                    if not head or all(w.lower() in _FACILITY_COMMON for w in head):
+                        continue
+                if ent == "PERSON" and score < 0.3:
+                    line_start = text.rfind("\n", 0, start) + 1
+                    line_end = text.find("\n", end)
+                    line = text[line_start: line_end if line_end >= 0 else len(text)]
+                    if _FAMILY_HISTORY_LINE.search(line):
+                        continue
+                trail = _DOCTOR_TRAIL.search(value)
+                if trail:
+                    end = start + trail.start()
+                if end <= start or (entities and ent not in entities):
+                    continue
+                out.append(RecognizerResult(
+                    entity_type=ent, start=start, end=end, score=score,
+                    analysis_explanation=AnalysisExplanation(
+                        recognizer=self.name, original_score=score,
+                        pattern_name=ent, pattern=rx.pattern[:60]),
+                    recognition_metadata={"recognizer_name": self.name, "engine": "rules"},
+                ))
+        return out
+
+
+# ---------------------------------------------------------------------------
+# GLiNER-family recognizers
+# ---------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=4)
+def _load_gliner2(model_id: str):
+    from gliner2 import GLiNER2
+    log.info("Loading GLiNER2 model %s", model_id)
+    return GLiNER2.from_pretrained(model_id)
+
+
+@lru_cache(maxsize=4)
+def _load_gliner(model_id: str):
+    from gliner import GLiNER
+    log.info("Loading GLiNER model %s", model_id)
+    return GLiNER.from_pretrained(model_id)
+
+
+class _ChunkedModelRecognizer(EntityRecognizer):
+    engine = "model"
+
+    def __init__(self, model_id: str, threshold: float, labels: dict[str, str] | None = None,
+                 max_chars: int = 1000):
+        self.model_id = model_id
+        self.threshold = threshold
+        self.labels = labels or GLINER_LABELS
+        self.max_chars = max_chars
+        super().__init__(supported_entities=list(CANONICAL), name=self.__class__.__name__,
+                         supported_language="en")
+
+    def _predict(self, chunk: str) -> Iterable[tuple[int, int, str, float]]:
+        raise NotImplementedError
+
+    def analyze(self, text, entities, nlp_artifacts=None):
+        out: list[RecognizerResult] = []
+        for offset, chunk in chunk_text(text, self.max_chars):
+            if not chunk.strip():
+                continue
+            for s, e, label, score in self._predict(chunk):
+                if label == "__error__":
+                    out.append(RecognizerResult(
+                        entity_type="DETECTOR_ERROR", start=offset, end=offset, score=1.0,
+                        recognition_metadata={"recognizer_name": self.name, "engine": self.engine}))
+                    continue
+                if 0 <= s < len(chunk) and e == len(chunk) + 1:
+                    # GLiNER2 places the end of an entity that ends the text one past it
+                    # ("Mon, 7 Dec" alone on a line). Only that one character is trimmed (D-40).
+                    e = len(chunk)
+                if not (0 <= s < e <= len(chunk)):
+                    out.append(RecognizerResult(
+                        entity_type="DETECTOR_ERROR", start=offset, end=offset, score=1.0,
+                        recognition_metadata={"recognizer_name": self.name, "engine": self.engine}))
+                    continue
+                ent = self.labels.get(label) or to_canonical(label)
+                if ent is None or (entities and ent not in entities):
+                    continue
+                out.append(RecognizerResult(
+                    entity_type=ent, start=offset + s, end=offset + e, score=float(score),
+                    analysis_explanation=AnalysisExplanation(
+                        recognizer=self.name, original_score=float(score),
+                        textual_explanation=f"{self.model_id}: '{label}'"),
+                    recognition_metadata={"recognizer_name": self.name, "engine": self.engine},
+                ))
+        return out
+
+
+class Gliner2Recognizer(_ChunkedModelRecognizer):
+    """Fastino GLiNER2-PII. Local CPU inference, Apache-2.0."""
+
+    engine = "gliner2"
+
+    def __init__(self, model_id: str | None = None, threshold: float = 0.3, **kw):
+        # A local directory only: DEID_GLINER2_MODEL, or gliner2/ in DEID_MODELS_DIR (SEC-2).
+        super().__init__(model_id or model_path("gliner2"), threshold, **kw)
+
+    def load(self) -> None:
+        verify_model_dir(self.model_id)
+        self.model = _load_gliner2(self.model_id)
+
+    def _predict(self, chunk):
+        res = self.model.extract_entities(chunk, list(self.labels), threshold=self.threshold,
+                                          include_spans=True, include_confidence=True)
+        for label, items in (res.get("entities") or {}).items():
+            for it in items:
+                if isinstance(it, dict) and it.get("start") is not None:
+                    yield it["start"], it["end"], label, it.get("confidence", 1.0)
+
+
+class NvidiaGlinerRecognizer(_ChunkedModelRecognizer):
+    """NVIDIA GLiNER-PII via the `gliner` library. NVIDIA Open Model License."""
+
+    engine = "nvidia"
+
+    def __init__(self, model_id: str | None = None, threshold: float = 0.3, **kw):
+        super().__init__(model_id or model_path("nvidia"), threshold, **kw)
+
+    def load(self) -> None:
+        verify_model_dir(self.model_id)
+        self.model = _load_gliner(self.model_id)
+
+    def _predict(self, chunk):
+        for p in self.model.predict_entities(chunk, list(self.labels), threshold=self.threshold):
+            yield p["start"], p["end"], p["label"], p["score"]
+
+
+class OpenMedRecognizer(_ChunkedModelRecognizer):
+    """OpenMed clinical PII model (OpenMed-PII-SuperClinical family), Apache-2.0.
+
+    Runs fully locally from DEID_OPENMED_MODEL or openmed/ in DEID_MODELS_DIR; OPENMED_OFFLINE=1
+    is always set, so the SDK refuses network access. Each returned span is checked
+    against the chunk text, and spans whose offsets do not match their text are dropped
+    (and counted) rather than trusted.
+    """
+
+    engine = "openmed"
+
+    def __init__(self, model_id: str | None = None, threshold: float = 0.3, **kw):
+        model_id = model_id or model_path("openmed")
+        kw.setdefault("labels", {k: v for k, v in OPENMED_MAP.items() if v is not None})
+        self.offset_mismatches = 0
+        super().__init__(model_id, threshold, **kw)
+
+    def load(self) -> None:
+        # Presidio calls load() from the constructor and the pipeline calls it again; warm up once.
+        if getattr(self, "_extract", None) is not None:
+            return
+        import functools
+        verify_model_dir(self.model_id)          # local directory with matching SHA-256 manifest (SEC-2)
+        from openmed import ModelLoader, extract_pii
+        # The model directory must also carry OpenMed's own integrity sidecar (written by
+        # scripts/fetch_models.py). OpenMed itself only warns when it is missing; refuse instead.
+        from openmed.core.model_integrity import verify_artifact_manifest
+        sidecar = os.path.join(self.model_id, ".openmed-integrity.json")
+        if not os.path.isfile(sidecar):
+            raise RuntimeError(f"OpenMed model at {self.model_id} has no integrity manifest; refusing to load")
+        verify_artifact_manifest(sidecar)
+        # One shared loader keeps the warmed pipeline; without it OpenMed rebuilds the model
+        # on every call (observed in the container: weights reloaded per note).
+        self._loader = ModelLoader()
+        self._extract = functools.partial(extract_pii, loader=self._loader)
+        self._extract("Warm-up text.", model_name=self.model_id, confidence_threshold=0.99)
+
+    def _predict(self, chunk):
+        # OpenMed 3.1.0 reports offsets relative to the chunk with leading whitespace removed
+        # (verified), and e.text holds the true entity text. Re-anchor every entity on the
+        # original chunk and verify it; an entity that cannot be located is reported as a
+        # detector error, which sends the note to review instead of being silently dropped.
+        lead = len(chunk) - len(chunk.lstrip())
+        res = self._extract(chunk, model_name=self.model_id, confidence_threshold=self.threshold,
+                            preserve_whitespace=False)
+        for e in res.entities:
+            if e.label not in OPENMED_MAP or OPENMED_MAP[e.label] is None:
+                continue
+            want = (e.text or "").strip()
+            if e.start is None or not want:
+                yield 0, 0, "__error__", 1.0
+                continue
+            s = e.start + lead
+            if chunk[s:s + len(want)] != want:
+                window = chunk.find(want, max(0, s - 32), min(len(chunk), s + len(want) + 32))
+                s = window if window >= 0 else chunk.find(want)
+            if s < 0:
+                self.offset_mismatches += 1
+                yield 0, 0, "__error__", 1.0
+                continue
+            yield s, s + len(want), e.label, e.confidence
+
+
+ENGINE_BUILDERS: dict[str, Callable[..., EntityRecognizer]] = {
+    "gliner2": lambda threshold: Gliner2Recognizer(threshold=threshold),
+    "nvidia": lambda threshold: NvidiaGlinerRecognizer(threshold=threshold),
+    "openmed": lambda threshold: OpenMedRecognizer(threshold=threshold),
+}
