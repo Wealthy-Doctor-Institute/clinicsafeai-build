@@ -96,7 +96,7 @@ export function Restore() {
         <button className="primary" disabled={busy || !file || !pin} aria-busy={working === "file"} onClick={restoreFile}>
           {working === "file" ? <><Spinner />Restoring the file…</> : "Restore file"}
         </button>
-        <button disabled={busy} onClick={clear}>Clear</button>
+        <button disabled={busy || (!text && !file && !result && !saved && !error)} onClick={clear}>Clear</button>
       </div>
       {!busy && !pin && (text.trim() || file) && <p className="muted small">Enter your PIN to restore the names.</p>}
       {working === "file" && (

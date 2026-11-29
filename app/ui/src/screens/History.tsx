@@ -10,10 +10,15 @@ const STATES: HistoryState[] = ["NEEDS_REVIEW", "APPROVED", "EXPORTED", "BLOCKED
 
 interface Props {
   openTask: (taskId: string) => boolean; // true when the task's file is still open in this session
+  isOpen: (taskId: string) => boolean;   // the file is open in this session (files are not kept after closing)
+  onNewFile: () => void;
 }
 
+/** A task that was still being worked on when ClinicSafeAI closed: its file is gone (not kept on disk). */
+const UNFINISHED = new Set(["NEEDS_REVIEW", "APPROVED", "BLOCKED"]);
+
 /** Task history (contract 0.4.0, D-35): metadata only. Search matches the task code or the type. */
-export function History({ openTask }: Props) {
+export function History({ openTask, isOpen, onNewFile }: Props) {
   const { t, language } = useT();
   const [items, setItems] = useState<HistoryRecord[]>([]);
   const [retention, setRetention] = useState<number | null>(null);
@@ -70,6 +75,9 @@ export function History({ openTask }: Props) {
   const open = (task: HistoryRecord) => {
     if (!openTask(task.task_id)) setNotice(t("history.open.gone"));
   };
+  const closed = (r: HistoryRecord) => !isOpen(r.task_id) && UNFINISHED.has(r.state);
+  const stateLabel = (r: HistoryRecord) => (closed(r) ? t("history.state.closed") : t(stateKey(r.state, r.gate)));
+  const stateBadge = (r: HistoryRecord) => (closed(r) ? "quiet" : badge(r));
 
   return (
     <div className="page wide">
@@ -119,8 +127,8 @@ export function History({ openTask }: Props) {
                   <td>{when.format(new Date(r.created_at))}</td>
                   <td>{t(`source.${r.source}` as Key)}</td>
                   <td className="num">{r.entities}</td>
-                  <td><span className={`badge small ${badge(r)}`}>{t(stateKey(r.state, r.gate))}</span></td>
-                  <td className="num">{r.review_open + r.residual}</td>
+                  <td><span className={`badge small ${stateBadge(r)}`}>{stateLabel(r)}</span></td>
+                  <td className="num">{closed(r) ? "–" : r.review_open}</td>
                   <td className="num">{r.downloads}</td>
                 </tr>
               ))}
@@ -137,7 +145,7 @@ export function History({ openTask }: Props) {
           ) : (
             <>
               <p className="code big">{current.task_id}</p>
-              <span className={`badge small ${badge(current)}`}>{t(stateKey(current.state, current.gate))}</span>
+              <span className={`badge small ${stateBadge(current)}`}>{stateLabel(current)}</span>
               <dl className="facts">
                 <dt>{t("history.col.source")}</dt><dd>{t(`source.${current.source}` as Key)}</dd>
                 <dt>{t("history.col.created")}</dt><dd>{when.format(new Date(current.created_at))}</dd>
@@ -161,10 +169,12 @@ export function History({ openTask }: Props) {
                   </ul>
                 </>
               )}
+              {closed(current) && <p className="closed-note">{t("history.closed.note")}</p>}
               <div className="actions">
-                {current.state !== "DISCARDED" && current.state !== "EXPORTED" && (
+                {isOpen(current.task_id) && current.state !== "DISCARDED" && (
                   <button className="primary" onClick={() => open(current)}>{t("history.open")}</button>
                 )}
+                {closed(current) && <button className="primary" onClick={onNewFile}>{t("history.again")}</button>}
                 <button onClick={() => void exportAudit(current)}>{t("history.audit")}</button>
               </div>
               <p className="muted small">{t("history.audit.note")}</p>
