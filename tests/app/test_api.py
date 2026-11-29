@@ -15,7 +15,8 @@ from deid.vault.tokens import TOKEN_RE
 from .conftest import FILE_NAME, NOTE, PIN, REVIEW_NOTE, SEEDED, TOKEN, ReferenceTxtAdapter, ReferenceWriter, upload
 
 ROOT = Path(__file__).resolve().parents[2]
-JOB_KEYS = {"job_id", "state", "gate", "gate_reasons", "source_type", "unit_count", "unsupported", "warnings"}
+JOB_KEYS = {"job_id", "state", "gate", "gate_reasons", "source_type", "unit_count", "unsupported", "warnings",
+            "task_id"}                  # task_id: contract 0.4.0
 NEUTRAL = re.compile(r'attachment; filename="deidentified_\d{4}-\d{2}-\d{2}_(\d{4})\.(md|txt|csv)"')
 
 
@@ -249,7 +250,8 @@ def test_r5_2_export_format_rules(client):
     client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "csv"}), 422, "format_not_allowed")
     problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "docx"}), 422, "format_not_allowed")
-    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "xlsx"}), 422, "invalid_request")
+    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "xlsx"}), 422, "format_not_allowed")
+    problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "exe"}), 422, "invalid_request")
     assert client.get(f"/v1/jobs/{jid}").json()["state"] == "APPROVED"
 
 

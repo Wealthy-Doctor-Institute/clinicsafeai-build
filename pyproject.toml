@@ -1,7 +1,7 @@
 # Tool configuration only. Dependencies stay pinned in requirements*.txt.
 [project]
 name = "clinicsafeai"
-version = "1.1.0"
+version = "1.2.0"
 requires-python = ">=3.12,<3.13"
 
 [tool.pytest.ini_options]

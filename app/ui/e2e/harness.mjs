@@ -1,7 +1,7 @@
 // Shared set-up for the end-to-end tests: starts tests/e2e/serve_e2e.py, opens Chromium, sets up
 // the vault through the screen. Synthetic data only.
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -16,15 +16,18 @@ export const python = process.env.PYTHON ??
   join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 export const PIN = "246813";
 
-/** Starts tests/e2e/serve_e2e.py, or with E2E_APP=<path to a built ClinicSafeAI> the built app in
- * headless mode (development key store and disk switches, a temporary home; formats.mjs only, since
- * the built app has no test stand-ins). */
+/** Starts tests/e2e/serve_e2e.py, or with E2E_APP=<path to a built or installed ClinicSafeAI> that
+ * app in headless mode (development key store and disk switches, a temporary home; formats.mjs only,
+ * since the built app has no test stand-ins). A windowed Windows build has no console, so in the
+ * build workflow (CI=true) the app writes its start-up line to a file, which is read here. */
 export function startEngine(extra = []) {
   const built = process.env.E2E_APP;
   if (built && extra.length) throw new Error("this test needs serve_e2e.py; run it without E2E_APP");
   const command = built ?? python;
+  const handshake = built && process.env.CI === "true" ? join(mkdtempSync(join(tmpdir(), "csa-hs-")), "hello.json") : null;
   const args = built
-    ? ["--headless", "--no-browser", ...(process.env.E2E_MODELS ? [] : ["--rules-only"])]
+    ? ["--headless", "--no-browser", ...(process.env.E2E_MODELS ? [] : ["--rules-only"]),
+      ...(handshake ? ["--handshake-file", handshake] : [])]
     : [join(root, "tests", "e2e", "serve_e2e.py"), ...(process.env.E2E_MODELS ? ["--models"] : []), ...extra];
   const env = { ...process.env, ...(process.env.E2E_MODELS ? {} : { DEID_DEV_UNVERIFIED_MODELS: "1" }),
     ...(built ? { DEID_DEV_MEMORY_KEYSTORE: "1", DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1",
@@ -32,14 +35,27 @@ export function startEngine(extra = []) {
   const child = spawn(command, args, { cwd: root, env, stdio: ["ignore", "pipe", "ignore"] });
   return new Promise((resolve, reject) => {
     let buf = "";
-    const timer = setTimeout(() => reject(new Error("engine did not start in 180 s")), 180_000);
-    child.stdout.on("data", (d) => {
-      buf += d;
-      if (buf.includes("\n")) {
-        clearTimeout(timer);
-        resolve({ child, hello: JSON.parse(buf.split("\n")[0]).clinicsafeai_engine });
-      }
-    });
+    const timer = setTimeout(() => reject(new Error("engine did not start in 300 s")), 300_000);
+    const done = (line) => {
+      clearTimeout(timer);
+      resolve({ child, hello: JSON.parse(line).clinicsafeai_engine });
+    };
+    if (handshake) {
+      const poll = setInterval(() => {
+        if (!existsSync(handshake)) return;
+        const text = readFileSync(handshake, "utf-8");
+        if (text.includes("\n")) {
+          clearInterval(poll);
+          done(text.split("\n")[0]);
+        }
+      }, 250);
+      child.on("exit", () => clearInterval(poll));
+    } else {
+      child.stdout.on("data", (d) => {
+        buf += d;
+        if (buf.includes("\n")) done(buf.split("\n")[0]);
+      });
+    }
     child.on("exit", (code) => reject(new Error(`engine exited with ${code}`)));
   });
 }

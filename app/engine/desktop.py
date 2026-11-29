@@ -142,6 +142,15 @@ def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True,
     except models.ModelIntegrityError as exc:                   # names model files only, no document content
         raise StartError(_MODELS_MESSAGE.format(detail=exc), 3) from None
     token = new_token()
+    from .workspace import HistoryStore, PreferencesStore
+
+    home = launch.vault_path().parent                           # next to the vault; no PHI in either file
+    preferences = PreferencesStore(home / "preferences.json")
+    history = HistoryStore(home / "history.json",
+                           retention_days=lambda: preferences.get()["history_retention_days"])
     app = create_app(engine=engine, vault=access, registry=default_registry(), token=token, vault_access=access,
-                     models_verified=models.all_verified, ui_dir=UI_DIST if ui else None)
+                     models_verified=models.all_verified, ui_dir=UI_DIST if ui else None, history=history,
+                     preferences=preferences,
+                     # Test lab: same detectors (models cached per process), in-memory vault per run
+                     lab_engine=lambda: ClinicPrivacyEngine(vault=None, **options))
     return Desktop(app=app, access=access, engine=engine, token=token)

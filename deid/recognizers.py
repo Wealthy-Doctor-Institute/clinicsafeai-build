@@ -117,6 +117,34 @@ _STREET_SUFFIX = (r"(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane
                   r"Manors|Mews|Parks|Parkways|Passage|Pines|Pine|Plains|Plain|Ports|River|Roads|"
                   r"Rue|Squares|Trafficway|Underpass|Viaduct|Ways)")
 
+_WEEKDAY = r"(?:Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)(?:day|nesday|sday|rsday|urday)?\.?"
+_ORDINAL_WORD = (r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|"
+                 r"thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|"
+                 r"twenty[- ](?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)|thirtieth|"
+                 r"thirty[- ]first)")
+# Dates written in full; a weekday before one is part of the date (held-out benchmark, D-28).
+_DATE_FORMS = (r"(?:" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}"
+               r"|\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"\.?,?\s+\d{4}"
+               r"|\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})"
+               r"|(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}"
+               r"|\d{1,2}-" + _MONTH + r"-(?:\d{4}|\d{2})"
+               r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?)")
+# Specialties and services written before a consultant's surname in brackets: "Cardiology (Weaver)".
+_SERVICE = (r"(?:cardiology|nephrology|neurology|neurosurgery|oncology|hematology|pulmonology|pulmonary|"
+            r"gastroenterology|gi|endocrinology|endocrine|rheumatology|dermatology|urology|gynecology|obstetrics|"
+            r"ob/gyn|ophthalmology|ent|otolaryngology|orthopedics|ortho|psychiatry|psychology|surgery|"
+            r"general surgery|vascular surgery|anesthesia|anesthesiology|radiology|pathology|pediatrics|"
+            r"geriatrics|palliative care|infectious disease|id|critical care|icu|hospitalist|hospital medicine|"
+            r"internal medicine|family medicine|emergency medicine|ed|er|pharmacy|physical therapy|pt|ot|"
+            r"social work|nutrition|team|service|consult|consultant|attending|resident|fellow|surgeon)")
+# Eponyms that can sit in brackets after a specialty without naming a person ("Neurology (Parkinson)").
+_EPONYM_WORDS = (r"(?:Parkinson|Alzheimer|Crohn|Hashimoto|Raynaud|Sjogren|Behcet|Still|Felty|Heberden|"
+                 r"Bouchard|Wilson|Bell|Huntington|Graves|Addison|Cushing|Hodgkin|Kawasaki|Lyme|Paget|"
+                 r"Marfan|Reiter|Tourette|Guillain|Barre|Meniere|Wegener|Takayasu|Kaposi|Lou Gehrig)")
+
+_STREET = (r"\b\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?(?:[A-Z][a-zA-Z]+[ \t]+){1,3}" + _STREET_SUFFIX
+           + r"\b\.?(?:,?[ \t]+(?:Apt|Suite|Ste|Unit|#)\.?[ \t]*[A-Za-z0-9-]+)?")
+
 # (canonical entity or None for classifier, regex, score). A named group "v" marks the
 # value span when the regex also matches a label such as "MRN:".
 _PATTERNS: list[tuple[str | None, str, float]] = [
@@ -130,6 +158,7 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("DEVICE", r"\b(?i:serial|device|implant|pacemaker|s/n|sn)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
     ("VEHICLE", r"\b(?i:license plate|plate|vin)" + _LBL_SEP + r"(?P<v>[A-Z0-9-]{5,17})\b", 0.9),
     ("ID", r"\b(?i:patient id|pt id|encounter|visit id|claim|case|accession|specimen)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.85),
+    ("ID", r"\b(?i:rx|prescription)" + _LBL_SEP + r"(?P<v>[A-Z]?\d{5,12})\b", 0.9),
     # Contact
     ("EMAIL", r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", 0.99),
     ("URL", r"\b(?:https?://|www\.)[^\s<>\"']+[^\s<>\"'.,;:)]", 0.95),
@@ -143,13 +172,21 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("DATE", r"\b" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?\b(?!,?\s+\d{4})", 0.75),
     ("DATE", r"\b" + _MONTH + r"\.?,?\s+(?:19|20)\d{2}\b", 0.8),
     ("DATE", r"\b\d{1,2}/\d{1,2}\b(?!/)", 0.55),
+    ("DATE", r"\b(?:19|20)\d{2}/\d{1,2}/\d{1,2}\b", 0.9),
+    ("DATE", r"\b\d{1,2}-" + _MONTH + r"-(?:\d{4}|\d{2})\b", 0.9),
+    ("DATE", r"\b" + _WEEKDAY + r",?\s+" + _DATE_FORMS + r"\b", 0.92),
+    ("DATE", r"\b(?i:the)\s+(?:\d{1,2}(?:st|nd|rd|th)|(?i:" + _ORDINAL_WORD + r"))\s+(?i:of)\s+" + _MONTH
+             + r"\b(?:,?\s+\d{4}\b)?", 0.9),
     # Ages (the transform decides: only ages over 89 are identifiers)
     ("AGE", r"\b(?P<v>\d{1,3})[- ](?:year|yr)s?[- ]old\b", 0.9),
     ("AGE", r"\b(?i:age[d]?|aged)\s*:?\s*(?P<v>\d{1,3})\b", 0.85),
     ("AGE", r"\b(?P<v>\d{1,3})\s*(?i:yo|y/o|y\.o\.|yrs? old)\b", 0.85),
     # Geography
     # One line only: "2025<blank line>Dear Dr." is not an address (found in the download re-scan).
-    ("STREET", r"\b\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?(?:[A-Z][a-zA-Z]+[ \t]+){1,3}" + _STREET_SUFFIX + r"\b\.?(?:,?[ \t]+(?:Apt|Suite|Ste|Unit|#)\.?[ \t]*[A-Za-z0-9-]+)?", 0.9),
+    ("STREET", _STREET, 0.9),
+    # The city right after a street address, when no state follows ("..., Suite 683, South Morganport
+    # in 1 week"; held-out benchmark, D-28). The comma is required, so a new sentence is not a city.
+    ("CITY", _STREET + r",[ \t]+(?P<v>[" + _UP + "][" + _LO + "]+(?:[ \t][" + _UP + "][" + _LO + r"]+){0,2})\b(?![ \t]*,?[ \t]*" + _STATE_ABBR + r"\b)", 0.8),
     ("STREET", r"\b(?i:p\.?\s?o\.?\s+box)\s+\d+\b", 0.9),
     ("ZIP", r"\b" + _STATE_ABBR + r",? (?P<v>\d{5}(?:-\d{4})?)\b", 0.9),
     ("ZIP", r"\b(?i:zip(?: code)?|postal code)\s*:?\s*(?P<v>\d{5}(?:-\d{4})?)\b", 0.95),
@@ -159,6 +196,15 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("PATIENT", r"\b(?i:patient(?: name)?|pt(?: name)?|name|caller|guardian|proxy)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK + r"(?:,? (?:" + _NAME_TOK + r"|[A-Z]\.)){1,3})", 0.9),
     ("DOCTOR", r"\b(?i:attending|provider|physician|pcp|referring(?: physician| provider)?|signed by|electronically signed by|cc)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK + r"(?:,? (?:" + _NAME_TOK + r"|[A-Z]\.)){1,3})", 0.9),
     ("DOCTOR", r"\b(?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)? " + _NAME_TOK + r"),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
+    # "Gallagher, Richard MD": surname first, then the credential (held-out benchmark, D-28).
+    ("DOCTOR", r"\b(?P<v>" + _NAME_TOK + r", " + _NAME_TOK + r"(?: [A-Z]\.?)?),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
+    # "Cardiology (Weaver)": a consultant's surname in brackets after a specialty or service.
+    ("DOCTOR", r"\b(?i:" + _SERVICE + r")\s*\((?:Dr\.?\s+)?(?P<v>(?!" + _EPONYM_WORDS + r"\))" + _NAME_TOK
+               + r"(?: " + _NAME_TOK + r")?)\)", 0.85),
+    # "LEWIS, TAYLOR  #HX9114867": a patient header in capitals, surname first, at the start of a
+    # line and followed by an identifier cue, so headings such as "ASSESSMENT, PLAN" do not match.
+    ("PATIENT", r"(?m)^[ \t]*(?P<v>[A-Z][A-Z'-]+, [A-Z][A-Z'-]+(?: [A-Z]\.?)?)(?=[ \t]*(?:#|\(|\d|(?i:mrn|dob|d\.o\.b|"
+                r"age|sex|acct|account)\b)|[ \t]*\n[ \t]*(?i:dob|mrn|date of birth|d\.o\.b|#))", 0.9),
     # Review-only signal (score below the 0.30 threshold, so it is never auto-transformed): a
     # lower-case word right after a kinship or caregiver word, as in "her daughter alicia".
     # Every detector misses lower-case names; this routes the note to REVIEW instead.

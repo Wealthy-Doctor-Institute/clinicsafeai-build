@@ -1,4 +1,8 @@
-"""One-click launcher, without the window (MVP plan: one-click launcher; spec R1.1-R1.3, R1.6).
+"""One-click launcher (MVP plan: one-click launcher; spec R1.1-R1.3, R1.6; D-27).
+
+By default ClinicSafeAI opens in a window of its own (native.py: WebView2 on Windows, WKWebView on
+macOS). `--browser`, or a system without a usable web view, uses the Tk window that opens the
+browser (window.py) instead.
 
 Finds the model folder, builds the engine through app.engine.desktop (disk check, key store,
 models), serves it on 127.0.0.1 with a per-launch token and opens the browser. The window in
@@ -167,12 +171,18 @@ def _arguments(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog=APP_NAME, description="ClinicSafeAI one-click launcher")
     parser.add_argument("--headless", action="store_true", help="no window: print the address and serve until stopped")
     parser.add_argument("--no-browser", action="store_true", help="do not open the browser")
+    parser.add_argument("--browser", action="store_true", help="open in the web browser instead of the app window")
+    parser.add_argument("--self-test-window", action="store_true",
+                        help="open the app window, check that it shows the review screen, then close")
     parser.add_argument("--self-test", action="store_true", help="start, check the engine and the screen, then stop")
     parser.add_argument("--self-test-vault", action="store_true",
                         help="build workflow only (CI=true): also set up a vault and de-identify a synthetic note")
     parser.add_argument("--report", metavar="FILE",
                         help="with --self-test: also write the check lines to FILE (a windowed build has no console)")
     parser.add_argument("--close-after", type=float, metavar="SECONDS", help=argparse.SUPPRESS)  # build workflow
+    # Build workflow only (CI=true): with --headless, write the start-up line (port and per-launch
+    # token) to FILE, because a windowed Windows build has no console for the end-to-end tests to read.
+    parser.add_argument("--handshake-file", metavar="FILE", help=argparse.SUPPRESS)
     parser.add_argument("--rules-only", action="store_true",
                         help="development only, with DEID_DEV_UNVERIFIED_MODELS=1: rules without the models")
     return parser.parse_args(argv)
@@ -181,18 +191,43 @@ def _arguments(argv=None) -> argparse.Namespace:
 def main(argv=None) -> int:
     quiet_streams()
     args = _arguments(argv)
+    if args.self_test_window:
+        from app.launcher import native
+        report = _Both(args.report)
+        if not native.available():
+            print("FAIL native window: pywebview is not available", file=report)
+            return 1
+        try:
+            return native.run_native(rules_only=args.rules_only, self_test=True, report=report)
+        except RuntimeError as exc:
+            print(f"FAIL native window: the web view did not start ({exc})", file=report)
+            return 1
     if args.self_test or args.self_test_vault:
         return run_self_test(args)
     if args.headless:
         return run_headless(args)
+    if not args.browser and not args.no_browser and os.environ.get("CLINICSAFEAI_BROWSER") != "1":
+        from app.launcher import native
+        if native.available():
+            try:
+                return native.run_native(rules_only=args.rules_only, close_after=args.close_after)
+            except RuntimeError:
+                pass                                    # no usable web view: the browser launcher below
     from app.launcher.window import run_window
     return run_window(rules_only=args.rules_only, open_browser=not args.no_browser, close_after=args.close_after)
 
 
 def run_headless(args) -> int:
+    out = None
+    if args.handshake_file:
+        if os.environ.get("CI") != "true":
+            print("--handshake-file runs only in the build workflow (CI=true): it writes the launch token to a file.",
+                  file=sys.stderr)
+            return 2
+        out = open(args.handshake_file, "w", encoding="utf-8")
     try:
         desk = prepare(rules_only=args.rules_only, status=lambda m: print(m + "...", file=sys.stderr, flush=True))
-        desk.start(ui=True, open_browser=not args.no_browser)
+        desk.start(out=out, ui=True, open_browser=not args.no_browser)
     except StartError as exc:
         print(exc.message, file=sys.stderr)
         return exc.code

@@ -29,7 +29,7 @@ _ALLOWED_FIELDS = {
 }
 # Fields added for the desktop product take only values of a fixed shape, so free text (a file
 # name, a detected value) cannot be passed through them (SEC-3).
-_FILE_TYPES = {"txt", "csv", "docx", "pdf"}
+_FILE_TYPES = {"txt", "csv", "docx", "pdf", "xlsx"}
 _VERSION = re.compile(r"\d+\.\d+\.\d+(?:[.+-][0-9A-Za-z.]+)?")
 _MODEL_TEXT = re.compile(r"[A-Za-z0-9._/-]{1,120}")
 
@@ -40,7 +40,10 @@ EVENTS = {"session_start", "access_denied", "deidentify", "batch", "raw_view", "
           "report", "restore", "api_error",
           # vault calls (contract 0.2.0): no PIN, passphrase, token or value is ever a field
           "vault_status", "vault_setup", "vault_unlock", "vault_lock", "vault_pin", "vault_recover",
-          "vault_retention", "patient_deleted"}
+          "vault_retention", "patient_deleted",
+          # workspace calls (contract 0.4.0): counts only, never a task's content
+          "history", "history_cleared", "audit_report", "preferences", "preferences_changed",
+          "testlab", "testlab_status", "testlab_sample"}
 
 class _StdoutHandler(logging.StreamHandler):
     """Writes to the current sys.stdout (resolved per record, so redirection is honored)."""

@@ -1,8 +1,8 @@
-// Shapes from contracts/api/openapi.yaml (contract 0.1.0). Field names are binding.
+// Shapes from contracts/api/openapi.yaml (contract 0.4.0). Field names are binding.
 
 export type GateState = "PASS" | "REVIEW" | "BLOCK";
 export type JobState = "DRAFT" | "DETECTED" | "NEEDS_REVIEW" | "APPROVED" | "EXPORTED" | "BLOCKED";
-export type SourceType = "txt" | "csv" | "docx" | "pdf";
+export type SourceType = "txt" | "csv" | "docx" | "pdf" | "xlsx";
 export type ItemStatus = "auto" | "review" | "removed_by_user" | "kept_by_user" | "added_by_user";
 
 export interface Job {
@@ -14,6 +14,7 @@ export interface Job {
   unit_count: number;
   unsupported: string[];
   warnings: string[];
+  task_id?: string | null; // history task code (contract 0.4.0)
 }
 
 export interface Highlight {
@@ -26,7 +27,7 @@ export interface Highlight {
 }
 
 export interface Locator {
-  kind: "text" | "page_block" | "docx_part" | "csv_cell" | "metadata";
+  kind: "text" | "page_block" | "docx_part" | "csv_cell" | "xlsx_cell" | "metadata";
   page?: number | null;
   part?: string | null;
   paragraph?: number | null;
@@ -108,4 +109,65 @@ export interface RestoreResult {
   text: string;
   restored: number;
   unknown_tokens: string[];
+}
+
+// -- workspace (contract 0.4.0): history, preferences, Test lab. None of these hold patient data. --
+export type HistorySource = SourceType | "paste";
+export type HistoryState = JobState | "DISCARDED";
+
+export interface HistoryRecord {
+  task_id: string;
+  created_at: string;
+  updated_at: string;
+  source: HistorySource;
+  state: HistoryState;
+  gate: GateState;
+  entities: number;
+  by_category: Record<string, number>;
+  review_open: number;
+  kept: number;
+  removed: number;
+  added: number;
+  residual: number;
+  downloads: number;
+  last_format: string | null;
+  approved: boolean;
+  engine_version: string;
+}
+
+export type Language = "en" | "zh-CN";
+export type Density = "standard" | "compact";
+
+export interface Preferences {
+  language: Language;
+  density: Density;
+  clipboard_warning: boolean;
+  history_retention_days: number;
+  default_formats: Record<string, string>;
+}
+
+export interface TestLabCategory {
+  identifiers: number;
+  replaced: number;
+  held: number;
+  missed: number;
+}
+
+export interface TestLabRun {
+  run_id: string;
+  state: "running" | "done" | "failed";
+  corpus: "original" | "holdout";
+  notes: number;
+  done: number;
+  result: null | {
+    identifiers: number;
+    replaced: number;
+    held_for_review: number;
+    missed: number;
+    strict_recall: number;
+    char_precision: number;
+    ms_per_note: number;
+    by_category: Record<string, TestLabCategory>;
+    missed_examples: { category: string; value: string; context: string }[];
+  };
 }

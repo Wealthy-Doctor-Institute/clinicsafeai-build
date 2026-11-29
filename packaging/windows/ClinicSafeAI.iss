@@ -6,7 +6,7 @@
 ;
 ; Built by scripts/build_installer.py from dist\ClinicSafeAI (the PyInstaller app with its checked
 ; models folder next to ClinicSafeAI.exe). Do not run ISCC by hand: the script passes the defines.
-;   /DAppVersion=1.1.0  /DSourceDir=<dist\ClinicSafeAI>  /DOutputDir=<dist\installer>  [/DSpan=1]
+;   /DAppVersion=1.2.0  /DSourceDir=<dist\ClinicSafeAI>  /DOutputDir=<dist\installer>  [/DSpan=1]
 ;
 ; The vault (%LOCALAPPDATA%\ClinicSafeAI) is a different folder from the program
 ; (%LOCALAPPDATA%\Programs\ClinicSafeAI), so updating or removing the program never touches it.

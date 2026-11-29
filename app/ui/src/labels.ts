@@ -1,5 +1,6 @@
 // Physician-facing wording (spec 7.3): plain language, no technical terms, every problem says what
 // to do next. Never "HIPAA compliant" or "de-identified" (CLAUDE.md invariant 8).
+import type { Key } from "./i18n.ts";
 import type { GateState, Highlight, JobState, Locator } from "./types.ts";
 
 export type Family = "name" | "date" | "id" | "place" | "contact" | "other";
@@ -60,6 +61,13 @@ export const GATE: Record<GateState, { label: string; tone: "ok" | "warn" | "sto
   BLOCK: { label: "Can't be shared yet", tone: "stop" },
 };
 
+/** Dictionary key of the state label (src/i18n.ts), for the translated screens. */
+export function stateKey(state: JobState | "DISCARDED", gate: GateState): Key {
+  if (state === "BLOCKED" || state === "APPROVED" || state === "EXPORTED" || state === "DISCARDED") return `state.${state}`;
+  if (gate === "BLOCK") return "state.BLOCKED";
+  return gate === "PASS" ? "state.READY" : "state.NEEDS_REVIEW";
+}
+
 export function stateLabel(state: JobState, gate: GateState): string {
   if (state === "BLOCKED") return GATE.BLOCK.label;
   if (state === "APPROVED") return "Approved";
@@ -114,6 +122,8 @@ export function locatorLabel(loc: Locator): string {
       return loc.page ? `Page ${loc.page}` : "";
     case "csv_cell":
       return `Row ${(loc.row ?? 0) + 1}`;
+    case "xlsx_cell":
+      return `Sheet ${(loc.table ?? 0) + 1}, row ${(loc.row ?? 0) + 1}`;
     case "metadata":
       return loc.field ? `Document property: ${loc.field}` : "Document property";
     case "docx_part": {

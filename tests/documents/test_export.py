@@ -23,7 +23,8 @@ def test_r5_3_neutral_name_format_and_limits():
     assert re.fullmatch(r"deidentified_\d{4}-\d{2}-\d{2}_0042\.csv", neutral_name(42, "csv"))
     assert neutral_name(3, "docx", date(2026, 11, 24)) == "deidentified_2026-11-24_0003.docx"
     assert neutral_name(4, "pdf", date(2026, 11, 24)) == "deidentified_2026-11-24_0004.pdf"
-    for number, extension in ((0, "md"), (10000, "md"), (1, "xlsx"), (1, "../x"), (True, "md"), ("1", "md")):
+    assert neutral_name(5, "xlsx", date(2026, 11, 25)) == "deidentified_2026-11-25_0005.xlsx"
+    for number, extension in ((0, "md"), (10000, "md"), (1, "exe"), (1, "../x"), (True, "md"), ("1", "md")):
         with pytest.raises(ValueError):
             neutral_name(number, extension)
 

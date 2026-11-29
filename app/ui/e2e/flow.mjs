@@ -148,7 +148,7 @@ try {
   await page.getByText(/clipboard history/).waitFor();
 
   // R7.2, R7.3 Restore names needs the PIN.
-  const nav = page.locator("nav.nav");
+  const nav = page.locator("aside.sidebar");
   const restore = async (pin) => {
     await page.getByLabel("PIN").fill(pin);
     await page.locator(".restore").getByRole("button", { name: "Restore names" }).click();
@@ -178,8 +178,8 @@ try {
   await page.getByLabel("New PIN (6 or more characters)").fill(NEW_PIN);
   await page.getByRole("button", { name: "Change PIN" }).click();
   await page.getByText("Your PIN was changed.").waitFor();
-  await page.getByLabel("Days").fill("90");
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByLabel("Days", { exact: true }).fill("90");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByText("Records are now kept for 90 days.").waitFor();
   const deleteCard = page.locator(".card", { hasText: "Delete one patient's records" });
   await deleteCard.getByLabel("Patient code").fill(patient[0]);
@@ -221,17 +221,71 @@ try {
   await page.getByRole("button", { name: "Unlock" }).click();
   await page.getByText("Drop a file here").waitFor();
 
+  // Contract 0.4.0: pasted text goes through the same check, and is recorded as pasted.
+  await nav.getByRole("button", { name: "New file" }).click();
+  await page.getByRole("tab", { name: "Paste text" }).click();
+  await page.getByLabel("Paste the clinical text").fill("Patient: Rosa Delgado  MRN: 7731904\nSeen for gout.\n");
+  await page.getByRole("button", { name: "Check this text" }).click();
+  await page.locator(".review .badge").waitFor();
+  await page.locator(".cell.red").first().waitFor();
+  const pasted = await page.locator(".cell.red").allTextContents();
+  assert.ok(!pasted.join(" ").includes("Delgado") && !pasted.join(" ").includes("7731904"), "pasted text is checked");
+  await shot(page, "pasted");
+
+  // History: facts only, filters, details and the audit report (D-27).
+  await nav.getByRole("button", { name: "History" }).click();
+  await page.locator("table.data tbody tr").first().waitFor();
+  const historyText = await page.locator(".page").innerText();
+  for (const value of [...SEEDED, "Delgado", "7731904", "Rosa"]) assert.ok(!historyText.includes(value), `history hides ${value}`);
+  assert.ok(historyText.includes("Pasted text") && historyText.includes("Downloaded"), "pasted and downloaded tasks listed");
+  await page.getByLabel("State").selectOption("EXPORTED");
+  await page.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 1);
+  const [auditFile] = await Promise.all([page.waitForEvent("download"),
+    page.getByRole("button", { name: "Export audit report" }).click()]);
+  assert.match(auditFile.suggestedFilename(), /^audit_\d{4}-\d{2}-\d{2}_\d{4}\.json$/);
+  const audit = JSON.parse(readFileSync(await auditFile.path(), "utf-8"));
+  assert.equal(audit.task.state, "EXPORTED");
+  for (const value of SEEDED) assert.ok(!JSON.stringify(audit).includes(value), `audit report hides ${value}`);
+  await page.getByLabel("State").selectOption("");
+  await page.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length >= 2);
+  await shot(page, "history");
+
+  // Test lab: synthetic notes only; nothing enters the history.
+  const tasksBefore = await page.locator("table.data tbody tr").count();
+  await nav.getByRole("button", { name: "Test lab" }).click();
+  await page.getByLabel("How many").selectOption("8");
+  await page.getByRole("button", { name: "Run the test" }).click();
+  await page.locator(".tile.strong .value").waitFor({ timeout: 120_000 });
+  assert.match(await page.locator(".tile.strong .value").innerText(), /^\d{1,3}\.\d%$/);
+  await shot(page, "testlab");
+  await nav.getByRole("button", { name: "History" }).click();
+  await page.locator("table.data tbody tr").first().waitFor();
+  assert.equal(await page.locator("table.data tbody tr").count(), tasksBefore, "the Test lab adds no history");
+
+  // Workstation settings: the interface language changes at once, and back.
+  await nav.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("radio", { name: "简体中文" }).click();
+  await nav.getByRole("button", { name: "历史记录" }).waitFor();
+  await shot(page, "chinese");
+  await page.getByRole("radio", { name: "English" }).click();
+  await nav.getByRole("button", { name: "History" }).waitFor();
+  // Keyboard: Ctrl+1 opens New file.
+  await page.keyboard.press("Control+1");
+  await page.getByText("Drop a file here").waitFor();
+
   // Discard an open file.
+  const openBefore = await page.locator(".recent .item").count();
   await page.locator(".recent .item").first().click();
   await page.getByRole("button", { name: "Discard this file" }).click();
   await page.getByText("Drop a file here").waitFor();
-  assert.equal(await page.locator(".recent .item").count(), 0, "the discarded file is gone");
+  assert.equal(await page.locator(".recent .item").count(), openBefore - 1, "the discarded file is gone");
 
   assert.deepEqual(errors, [], "no errors in the page");
   const expected = new Set(["403 /v1/restore", "403 /v1/vault/unlock", "423 /v1/vault/unlock", "403 /v1/vault/recover"]);
   assert.deepEqual(refused.filter((r) => !expected.has(r)), [], "only the deliberate wrong PINs were refused");
   console.log("e2e flow passed: setup, review, keep is final, keep/remove, add missed, report, approve, download with header, " +
-    "report PDF, copy, restore, lock/unlock, PIN lock, settings, delete patient, recovery, discard");
+    "report PDF, copy, restore, lock/unlock, PIN lock, settings, delete patient, recovery, pasted text, history, " +
+    "audit report, test lab, language, shortcuts, discard");
 } finally {
   await browser.close();
   child.kill();

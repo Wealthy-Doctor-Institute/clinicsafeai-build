@@ -60,6 +60,9 @@ def find_iscc(given: str | None) -> str:
     raise SystemExit("Inno Setup 6 not found. Install it (choco install innosetup) or pass --iscc <path to ISCC.exe>.")
 
 
+MAX_FILE_BYTES = 2_000_000_000            # under GitHub's 2 GiB limit for one release file
+
+
 def windows(iscc: str, ver: str) -> list[Path]:
     app = DIST / "ClinicSafeAI"
     if not (app / "ClinicSafeAI.exe").is_file():
@@ -77,6 +80,8 @@ def windows(iscc: str, ver: str) -> list[Path]:
     files = sorted(OUT.glob("ClinicSafeAI-Setup-*"))
     if not any(f.suffix.lower() == ".exe" for f in files):
         raise SystemExit("Inno Setup did not write the installer.")
+    if any(f.stat().st_size > MAX_FILE_BYTES for f in files):
+        raise SystemExit("A setup part is over 2 GB, which a GitHub release cannot hold.")
     return files
 
 
@@ -97,10 +102,23 @@ def macos(ver: str) -> list[Path]:
     OUT.mkdir(parents=True, exist_ok=True)
     dmg = OUT / f"ClinicSafeAI-{ver}.dmg"
     dmg.unlink(missing_ok=True)
+    # LZMA (ULMO, macOS 10.15 and later; the app needs macOS 12) packs the models tighter than zlib.
     subprocess.run(["hdiutil", "create", "-volname", "ClinicSafeAI", "-srcfolder", str(stage), "-fs", "HFS+",
-                    "-format", "UDZO", "-imagekey", "zlib-level=9", "-ov", str(dmg)], check=True)
+                    "-format", "ULMO", "-ov", str(dmg)], check=True)
     shutil.rmtree(stage, ignore_errors=True)
-    return [dmg]
+    if dmg.stat().st_size <= MAX_FILE_BYTES:
+        return [dmg]
+    # Like the Windows .bin parts: GitHub release files are limited to 2 GiB, so a larger image is
+    # split into ClinicSafeAI-<v>.dmg plus .002.dmgpart parts, which macOS opens together from one
+    # folder (double-click the .dmg).
+    whole = dmg.with_name(dmg.stem + "-whole.dmg")
+    dmg.rename(whole)
+    subprocess.run(["hdiutil", "segment", "-o", str(OUT / dmg.stem), "-segmentSize", "1900m", str(whole)], check=True)
+    whole.unlink()
+    parts = sorted(OUT.glob(f"{dmg.stem}*.dmg*"))
+    if dmg not in parts or any(p.stat().st_size > MAX_FILE_BYTES for p in parts):
+        raise SystemExit("The disk image could not be split into parts under 2 GB.")
+    return parts
 
 
 def main(argv=None) -> int:

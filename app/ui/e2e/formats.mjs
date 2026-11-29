@@ -23,6 +23,8 @@ const EXPECT = {
   "note_scan_text_layer.pdf": { state: "review", format: "txt", warning: true },
   "note_outlined.pdf": { state: "blocked" },
   "referral_letter.txt": { state: "review", format: "txt" },
+  "patients.xlsx": { state: "review", format: "xlsx", hidden: true, warning: true },
+  "patients_macros.xlsx": { state: "blocked" },
 };
 
 const dir = mkdtempSync(join(tmpdir(), "csa-fixtures-"));
@@ -45,7 +47,7 @@ try {
 
   for (const name of files) {
     const expect = EXPECT[name];
-    await page.locator("nav.nav").getByRole("button", { name: "Files" }).click();
+    await page.locator("aside.sidebar").getByRole("button", { name: "New file" }).click();
     await page.getByText("Drop a file here").waitFor();
     await page.setInputFiles("input[type=file]", join(dir, name));
     const badge = page.locator(".review .badge");
@@ -91,8 +93,8 @@ try {
     const [download] = await Promise.all([page.waitForEvent("download"),
       page.getByRole("button", { name: "Download for AI" }).click()]);
     assert.match(download.suggestedFilename(), new RegExp(`^deidentified_\\d{4}-\\d{2}-\\d{2}_\\d{4}\\.${expect.format}$`));
-    // Word and PDF downloads (D-25) are read back with the upload adapters, as the re-scan does.
-    const content = ["docx", "pdf"].includes(expect.format)
+    // Word, PDF and Excel downloads (D-25) are read back with the upload adapters, as the re-scan does.
+    const content = ["docx", "pdf", "xlsx"].includes(expect.format)
       ? execFileSync(python, [join("tests", "e2e", "read_download.py"), await download.path(), expect.format], { cwd: root }).toString("utf-8")
       : readFileSync(await download.path(), "utf-8");
     const left = gold[name].filter((g) => content.includes(g.value));
@@ -100,6 +102,9 @@ try {
     if (name === "referral_letter.txt") {
       // Safe Harbor B: the first three digits stay, and the final check lets them through.
       assert.ok(content.includes(`${zip3}**`), "three-digit ZIP kept in the download");
+    }
+    if (name === "patients.xlsx") {
+      assert.ok(content.includes("Rheumatoid arthritis") && content.includes("Diagnosis"), "clinical cells and headers kept");
     }
     if (name === "patients.csv") {
       const lines = content.trim().split(/\r?\n/);

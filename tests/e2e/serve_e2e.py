@@ -58,8 +58,16 @@ with tempfile.TemporaryDirectory() as tmp:
         engine = ClinicPrivacyEngine(vault=access, engines=("rules",), verify_engines=())
     also_report(engine, args.second_check)
     token = new_token()
+    options = {} if args.models else {"engines": ("rules",), "verify_engines": ()}
+    from app.engine.workspace import HistoryStore, PreferencesStore  # noqa: E402
+
+    preferences = PreferencesStore(Path(tmp) / "preferences.json")
+    history = HistoryStore(Path(tmp) / "history.json",
+                           retention_days=lambda: preferences.get()["history_retention_days"])
     app = create_app(engine=engine, vault=access, registry=default_registry(), token=token, vault_access=access,
-                     models_verified=models.all_verified if args.models else (lambda: False), ui_dir=UI_DIST)
+                     models_verified=models.all_verified if args.models else (lambda: False), ui_dir=UI_DIST,
+                     history=history, preferences=preferences,
+                     lab_engine=lambda: ClinicPrivacyEngine(vault=None, **options))
     try:
         serve(app, token, ui=True, open_browser=False)
     finally:

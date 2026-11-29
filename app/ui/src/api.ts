@@ -3,7 +3,10 @@
 // in sessionStorage (this tab only) so a reload keeps working; it is not patient data.
 // Responses marked x-contains-phi (/view, /restore) are held in component state only: never in
 // storage, logs or caches.
-import type { DeletedCounts, Health, Job, Problem, Report, RestoreResult, UnitView, VaultStatus } from "./types.ts";
+import type {
+  DeletedCounts, Health, HistoryRecord, Job, Preferences, Problem, Report, RestoreResult, TestLabRun, UnitView,
+  VaultStatus,
+} from "./types.ts";
 
 const KEY = "clinicsafeai.token";
 let token: string | null = null;
@@ -82,21 +85,50 @@ const download = async (res: Response, fallback: string) => {
   return { name, blob: await res.blob() };
 };
 
-/** Save bytes from the engine under the engine's neutral name. */
-export function saveFile(name: string, blob: Blob) {
+interface NativeBridge {
+  save_file: (name: string, base64: string) => Promise<{ saved: boolean; error?: string }>;
+}
+
+/** The desktop window (app/launcher/native.py) offers a "Save as" dialog of the system; a browser
+ * tab downloads to its usual folder. The bytes are the approved, re-checked download only. */
+function nativeBridge(): NativeBridge | null {
+  const bridge = (window as unknown as { pywebview?: { api?: Partial<NativeBridge> } }).pywebview?.api;
+  return bridge && typeof bridge.save_file === "function" ? (bridge as NativeBridge) : null;
+}
+
+export const inDesktopWindow = () => nativeBridge() !== null;
+
+async function toBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** Save bytes from the engine under the engine's neutral name. Resolves false if the physician
+ * closed the save dialog without saving. */
+export async function saveFile(name: string, blob: Blob): Promise<boolean> {
+  const bridge = nativeBridge();
+  if (bridge) {
+    const answer = await bridge.save_file(name, await toBase64(blob));
+    if (answer.error) throw new ApiError("The file could not be saved there. Please choose another folder.", "save_failed", 0);
+    return answer.saved;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
   a.click();
   URL.revokeObjectURL(url);
+  return true;
 }
 
 export const api = {
   health: () => json<Health>("/health"),
-  upload: (file: File) => {
+  upload: (file: File, origin: "file" | "paste" = "file") => {
     const form = new FormData();
     form.append("file", file);
+    form.append("origin", origin);
     return json<Job>("/jobs", { method: "POST", body: form });
   },
   job: (id: string) => json<Job>(`/jobs/${encodeURIComponent(id)}`),
@@ -117,6 +149,26 @@ export const api = {
   report: (id: string) => json<Report>(`/jobs/${encodeURIComponent(id)}/report`),
   reportPdf: async (id: string) => download(await call(`/jobs/${encodeURIComponent(id)}/report.pdf`), "report.pdf"),
   restore: (text: string, pin: string) => post<RestoreResult>("/restore", { text, pin }),
+  history: {
+    list: (state?: string, q?: string) => {
+      const params = new URLSearchParams();
+      if (state) params.set("state", state);
+      if (q) params.set("q", q);
+      const query = params.toString();
+      return json<{ items: HistoryRecord[]; retention_days: number }>(`/history${query ? `?${query}` : ""}`);
+    },
+    clear: () => send<{ deleted: number }>("DELETE", "/history"),
+    audit: async (taskId: string) => download(await call(`/history/${encodeURIComponent(taskId)}/audit`), "audit.json"),
+  },
+  preferences: {
+    get: () => json<Preferences>("/preferences"),
+    put: (changes: Partial<Preferences>) => send<Preferences>("PUT", "/preferences", changes),
+  },
+  testlab: {
+    start: (corpus: "original" | "holdout", notes: number) => post<TestLabRun>("/testlab/runs", { corpus, notes }),
+    get: (runId: string) => json<TestLabRun>(`/testlab/runs/${encodeURIComponent(runId)}`),
+    sample: (corpus: "original" | "holdout" = "holdout") => post<{ text: string }>("/testlab/sample", { corpus }),
+  },
   vault: {
     status: () => json<VaultStatus>("/vault"),
     setup: (pin: string, retentionDays: number) =>

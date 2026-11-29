@@ -79,12 +79,12 @@ flowchart TB
 
 | # | Step | Component (owner) | Function | File | Status | Input -> Output | Depends on |
 |---|---|---|---|---|---|---|---|
-| 0 | Start the app | Launcher and engine service (Dev 3) | `app.launcher.core.main` -> `app.engine.desktop.build`: `check_disk` (R1.6), `key_store`, models verified and loaded (`warm_up`), `Desktop.start` on 127.0.0.1 | `app/launcher/core.py`, `window.py`; `app/engine/desktop.py`, `disk.py` | Done (one-click launcher; Tauri shell M5) | double-click -> browser at `127.0.0.1:<port>/#token=` | `deid/models.py`, `deid/vault/access.py` |
-| 1 | Drop or pick a file | UI (Dev 3) | `Home` upload | `app/ui/src/screens/Home.tsx` | Done (M4) | file -> multipart request | `openapi.yaml` client |
+| 0 | Start the app | Launcher and engine service (Dev 3) | `app.launcher.core.main` -> `native.run_native` (app window, D-27; fallback `window.run_window` and the browser) -> `app.engine.desktop.build`: `check_disk` (R1.6), `key_store`, models verified and loaded (`warm_up`), `HistoryStore`, `PreferencesStore`, `Desktop.start` on 127.0.0.1 | `app/launcher/core.py`, `native.py`, `window.py`; `app/engine/desktop.py`, `disk.py` | Done (app window, D-27) | double-click -> app window at `127.0.0.1:<port>/#token=` | `deid/models.py`, `deid/vault/access.py`, pywebview |
+| 1 | Drop, pick or paste | UI (Dev 3) | `Home` upload; pasted text sent as `pasted.txt` with `origin=paste` | `app/ui/src/screens/Home.tsx` | Done (M4; paste in 0.4.0) | file or text -> multipart request | `openapi.yaml` client |
 | 2 | Create job | Engine service (Dev 3) | `create_job()` route `POST /jobs` | `app/engine/main.py` | Existing (M1) | bytes -> `Job` (DRAFT) | `jobs.py`, `registry.py`, `deid/audit.py` |
 | 3 | Track job state | Engine service (Dev 3) | `JobStore.create/get/transition()` | `app/engine/jobs.py` | Existing (M1) | job id -> state | `contracts.jobs.can_transition` |
 | 4 | Choose adapter | Engine service (Dev 3) | `adapter_for(source_type)` | `app/engine/registry.py` | Existing (M1) | extension -> `DocumentAdapter` | `documents/*_adapter.py` |
-| 5 | Parse file | Documents (Dev 2) | `TxtAdapter.read`, `CsvAdapter.read`, `DocxAdapter.read`, `PdfAdapter.read` | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Existing (M2) | bytes -> `CanonicalDocument` | `contracts.document`; `documents/_text.py` `decode()`; standard library (`zipfile`, `xml.etree`) for DOCX; pdfminer.six for PDF |
+| 5 | Parse file | Documents (Dev 2) | `TxtAdapter.read`, `CsvAdapter.read`, `DocxAdapter.read`, `PdfAdapter.read`, `XlsxAdapter.read` | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py`, `xlsx_adapter.py` | Existing (M2; Excel in 0.4.0, D-30) | bytes -> `CanonicalDocument` | `contracts.document`; `documents/_text.py` `decode()`; standard library (`zipfile`, `xml.etree`) for DOCX; pdfminer.six for PDF |
 | 6 | Inventory hidden content | Documents (Dev 2) | `Inventory`, `collect_hidden()`, `unsupported_parts()`, `classify_docx_part()` | `documents/inventory.py` | Existing (M2) | parsed file -> hidden units, `unsupported` list | adapters |
 | 7 | Validate document | Shared | `CanonicalDocument.validate()` | `contracts/document.py` | Existing | document -> problems list | none |
 | 8 | Process document | Privacy engine (Dev 1) | `ClinicPrivacyEngine.process_document()` | `deid/engine.py` | Existing (M1) | `CanonicalDocument` -> `DocumentResult` | `pipeline.py`, `transform.py`, `vault/`, `contracts.findings` |
@@ -104,15 +104,18 @@ flowchart TB
 | 21 | Build report | Privacy engine (Dev 1) | `build_report(doc, result, ...)`, `load_benchmark(version)` | `deid/report.py` | Done (M4) | result -> report dict (summary or detailed) | `report.schema.json`, `benchmark/<version>.json` |
 | 22 | Render report | UI (Dev 3) | `ReportView`; summary PDF (`render`) | `app/ui/src/components/ReportView.tsx`; `app/engine/report_pdf.py` | Done (M4; HTML export not yet) | report dict -> screen, PDF, HTML | report schema |
 | 23 | Approve | Engine service (Dev 3) | `approve()` route | `app/engine/main.py` | Existing (M1) | attestation -> APPROVED or 409 | `jobs.py`, gate |
-| 24 | Write download | Documents (Dev 2) | `DocumentWriter.write` (chooses `TextWriter`, `MarkdownWriter`, `CsvWriter`, `DocxWriter` or `PdfWriter`; D-25); `neutral_name()` | `documents/export.py` | Existing (M2) | `DocumentResult.redacted_units` -> bytes, file name | `contracts.interfaces.ExportWriter` |
-| 25 | Re-scan download | Privacy engine (Dev 1) | `PrivacyEngine.rescan_export(data, result)`; Word and PDF read back first by `EngineService._written_text` | `deid/engine.py`, `app/engine/service.py` | Existing (M1), D-25 | text of the download -> findings (must be empty; text the reviewer kept is permitted) | `pipeline.py` `residual()` |
+| 24 | Write download | Documents (Dev 2) | `DocumentWriter.write` (chooses `TextWriter`, `MarkdownWriter`, `CsvWriter`, `DocxWriter`, `PdfWriter` or `XlsxWriter`; D-25, D-30); `neutral_name()` | `documents/export.py` | Existing (M2) | `DocumentResult.redacted_units` -> bytes, file name | `contracts.interfaces.ExportWriter` |
+| 25 | Re-scan download | Privacy engine (Dev 1) | `PrivacyEngine.rescan_export(data, result)`; Word, PDF and Excel read back first by `EngineService._written_text` | `deid/engine.py`, `app/engine/service.py` | Existing (M1), D-25 | text of the download -> findings (must be empty; text the reviewer kept is permitted) | `pipeline.py` `residual()` |
 | 26 | Return file | Engine service (Dev 3) | `export()` route | `app/engine/main.py` | Existing (M1) | bytes -> HTTP download, job EXPORTED | `jobs.py`, `audit.py` |
 | 27 | Restore names | UI + engine (Dev 3) -> vault (Dev 1) | `Restore`; `restore()` route -> `VaultAccess.check_pin()`, `TokenVault.restore()` | `app/ui/src/screens/Restore.tsx`; `app/engine/service.py`; `deid/vault/access.py` | Done (desktop PIN); role check M5 | text with tokens -> text with names | `contracts.VaultAccess` |
 | 27a | Set up, unlock, lock, recover the vault; PIN, retention, delete a patient | UI + engine (Dev 3) -> vault (Dev 1) | `Setup`, `Unlock`, `Settings`; `/v1/vault/*` routes -> `DesktopVault` | `app/ui/src/screens/Vault.tsx`; `app/engine/main.py`, `service.py`; `deid/vault/access.py` | Done (contract 0.2.0) | PIN, passphrase, days, patient code -> vault state | `contracts.VaultAccess`, `VAULT_ERROR_STATUS` |
 | 28 | Authenticate | Engine service (Dev 3) | `authorized()`, `new_token()` (desktop), `require_session()` (server) | `app/engine/auth.py` | Desktop token existing (M1); sessions planned M5 | request -> user or 401 | `deid/security.py` (`Principal`, `authorize`) |
 | 29 | Settings and model integrity | Privacy engine (Dev 1) | `load_settings()`, `validate()`; OpenMed manifest check | `deid/security.py`; `deid/recognizers.py`; `scripts/fetch_models.py` | Existing | environment -> `Settings`; model files -> verified or refused | bundled models |
 | 30 | Benchmark | Privacy engine (Dev 1) | `run_benchmark()`, `evaluate()` | `deid/evaluate.py`, `deid/synth.py`, `deid/cli.py` | Existing | synthetic corpus -> `benchmark/<version>.json` | detectors |
-| 31 | Desktop shell | Desktop (Dev 3) | Tauri sidecar launch, port and token handshake | `app/desktop/src-tauri/` | Planned M5 | app start -> engine on 127.0.0.1 | frozen engine (`app/packaging/`) |
+| 31 | Desktop shell | Desktop (Dev 3) | `native.run_native`: pywebview window, private mode, `Bridge.save_file` (system "Save as", neutral names only) | `app/launcher/native.py` | Done (D-27; replaces the Tauri plan) | app start -> engine on 127.0.0.1 in a window | PyInstaller build (`app/launcher/clinicsafeai.spec`) |
+| 32 | History | Engine service (Dev 3) | `HistoryStore.start/update/discard/list/clear`, `history_audit()`; routes `/history`, `/history/{task_id}/audit` | `app/engine/workspace.py`, `service.py`, `main.py`; `app/ui/src/screens/History.tsx` | Done (0.4.0, D-27) | job events -> fixed-shape records (no content) -> table, audit JSON | `contracts.validate_history_record` |
+| 33 | Preferences | Engine service + UI (Dev 3) | `PreferencesStore.get/update`; routes `/preferences`; `Workstation`, `I18n` | `app/engine/workspace.py`; `app/ui/src/screens/Workstation.tsx`, `src/i18n.ts` | Done (0.4.0, D-27) | settings -> `preferences.json` next to the vault | `contracts.validate_preferences` |
+| 34 | Test lab | Engine service (Dev 3) -> engine (Dev 1) | `TestLab.start/get`, `score_note`, `sample_text`; routes `/testlab/*` | `app/engine/testlab.py`; `app/ui/src/screens/TestLab.tsx` | Done (0.4.0, D-29) | synthetic notes -> scores (in-memory vault per run) | `deid/synth.py`, `deid/synth_holdout.py`, `deid/evaluate.scored_span` |
 
 ## 3. File dependency graph
 
@@ -278,6 +281,10 @@ sequenceDiagram
 | `deid/names.py` | Dev 1 | Done | `NameIndex`, `name_key`, `promotable`, `relative_context`, `labelled_context` | `deid/pipeline.py`, `deid/engine.py` |
 | `documents/txt_adapter.py`, `csv_adapter.py`, `docx_adapter.py`, `pdf_adapter.py` | Dev 2 | Existing (M2) | `<Format>Adapter.read` | `app/engine/registry.py` |
 | `documents/inventory.py` | Dev 2 | Existing (M2) | `Inventory`, `collect_hidden`, `unsupported_parts` | adapters |
+| `documents/xlsx_adapter.py` | Dev 2 | New (0.4.0, D-30) | `XlsxAdapter.read`, `classify_part`, `serial_to_text` | `app/engine/registry.py` |
+| `deid/synth_holdout.py`, `benchmark/compare_baseline.py` | Dev 1 | New (D-28) | `HoldoutCorpus.generate`; baseline and our scores on the same notes | Test lab, benchmark |
+| `app/engine/workspace.py`, `app/engine/testlab.py` | Dev 3 | New (0.4.0, D-27, D-29) | `HistoryStore`, `PreferencesStore`, `counts`; `TestLab`, `score_note`, `sample_text` | `service.py`, `desktop.py` |
+| `app/launcher/native.py` | Dev 3 | New (D-27) | `run_native`, `Bridge.save_file`, `available` | `app/launcher/core.py` |
 | `documents/export.py` | Dev 2 | Existing (M2), D-25 | `DocumentWriter`, `MarkdownWriter`, `TextWriter`, `CsvWriter`, `DocxWriter`, `PdfWriter`, `neutral_name` | `app/engine/main.py` `default_registry()`, `app/engine/jobs.py` |
 | `app/engine/main.py` | Dev 3 | Existing (M1) | `create_app`, `serve`, `run`; routes in `openapi.yaml` (Starlette) | UI, desktop shell |
 | `app/engine/service.py` | Dev 3 | Existing (M1) | `EngineService` (upload, view, review, approve, export, restore), `Problem`, `PROBLEMS` | `main.py` |
@@ -289,5 +296,5 @@ sequenceDiagram
 | `app/ui/` | Dev 3 | Done (M4 screens; desktop shell M5) | `App`, `Home`, `Review`, `Restore`, `Help`, `Setup`, `Unlock`, `Settings`, `ReportView`, `api.ts` | served by `main.py` with `--ui` |
 | `app/engine/report_render.py` | Dev 3 | Planned M4 | summary PDF and HTML | `main.py` |
 | `app/ui/` | Dev 3 | Planned M4 | `Home`, `Review`, `Restore`, `Help`, `ReportPanel` | physician |
-| `app/desktop/src-tauri/` | Dev 3 | Planned M5 | sidecar launch | installer |
+| `app/desktop/src-tauri/` | Dev 3 | Replaced by `app/launcher/native.py` (D-27) | | |
 | `streamlit_app.py`, `Dockerfile`, `infra/` | Legacy | Existing | Azure prototype (decision D-6) | not part of phase 1 |
