@@ -30,7 +30,14 @@ import time
 from pathlib import Path
 
 from app.engine.desktop import StartError
-from app.launcher.core import APP_NAME, prepare
+from app.launcher.core import APP_NAME
+from app.launcher.engine_process import EngineProcess
+
+
+def prepare(rules_only: bool = False, status=lambda message: None) -> EngineProcess:
+    """The engine for the window, in a process of its own (app/launcher/engine_process.py, D-40):
+    this process shows the window and never loads the detectors."""
+    return EngineProcess(rules_only=rules_only, status=status)
 
 # The only names the engine gives a download, a report, an audit report or a restored file (invariant 9).
 NEUTRAL_NAME = re.compile(r"(?:deidentified|report|audit|restored)_\d{4}-\d{2}-\d{2}_\d{4}"
@@ -192,10 +199,15 @@ def run_native(rules_only: bool = False, close_after: float | None = None, self_
     bridge.window = window
     state = {"desk": None, "code": 0, "checks": []}
 
+    stopping = threading.Lock()
+
     def stop_engine() -> None:
-        desk, state["desk"] = state["desk"], None
-        if desk is not None:
-            desk.stop()                                  # stops serving and locks the vault
+        # Called when the window closes and again when the window library returns: the second
+        # call waits for the first, so the app ends only after the engine has locked the vault.
+        with stopping:
+            desk, state["desk"] = state["desk"], None
+            if desk is not None:
+                desk.stop()                              # the engine stops serving and locks the vault
 
     window.events.closed += stop_engine
     window.events.loaded += lambda: _run(window, BRIDGE_SCRIPT)   # every page: see BRIDGE_SCRIPT

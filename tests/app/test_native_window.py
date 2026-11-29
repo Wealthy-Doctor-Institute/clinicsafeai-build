@@ -361,3 +361,21 @@ def test_d40_the_app_ends_once_its_window_has_closed(monkeypatch):
     monkeypatch.setattr(entry.os, "_exit", lambda code: ended.append(code))
     entry.start()
     assert ended == [3]
+
+
+def test_d40_the_window_waits_for_the_engine_to_stop_before_it_returns(fake_webview, monkeypatch):
+    """The engine runs in its own process (D-40): when the window closes, the app ends only after
+    the engine has stopped and locked the vault, even when two stops race."""
+    import threading
+    import time
+
+    stopped = threading.Event()
+
+    class SlowDesk(FakeDesk):
+        def stop(self):
+            time.sleep(0.3)
+            stopped.set()
+
+    monkeypatch.setattr(native, "prepare", lambda rules_only, status: SlowDesk())
+    assert native.run_native() == 0
+    assert stopped.is_set()

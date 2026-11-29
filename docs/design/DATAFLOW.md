@@ -293,6 +293,7 @@ sequenceDiagram
 | `app/engine/workspace.py`, `app/engine/testlab.py` | Dev 3 | New (0.4.0, D-35, D-37) | `HistoryStore`, `PreferencesStore`, `counts`; `TestLab`, `score_note`, `sample_text` | `service.py`, `desktop.py` |
 | `app/launcher/native.py` | Dev 3 | New (D-35) | `run_native`, `Bridge.save_file`, `BRIDGE_SCRIPT`, `available` | `app/launcher/core.py` |
 | `app/ui/src/desktop.ts` | Dev 3 | New (D-40) | `saveThroughWindow`, `SAVED_EVENT` | `app/ui/src/api.ts` |
+| `app/launcher/engine_process.py` | Dev 3 | New (D-40) | `EngineProcess.start`, `url`, `stop`; `child_command` (the engine as `--engine-child`, read through a pipe) | `app/launcher/native.py`, `app/launcher/core.py` (`run_engine_child`) |
 | `app/launcher/window_check.py` | Dev 3 | New (D-40) | `run_flow` (a synthetic note through the screen inside the app window, build workflow only) | `app/launcher/native.py` |
 | `app/ui/src/clipboard.ts` | Dev 3 | New (D-40) | `copyText` | `app/ui/src/screens/Review.tsx`, `Restore.tsx` |
 | `documents/pdf_text_writer.py` | Dev 2 | New (D-25, D-40) | `PdfTextWriter.write`, `read_back_pdf_text` | `documents/export.py` |

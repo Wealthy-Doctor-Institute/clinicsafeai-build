@@ -71,6 +71,31 @@ def quiet_streams() -> None:
     for name in ("stdout", "stderr"):
         if getattr(sys, name) is None:
             setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+            _MISSING.add(name)
+
+
+_MISSING: set[str] = set()
+
+
+def _window_pipes():
+    """Standard output and input of the engine child: the pipes the window gave it. Where Python
+    did not open them (a windowed Windows build), they are opened from the process's own handles."""
+    out, inp = sys.stdout, sys.stdin
+    if sys.platform == "win32" and ("stdout" in _MISSING or inp is None):
+        import ctypes
+        import msvcrt
+
+        kernel = ctypes.windll.kernel32
+        kernel.GetStdHandle.restype = ctypes.c_void_p
+        if "stdout" in _MISSING:
+            handle = kernel.GetStdHandle(-11)                  # STD_OUTPUT_HANDLE
+            if handle not in (None, 0, ctypes.c_void_p(-1).value):
+                out = open(msvcrt.open_osfhandle(handle, os.O_WRONLY), "w", encoding="utf-8", buffering=1)
+        if inp is None:
+            handle = kernel.GetStdHandle(-10)                  # STD_INPUT_HANDLE
+            if handle not in (None, 0, ctypes.c_void_p(-1).value):
+                inp = open(msvcrt.open_osfhandle(handle, os.O_RDONLY), "r", encoding="utf-8")
+    return out, inp
 
 
 def prepare(rules_only: bool = False, status=lambda message: None) -> Desktop:
@@ -190,6 +215,9 @@ def _arguments(argv=None) -> argparse.Namespace:
     # Build workflow only (CI=true): with --headless, write the start-up line (port and per-launch
     # token) to FILE, because a windowed Windows build has no console for the end-to-end tests to read.
     parser.add_argument("--handshake-file", metavar="FILE", help=argparse.SUPPRESS)
+    # The app window starts the engine as a second copy of the app (app/launcher/engine_process.py,
+    # D-40): status and the start-up line go to the window through standard output.
+    parser.add_argument("--engine-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--rules-only", action="store_true",
                         help="development only, with DEID_DEV_UNVERIFIED_MODELS=1: rules without the models")
     return parser.parse_args(argv)
@@ -212,6 +240,8 @@ def main(argv=None) -> int:
         except RuntimeError as exc:
             print(f"FAIL native window: the web view did not start ({exc})", file=report)
             return 1
+    if args.engine_child:
+        return run_engine_child(args)
     if args.self_test or args.self_test_vault:
         return run_self_test(args)
     if args.headless:
@@ -225,6 +255,37 @@ def main(argv=None) -> int:
                 pass                                    # no usable web view: the browser launcher below
     from app.launcher.window import run_window
     return run_window(rules_only=args.rules_only, open_browser=not args.no_browser, close_after=args.close_after)
+
+
+def run_engine_child(args) -> int:
+    """The engine for the app window (app/launcher/engine_process.py, D-40). Writes JSON lines to
+    standard output, a pipe only the window reads, then serves until standard input closes, which
+    happens when the window lets go or its process is gone; then it stops and locks the vault."""
+    out, inp = _window_pipes()
+
+    def say(kind: str, value) -> None:
+        out.write(json.dumps({kind: value}) + "\n")
+        out.flush()
+
+    say("clinicsafeai_status", "Starting")                     # before anything is loaded
+    try:
+        desk = prepare(rules_only=args.rules_only, status=lambda message: say("clinicsafeai_status", message))
+        desk.start(out=out, ui=True, open_browser=False)       # the start-up line: port and token
+    except StartError as exc:
+        say("clinicsafeai_error", {"code": exc.code, "message": exc.message})
+        return exc.code
+    except Exception as exc:                                    # noqa: BLE001 - the type only, never a value
+        say("clinicsafeai_error", {"code": 1, "message": "ClinicSafeAI can't start because of an unexpected "
+                                   f"problem ({type(exc).__name__}). Open it again, or ask your IT support."})
+        return 1
+    try:
+        while inp is not None and inp.read(65536):
+            pass                                                # nothing is sent: only the end counts
+    except (OSError, ValueError):
+        pass
+    finally:
+        desk.stop()
+    return 0
 
 
 def run_headless(args) -> int:

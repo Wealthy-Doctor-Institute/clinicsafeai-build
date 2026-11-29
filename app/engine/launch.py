@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Callable
 
 from contracts import CONTRACT_VERSION, VaultError, VaultState
-from deid.vault.access import PIN_MIN
 
 HOST = "127.0.0.1"
 Ask = Callable[[str, bool], str]          # (prompt, secret) -> answer
@@ -65,6 +64,8 @@ def setup(access, ask: Ask = terminal_ask, out=None) -> None:
     out = out if out is not None else sys.stdout
     if access.state() is not VaultState.NOT_SET_UP:
         _stop(_SETUP_ERRORS["vault_exists"])
+    from deid.vault.access import PIN_MIN   # here, not at the top: the app window's process never loads deid (D-40)
+
     pin = ask(f"Choose a PIN ({PIN_MIN} or more characters): ", True)
     if ask("Enter the PIN again: ", True) != pin:
         _stop("The two PINs do not match. Nothing was set up.")
