@@ -210,6 +210,7 @@ def _background(picture: Image.Image, box: tuple[float, float, float, float]) ->
 
 def _write_value(picture: Image.Image, box: tuple[float, float, float, float], value: str, limit: float) -> None:
     """Cover a code and write the stored detail in its place, as large as the code's line."""
+    value = " ".join(value.split())         # a detail found across a line break goes back on one line
     draw = ImageDraw.Draw(picture)
     left, top, right, bottom = box
     height = max(6, int(bottom - top))

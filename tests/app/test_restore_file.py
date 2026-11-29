@@ -159,3 +159,14 @@ def _docx_with(text: str) -> bytes:
                                               f'wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{text}</w:t>'
                                               "</w:r></w:p></w:body></w:document>")
     return out.getvalue()
+
+
+def test_d40_stored_detail_with_a_line_break_is_written_on_one_line():
+    # A detail found across a line break in a PDF ("Example\nTwo Lines") is stored with its break.
+    # Writing it over its code on a page picture must not fail the whole restore (found on Windows).
+    from PIL import Image
+
+    from documents.restore import _write_value
+    page = Image.new("RGB", (400, 60), (255, 255, 255))
+    _write_value(page, (10, 20, 120, 36), "Example\nTwo  Lines\t2026", 390)
+    assert page.getbbox() is not None and any(px != (255, 255, 255) for px in page.getdata())
