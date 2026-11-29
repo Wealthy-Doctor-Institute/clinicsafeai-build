@@ -155,3 +155,17 @@ def test_synthetic_dates_need_no_platform_specific_format():
     assert _strftime(datetime.date(2025, 3, 7), "%-m/%-d/%y") == "3/7/25"
     source = (Path(__file__).resolve().parents[1] / "deid" / "synth.py").read_text(encoding="utf-8")
     assert ".strftime(fmt)" not in source and ".strftime(self.rng" not in source
+
+
+def test_d40_gliner2_end_one_past_the_text_is_trimmed_not_an_error(monkeypatch):
+    # GLiNER2 reports end = len(text) + 1 for an entity that ends the text ("Mon, 7 Dec"
+    # alone on a PDF line; verified against the real model). Anything further out stays an error.
+    from deid.recognizers import Gliner2Recognizer
+    monkeypatch.setattr(Gliner2Recognizer, "load", lambda self: None)
+    rec = Gliner2Recognizer(model_id="fake")
+    text = "Mon, 7 Dec"
+    rec._predict = lambda chunk: iter([(0, len(chunk) + 1, "date", 0.6)])
+    got = rec.analyze(text, entities=None)
+    assert [(r.entity_type, text[r.start:r.end]) for r in got] == [("DATE", "Mon, 7 Dec")]
+    rec._predict = lambda chunk: iter([(0, len(chunk) + 2, "date", 0.6)])
+    assert [r.entity_type for r in rec.analyze(text, entities=None)] == ["DETECTOR_ERROR"]

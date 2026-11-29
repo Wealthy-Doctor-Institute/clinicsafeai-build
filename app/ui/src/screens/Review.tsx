@@ -140,6 +140,14 @@ function selectionInUnit(): Pending | null {
   return { unitId: a.unit, start, end, text: sliceCodePoints(a.text, start, end), at: { left, top } };
 }
 
+/** Shown in place of a part the checks could not finish on: nothing of it is shared (fail closed). */
+export const UNCHECKED = "This part couldn't be checked, so it is hidden.";
+
+/** A part with text whose shared version is empty: the engine withheld it after a checking error. */
+export function unchecked(u: { original: string; redacted: string; hidden?: boolean }): boolean {
+  return u.original.trim() !== "" && u.redacted === "";
+}
+
 export function Review({ jobId, fileName, session, preferredFormat, clipboardWarning = true, onSession, onJob, onClose }: Props) {
   const [job, setJob] = useState<Job | null>(null);
   const [units, setUnits] = useState<UnitView[]>([]);
@@ -354,7 +362,9 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
         {r.label && <div className="marker">{r.label}</div>}
         {r.units.map((u) => (
           <span key={u.unit_id} className={r.units.length > 1 ? "csvcell" : "block"}>
-            <Marked text={u.redacted} highlights={u.highlights_redacted} selected={selected} onPick={pick} />
+            {unchecked(u)
+              ? <span className="unchecked" role="note">{UNCHECKED}</span>
+              : <Marked text={u.redacted} highlights={u.highlights_redacted} selected={selected} onPick={pick} />}
           </span>
         ))}
       </div>
@@ -518,9 +528,10 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
             </div>
           )}
 
-          {toCheck.length > 0 && reviewing && (
+          {toCheck.length > 0 && (reviewing || job.state === "BLOCKED") && (
             <div className="card">
               <h3>Needs your check</h3>
+              {!reviewing && <p className="muted">You can look at these now. You decide on them once the file can be checked in full.</p>}
               <ol className="checklist">
                 {toCheck.map((i) => (
                   <li key={i.finding_id}>

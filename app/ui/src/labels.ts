@@ -105,7 +105,7 @@ export function reasonWording(code: string, n: number): string {
     case "scanned_page":
       return "A page is a scanned picture. Scanned pages can't be checked yet.";
     case "detector_error":
-      return "Something went wrong while checking this file. Please try again or contact support.";
+      return `${n === 1 ? "1 part" : `${n} parts`} of this file couldn't be checked, so ${n === 1 ? "it is" : "they are"} hidden on the right and the file can't be shared. Please add the file again or contact support.`;
     case "export_rescan":
       return "The last download was stopped because the final check found possible identifying information. Read the version to share again and replace anything still identifying.";
     case "timeout":

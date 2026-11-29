@@ -344,6 +344,10 @@ class _ChunkedModelRecognizer(EntityRecognizer):
                         entity_type="DETECTOR_ERROR", start=offset, end=offset, score=1.0,
                         recognition_metadata={"recognizer_name": self.name, "engine": self.engine}))
                     continue
+                if 0 <= s < len(chunk) and e == len(chunk) + 1:
+                    # GLiNER2 places the end of an entity that ends the text one past it
+                    # ("Mon, 7 Dec" alone on a line). Only that one character is trimmed (D-40).
+                    e = len(chunk)
                 if not (0 <= s < e <= len(chunk)):
                     out.append(RecognizerResult(
                         entity_type="DETECTOR_ERROR", start=offset, end=offset, score=1.0,

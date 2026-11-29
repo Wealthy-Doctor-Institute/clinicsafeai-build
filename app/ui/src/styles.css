@@ -414,3 +414,6 @@ button.danger-outline { border-color: #f1c4bf; color: var(--stop); background: v
   .page-pair { grid-template-columns: 1fr; }
   .page-tools { display: none; }
 }
+
+/* A part the checks could not finish on (fail closed): say so instead of leaving a blank. */
+.unchecked { display: inline-block; font-family: var(--sans); font-size: 0.8rem; font-style: italic; color: var(--stop); background: var(--stop-soft); border-left: 3px solid var(--stop); padding: 0.1rem 0.45rem; }
