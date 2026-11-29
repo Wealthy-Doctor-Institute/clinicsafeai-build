@@ -19,6 +19,17 @@ name: installers
 
 on:
   workflow_dispatch:
+    inputs:
+      systems:
+        description: "Which installers to build"
+        type: choice
+        options: [both, macos, windows]
+        default: both
+      delivery:
+        description: "artifact (organization) or release (a personal account: its 500 MB artifact storage cannot hold an installer)"
+        type: choice
+        options: [artifact, release]
+        default: artifact
   push:
     tags: ["v*"]
   pull_request:
@@ -50,8 +61,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.systems == 'macos' && '["macos-latest"]' || inputs.systems == 'windows' && '["windows-latest"]' || '["windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
+    if: github.repository_owner == 'Wealthy-Doctor-Institute' || github.event_name == 'workflow_dispatch'   # a personal mirror runs by hand only
+    permissions:
+      contents: write                     # delivery=release attaches the installer to a draft release
     timeout-minutes: 150
     env:
       CI: "true"
@@ -186,12 +200,27 @@ jobs:
           ls -l dist/installer/
           python -c "import pathlib,sys; big=[p.name for p in pathlib.Path('dist/installer').iterdir() if p.stat().st_size > 2_000_000_000]; sys.exit('over 2 GB: ' + ', '.join(big) if big else 0)"
       - name: Upload the installer
+        if: inputs.delivery != 'release'
         uses: actions/upload-artifact@v4
         with:
           name: ClinicSafeAI-installer-${{ runner.os }}
           path: dist/installer/
           retention-days: 30
           compression-level: 0
+      - name: Attach the installer to a draft release (personal account)
+        if: inputs.delivery == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="installer-${RUNNER_OS}-${GITHUB_RUN_NUMBER}"
+          version=$(python -c "import re; print(re.search(r'__version__ = \"([^\"]+)\"', open('deid/__init__.py').read()).group(1))")
+          cp docs/install/INSTALL.md dist/installer/INSTALL.md
+          (cd dist/installer && shasum -a 256 ClinicSafeAI-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "ClinicSafeAI ${version} for ${RUNNER_OS} (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Built and tested by run ${GITHUB_RUN_ID} from ${GITHUB_SHA}." dist/installer/*
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size)"'
 
   release:
     name: draft release

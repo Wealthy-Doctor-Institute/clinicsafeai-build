@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   pytest:
+    if: github.repository_owner == 'Wealthy-Doctor-Institute' || github.event_name == 'workflow_dispatch'   # a personal mirror runs by hand only
     strategy:
       fail-fast: false
       matrix:

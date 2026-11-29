@@ -23,6 +23,7 @@ env:
 
 jobs:
   browser:
+    if: github.repository_owner == 'Wealthy-Doctor-Institute' || github.event_name == 'workflow_dispatch'   # a personal mirror runs by hand only
     name: browser tests (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -88,6 +89,7 @@ jobs:
         run: npm run e2e
 
   launcher:
+    if: github.repository_owner == 'Wealthy-Doctor-Institute' || github.event_name == 'workflow_dispatch'   # a personal mirror runs by hand only
     name: launcher (${{ matrix.os }})
     permissions:
       contents: read
