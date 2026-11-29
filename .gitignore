@@ -33,3 +33,6 @@ reports/benchmark_run.log
 node_modules/
 ui/dist/
 desktop/src-tauri/target/
+
+# Local build files on a developer PC (scripts, logs, release copies)
+_local_build/

@@ -8,6 +8,7 @@ a pipe, as the desktop shell was specified (spec 4.2). These tests use a stand-i
 what the engine prints; nothing here is patient data.
 """
 
+import io
 import json
 import os
 import subprocess
@@ -149,3 +150,13 @@ def test_d40_the_window_process_never_loads_the_detectors():
     done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.strip() == ""
+
+
+def test_d40_a_replaced_stdout_is_not_treated_as_missing(monkeypatch):
+    # Found on Windows: once quiet_streams() had stood in for a missing stdout, the engine child
+    # kept writing to the process's own handle even after stdout was replaced (a capture, a pipe).
+    monkeypatch.setattr(sys, "stdout", None)
+    core.quiet_streams()
+    assert core._missing("stdout")
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    assert not core._missing("stdout")

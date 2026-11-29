@@ -70,24 +70,31 @@ def quiet_streams() -> None:
     """A windowed build has no console: sys.stdout and sys.stderr are None there."""
     for name in ("stdout", "stderr"):
         if getattr(sys, name) is None:
-            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
-            _MISSING.add(name)
+            stream = open(os.devnull, "w", encoding="utf-8")
+            setattr(sys, name, stream)
+            _PLACEHOLDERS[name] = stream
 
 
-_MISSING: set[str] = set()
+# The stand-ins quiet_streams() put in place. A stream counts as missing only while its stand-in is
+# still the one in use: once anything replaces it (a test's capture, a redirect), that stream is used.
+_PLACEHOLDERS: dict[str, object] = {}
+
+
+def _missing(name: str) -> bool:
+    return name in _PLACEHOLDERS and getattr(sys, name) is _PLACEHOLDERS[name]
 
 
 def _window_pipes():
     """Standard output and input of the engine child: the pipes the window gave it. Where Python
     did not open them (a windowed Windows build), they are opened from the process's own handles."""
     out, inp = sys.stdout, sys.stdin
-    if sys.platform == "win32" and ("stdout" in _MISSING or inp is None):
+    if sys.platform == "win32" and (_missing("stdout") or inp is None):
         import ctypes
         import msvcrt
 
         kernel = ctypes.windll.kernel32
         kernel.GetStdHandle.restype = ctypes.c_void_p
-        if "stdout" in _MISSING:
+        if _missing("stdout"):
             handle = kernel.GetStdHandle(-11)                  # STD_OUTPUT_HANDLE
             if handle not in (None, 0, ctypes.c_void_p(-1).value):
                 out = open(msvcrt.open_osfhandle(handle, os.O_WRONLY), "w", encoding="utf-8", buffering=1)
