@@ -41,7 +41,7 @@ then set up the vault with the demo PIN and keep the recovery passphrase on pape
 | 8 | **Download for AI** in the same format as the file (Word gives Word, PDF gives PDF), or .md with the first line. Open the file | A neutral file name, random codes, re-scanned as it was written |
 | 9 | Copy part of the file, edit a sentence as if it were the AI's answer, open **Restore names**, paste, enter the PIN | The codes turn back into the real names, on this computer only |
 | 10 | Drop **3 Clinic letter with comments.docx**, open **hidden content** | Comments, tracked changes and author names are listed and never exported |
-| 11 | Drop **6 Scanned page (blocked).pdf** | Fail closed: a page it cannot read is never shared. No Approve button |
+| 11 | Drop **6 Scanned page.pdf**, then **7 Word file with an embedded object (blocked).docx** | The scan is read with text recognition and checked like typed text; the embedded object cannot be read, so that file is refused (fail closed): no Approve button |
 | 12 | Drop **4 Patient list.csv** | The header row stays, every cell is checked, columns keep their meaning |
 | 13 | **Settings**: retention, delete one patient's codes; then **Lock**, and **Quit** in the window | Retention and per-patient deletion; quitting locks the vault |
 
