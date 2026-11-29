@@ -45,6 +45,18 @@ jobs:
         with:
           node-version: "22"
       - run: python -m pip install -r requirements-dev.txt
+      - name: Text recognition for pictures and scanned pages (Tesseract 5; D-32, D-40)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            choco install tesseract --version=5.5.0.20241111 -y --no-progress
+            echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
+            "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
+          else
+            brew install tesseract
+            echo "TESSERACT_HOME=$(brew --prefix)" >> "$GITHUB_ENV"
+            "$(brew --prefix)/bin/tesseract" --version
+          fi
       - name: Operating system key store (Credential Manager or Keychain)
         shell: bash
         run: |
@@ -77,6 +89,9 @@ jobs:
 
   launcher:
     name: launcher (${{ matrix.os }})
+    permissions:
+      contents: read
+      id-token: write                 # OIDC sign-in to Azure for Artifact Signing (no stored secret)
     strategy:
       fail-fast: false
       matrix:
@@ -95,6 +110,18 @@ jobs:
         with:
           node-version: "22"
       - run: python -m pip install -r requirements-dev.txt -r requirements-build.txt
+      - name: Text recognition for pictures and scanned pages (Tesseract 5; D-32, D-40)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            choco install tesseract --version=5.5.0.20241111 -y --no-progress
+            echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
+            "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
+          else
+            brew install tesseract
+            echo "TESSERACT_HOME=$(brew --prefix)" >> "$GITHUB_ENV"
+            "$(brew --prefix)/bin/tesseract" --version
+          fi
       - name: Review screen build
         working-directory: app/ui
         run: |
@@ -109,26 +136,75 @@ jobs:
         shell: bash
         run: |
           if [ ! -f models/MANIFEST.json ]; then python scripts/fetch_models.py --out models; fi
-      - name: Build the app with the models next to it (PyInstaller)
-        run: python scripts/build_launcher.py --models models --zip
+      - name: Build the app with the models next to it and text recognition inside (PyInstaller)
+        shell: bash
+        run: python scripts/build_launcher.py --models models --tesseract "$TESSERACT_HOME"
+      # Windows Smart App Control blocks every unsigned .exe, .dll and .pyd (D-28). Files already
+      # signed by their publisher with RSA keep that signature; everything else is signed with the
+      # WDI Artifact Signing certificate profile. Signing runs when the repository variable
+      # ARTIFACT_SIGNING_ENDPOINT is set (see docs/SIGNING.md); without it the build is a test build.
+      - name: List the binaries that need a signature (Windows)
+        if: runner.os == 'Windows'
+        run: python scripts/windows_signing.py list-unsigned --root dist/ClinicSafeAI --catalog dist/unsigned-binaries.txt
+      - name: Sign in to Azure for signing (OIDC, no stored secret)
+        if: runner.os == 'Windows' && vars.ARTIFACT_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the binaries (Artifact Signing, RSA, timestamped)
+        if: runner.os == 'Windows' && vars.ARTIFACT_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-catalog: ${{ github.workspace }}\dist\unsigned-binaries.txt
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+          timeout: 1800
+      - name: Every binary has a signature Smart App Control accepts (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [ -n "${{ vars.ARTIFACT_SIGNING_ENDPOINT }}" ] && [ "${{ github.event_name }}" != "pull_request" ]; then
+            python scripts/windows_signing.py verify --root dist/ClinicSafeAI
+          else
+            echo "::warning::Unsigned test build: Smart App Control will block it. Not for clinics (docs/SIGNING.md)."
+            python scripts/windows_signing.py verify --root dist/ClinicSafeAI --report-only
+          fi
+      - name: Pack the app (after signing)
+        run: python scripts/build_launcher.py --zip-only
       - name: Self-test of the built app, rules only (OS key store, SQLCipher, review screen)
         shell: bash
         env:
           DEID_DEV_UNVERIFIED_MODELS: "1"
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
-        run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-rules" -- --self-test-vault --rules-only
+        run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-rules" -- --self-test-vault --rules-only --require-text-recognition
       - name: Self-test of the built app with the verified models (found next to the app)
         shell: bash
         env:
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
-        run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-models" -- --self-test-vault
+        run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-models" -- --self-test-vault --require-text-recognition
       - name: Launcher window starts and closes (Tk)
         shell: bash
         env:
           DEID_DEV_UNVERIFIED_MODELS: "1"
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
         run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-window" --window -- --rules-only --no-browser --close-after 5
-      - name: App window shows the review screen (WebView2 on Windows, WKWebView on macOS; D-27)
+      - name: App window (WebView2 or WKWebView) shows the screen and saves a download of a synthetic note (D-35, D-40)
         shell: bash
         env:
           DEID_DEV_UNVERIFIED_MODELS: "1"

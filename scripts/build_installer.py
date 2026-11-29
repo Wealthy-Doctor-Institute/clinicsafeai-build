@@ -1,4 +1,4 @@
-"""Build the one-file installer for this system (spec R1.1, R1.4, R1.5; decision D-26).
+"""Build the one-file installer for this system (spec R1.1, R1.4, R1.5; decision D-34).
 
     python scripts/build_launcher.py --models models      # first: the app with its checked models
     python scripts/build_installer.py                      # then: the installer in dist/installer/
@@ -85,6 +85,17 @@ def windows(iscc: str, ver: str) -> list[Path]:
     return files
 
 
+def seal(app: Path) -> None:
+    """Sign the app again after the models went inside it (ad-hoc, no certificate: decision D-4).
+
+    PyInstaller signs the app when it builds it; that signature lists every file inside. A file
+    added afterwards no longer matches the list, and macOS then reports a downloaded app as
+    "damaged" with no way to open it, instead of asking once (Open Anyway, docs/install/INSTALL.md).
+    The check after signing stops the build if the app still does not match its own list."""
+    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", str(app)], check=True)
+
+
 def macos(ver: str) -> list[Path]:
     app = DIST / "ClinicSafeAI.app"
     models = DIST / "models"
@@ -98,6 +109,7 @@ def macos(ver: str) -> list[Path]:
     subprocess.run(["ditto", str(app), str(staged_app)], check=True)          # keeps the bundle's links
     subprocess.run(["ditto", str(models), str(staged_app / "Contents" / "Resources" / "models")], check=True)
     check_models(staged_app / "Contents" / "Resources" / "models")
+    seal(staged_app)
     (stage / "Applications").symlink_to("/Applications")
     OUT.mkdir(parents=True, exist_ok=True)
     dmg = OUT / f"ClinicSafeAI-{ver}.dmg"

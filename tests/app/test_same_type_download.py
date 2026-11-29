@@ -55,34 +55,42 @@ def test_r5_2_d25_word_and_pdf_media_types(client):
         assert media in download.headers["content-type"]
 
 
-def test_r5_5_d25_header_line_on_word_and_pdf(client):
+def test_r5_5_d33_header_line_only_on_text_and_markdown(client):
+    """Word and PDF downloads keep the shape of the source, so they take no header line (D-33)."""
     for make, extension in ((generate.docx_note, "docx"), (generate.pdf_note, "pdf")):
         jid = approved(client, make(), extension)
-        download = client.post(f"/v1/jobs/{jid}/export", json={"format": extension, "header": True})
-        assert download.status_code == 200, download.text
-        first = READERS[extension].read(download.content, "check").units[0].text
-        assert first.startswith("Safe Harbor candidate, ")
+        refused = client.post(f"/v1/jobs/{jid}/export", json={"format": extension, "header": True})
+        assert refused.status_code == 422 and refused.json()["code"] == "header_not_available"
+        with_header = client.post(f"/v1/jobs/{jid}/export", json={"format": "txt", "header": True})
+        assert with_header.status_code == 200 and with_header.text.startswith("Safe Harbor candidate, ")
 
 
-def test_r5_2_d25_a_pdf_that_cannot_be_written_asks_for_another_format(client, monkeypatch):
+def _no_text_recognition(client):
+    """As on a computer without Tesseract: a typed PDF is then written as a plain PDF (D-40)."""
+    client.app.state.service.registry.ocr_available = lambda: False
+
+
+def test_r5_2_d40_a_pdf_that_cannot_be_written_asks_for_another_format(client, monkeypatch):
     from contracts import ExportNotPossible
-    from documents.export import PdfWriter
+    from documents.pdf_text_writer import PdfTextWriter
 
-    def refuse(self, doc, result, fmt="pdf", header=None):
+    def refuse(self, doc, result, fmt="pdf"):
         raise ExportNotPossible("characters the PDF font cannot show")
 
+    _no_text_recognition(client)
     jid = approved(client, generate.pdf_note(), "pdf")
-    monkeypatch.setattr(PdfWriter, "write", refuse)
+    monkeypatch.setattr(PdfTextWriter, "write", refuse)
     refused = client.post(f"/v1/jobs/{jid}/export", json={"format": "pdf"})
     assert refused.status_code == 422 and refused.json()["code"] == "format_not_possible"
     assert client.get(f"/v1/jobs/{jid}").json()["state"] == "APPROVED"          # nothing changed
     assert client.post(f"/v1/jobs/{jid}/export", json={"format": "txt"}).status_code == 200
 
 
-def test_r5_4_d25_a_download_that_cannot_be_read_back_is_not_released(client, monkeypatch):
-    from documents.export import PdfWriter
+def test_r5_4_d40_a_download_that_cannot_be_read_back_is_not_released(client, monkeypatch):
+    from documents.pdf_text_writer import PdfTextWriter
+    _no_text_recognition(client)
     jid = approved(client, generate.pdf_note(), "pdf")
-    monkeypatch.setattr(PdfWriter, "write", lambda self, doc, result, fmt="pdf", header=None: b"%PDF-1.4 broken")
+    monkeypatch.setattr(PdfTextWriter, "write", lambda self, doc, result, fmt="pdf": b"%PDF-1.4 broken")
     stopped = client.post(f"/v1/jobs/{jid}/export", json={"format": "pdf"})
     assert stopped.status_code == 409 and stopped.json()["code"] == "export_blocked"
     assert client.get(f"/v1/jobs/{jid}").json()["state"] == "NEEDS_REVIEW"

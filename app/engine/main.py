@@ -18,6 +18,8 @@ Rules kept in this file:
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
 import json
 import sys
 import threading
@@ -49,8 +51,9 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024          # provisional until the spec sets a
 _FORM_OVERHEAD = 64 * 1024                    # multipart boundaries and part headers
 _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_status", "delete_job": "job_deleted",
            "get_view": "view", "resolve_finding": "decision", "add_finding": "finding_added",
+           "get_page": "page_view", "add_area": "area_added", "remove_area": "area_removed",
            "approve": "approve", "export": "download", "report": "report", "report_pdf": "report",
-           "restore": "restore",
+           "restore": "restore", "restore_file": "restore",
            "get_vault": "vault_status", "vault_setup": "vault_setup", "vault_unlock": "vault_unlock",
            "vault_lock": "vault_lock", "vault_pin": "vault_pin", "vault_recover": "vault_recover",
            "vault_retention": "vault_retention", "delete_patient": "patient_deleted",
@@ -61,7 +64,7 @@ _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_statu
 _HEADERS = {
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
-    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
                                 "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; "
                                 "form-action 'none'; frame-ancestors 'none'"),
 }
@@ -92,6 +95,7 @@ class _Gatekeeper(BaseHTTPMiddleware):
             elif not authorized(request.headers.get("authorization"), service.token):
                 response = _problem_response(Problem("unauthorized"), request)
             else:
+                service.record_activity()
                 response = await call_next(request)
         except Exception as exc:                 # never let an error message reach a log or a response
             request.state.audit["error_type"] = type(exc).__name__
@@ -107,6 +111,28 @@ class _Gatekeeper(BaseHTTPMiddleware):
         outcome = "ok" if status < 400 else "denied" if status in (401, 403) else "error" if status >= 500 else "refused"
         audit.event(event, outcome=outcome, user_id="local", request_id=audit.new_id(), **fields)
         return response
+
+
+IDLE_CHECK_SECONDS = 15
+
+
+async def _lock_when_idle(service: EngineService) -> None:
+    """SEC-7: lock the vault once nobody has used the screen for service.idle_lock_seconds."""
+    while True:
+        await asyncio.sleep(IDLE_CHECK_SECONDS)
+        fields = await run_in_threadpool(service.lock_if_idle)
+        if fields is not None:
+            audit.event("vault_lock", outcome="ok", reason="idle", user_id="local", request_id=audit.new_id(),
+                        **fields)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(app: Starlette):
+    watcher = asyncio.create_task(_lock_when_idle(app.state.service))
+    try:
+        yield
+    finally:
+        watcher.cancel()
 
 
 # -- request parsing ---------------------------------------------------------------------------
@@ -142,7 +168,8 @@ async def _json(request: Request, **spec) -> dict:
     return out
 
 
-async def _upload(request: Request, limit: int) -> tuple[str | None, bytes, str]:
+async def _upload(request: Request, limit: int, fields: tuple[str, ...] = ()) -> tuple[str | None, bytes, dict]:
+    """The one uploaded file, kept in memory (invariant 4), and the named text fields."""
     try:
         declared = int(request.headers.get("content-length", ""))
     except ValueError:
@@ -150,17 +177,22 @@ async def _upload(request: Request, limit: int) -> tuple[str | None, bytes, str]
     if declared > limit + _FORM_OVERHEAD:
         raise Problem("file_too_large")
     try:
-        form = await request.form(max_files=1, max_fields=2)
+        form = await request.form(max_files=1, max_fields=1 + len(fields))
     except Exception:
         raise Problem("invalid_request") from None
     upload = form.get("file")
-    origin = form.get("origin", "file")
-    if not isinstance(upload, UploadFile) or origin not in ("file", "paste"):
+    if not isinstance(upload, UploadFile):
         raise Problem("invalid_request")
+    values = {}
+    for name in fields:
+        value = form.get(name)
+        if value is not None and not isinstance(value, str):
+            raise Problem("invalid_request")
+        values[name] = value
     data = await upload.read()
     if len(data) > limit:
         raise Problem("file_too_large")
-    return upload.filename, data, origin
+    return upload.filename, data, values
 
 
 def _call(request: Request, method, *args):
@@ -173,7 +205,10 @@ async def health(request: Request) -> Response:
 
 
 async def create_job(request: Request) -> Response:
-    name, data, origin = await _upload(request, request.app.state.max_upload_bytes)
+    name, data, values = await _upload(request, request.app.state.max_upload_bytes, ("origin",))
+    origin = values["origin"] or "file"
+    if origin not in ("file", "paste"):          # paste: text the physician pasted, sent as a .txt file (D-35)
+        raise Problem("invalid_request")
     service = request.app.state.service
     job = await run_in_threadpool(service.create_job, name, data, request.state.audit, origin)
     return JSONResponse(job, status_code=201)
@@ -192,8 +227,31 @@ async def get_view(request: Request) -> Response:
     return JSONResponse(await _call(request, request.app.state.service.view, request.path_params["job_id"]))
 
 
+async def get_page(request: Request) -> Response:
+    version = request.query_params.get("version", "shared")
+    if version not in ("original", "shared"):
+        raise Problem("invalid_request")
+    try:
+        page = int(request.path_params["page"])
+    except ValueError:
+        raise Problem("page_not_found") from None
+    data = await _call(request, request.app.state.service.page_image, request.path_params["job_id"], page, version)
+    return Response(data, media_type="image/png")
+
+
+async def add_area(request: Request) -> Response:
+    body = await _json(request, page=(int, _MISSING), box=(list, _MISSING))
+    return JSONResponse(await _call(request, request.app.state.service.add_area, request.path_params["job_id"],
+                                    body["page"], body["box"]))
+
+
+async def remove_area(request: Request) -> Response:
+    params = request.path_params
+    return JSONResponse(await _call(request, request.app.state.service.remove_area, params["job_id"], params["area_id"]))
+
+
 async def resolve_finding(request: Request) -> Response:
-    body = await _json(request, action=(("remove", "keep"), _MISSING))
+    body = await _json(request, action=(("remove", "keep", "undo"), _MISSING))
     params = request.path_params
     return JSONResponse(await _call(request, request.app.state.service.resolve_finding, params["job_id"],
                                     params["finding_id"], body["action"]))
@@ -201,9 +259,11 @@ async def resolve_finding(request: Request) -> Response:
 
 async def add_finding(request: Request) -> Response:
     body = await _json(request, unit_id=(str, _MISSING), start=(int, _MISSING), end=(int, _MISSING),
-                       category=(str, _MISSING))
-    return JSONResponse(await _call(request, request.app.state.service.add_finding, request.path_params["job_id"],
-                                    body["unit_id"], body["start"], body["end"], body["category"]))
+                       category=(str, _MISSING), everywhere=(bool, False))
+    service = request.app.state.service
+    return JSONResponse(await run_in_threadpool(service.add_finding, request.path_params["job_id"], body["unit_id"],
+                                                body["start"], body["end"], body["category"], request.state.audit,
+                                                body["everywhere"]))
 
 
 async def approve(request: Request) -> Response:
@@ -216,7 +276,8 @@ async def export(request: Request) -> Response:
     body = await _json(request, format=(tuple(MEDIA_TYPES), _MISSING), header=(bool, False))
     data, name, media_type = await _call(request, request.app.state.service.export,
                                          request.path_params["job_id"], body["format"], body["header"])
-    return Response(data, media_type=f"{media_type}; charset=utf-8",
+    text = media_type.startswith("text/")
+    return Response(data, media_type=f"{media_type}; charset=utf-8" if text else media_type,
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
@@ -236,6 +297,17 @@ async def report_pdf(request: Request) -> Response:
 async def restore(request: Request) -> Response:
     body = await _json(request, text=(str, _MISSING), pin=(str, None))
     return JSONResponse(await _call(request, request.app.state.service.restore, body["text"], body["pin"]))
+
+
+async def restore_file(request: Request) -> Response:
+    """A file with the names put back, in the same type (contract 0.4.0). Patient data: the bytes
+    go to the browser only, which saves them where the physician chooses."""
+    name, data, fields = await _upload(request, request.app.state.max_upload_bytes, ("pin",))
+    out, file_name, media_type, restored, unknown = await _call(
+        request, request.app.state.service.restore_file, name, data, fields["pin"])
+    return Response(out, media_type=media_type, headers={
+        "Content-Disposition": f'attachment; filename="{file_name}"',
+        "X-Restored-Count": str(restored), "X-Unknown-Count": str(unknown)})
 
 
 # -- vault (contract 0.2.0). PINs, passphrases and patient codes are never logged or echoed. ------
@@ -345,8 +417,8 @@ def _on_http_error(request: Request, exc: HTTPException) -> Response:
 
 def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None, models_verified=lambda: False,
                max_upload_bytes: int = MAX_UPLOAD_BYTES, engine_version: str | None = None,
-               ui_dir: Path | None = None, vault_access=None, history=None, preferences=None,
-               lab_engine=None) -> Starlette:
+               ui_dir: Path | None = None, vault_access=None, idle_lock_seconds: float | None = None,
+               history=None, preferences=None, lab_engine=None) -> Starlette:
     """Build the API around a PrivacyEngine, a TokenVault and the registered format adapters.
     With `ui_dir`, the built review screen is also served at "/" (see the module docstring)."""
     if engine_version is None:
@@ -362,11 +434,15 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
         Route(f"{job}/view", get_view, methods=["GET"]),
         Route(f"{job}/findings/{{finding_id}}", resolve_finding, methods=["POST"]),
         Route(f"{job}/findings", add_finding, methods=["POST"]),
+        Route(f"{job}/pages/{{page}}", get_page, methods=["GET"]),
+        Route(f"{job}/areas", add_area, methods=["POST"]),
+        Route(f"{job}/areas/{{area_id}}", remove_area, methods=["DELETE"]),
         Route(f"{job}/approve", approve, methods=["POST"]),
         Route(f"{job}/export", export, methods=["POST"]),
         Route(f"{job}/report", report, methods=["GET"]),
         Route(f"{job}/report.pdf", report_pdf, methods=["GET"]),
         Route("/v1/restore", restore, methods=["POST"]),
+        Route("/v1/restore/file", restore_file, methods=["POST"]),
         Route("/v1/vault", get_vault, methods=["GET"]),
         Route("/v1/vault/setup", vault_setup, methods=["POST"]),
         Route("/v1/vault/unlock", vault_unlock, methods=["POST"]),
@@ -386,10 +462,12 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
     ]
     if ui_dir is not None:
         routes.append(Mount("/", app=StaticFiles(directory=ui_dir, html=True), name="ui"))
-    app = Starlette(routes=routes, middleware=[Middleware(_Gatekeeper)],
+    app = Starlette(routes=routes, middleware=[Middleware(_Gatekeeper)], lifespan=_lifespan,
                     exception_handlers={Problem: _on_problem, HTTPException: _on_http_error})
+    idle = {} if idle_lock_seconds is None else {"idle_lock_seconds": idle_lock_seconds}
     app.state.service = EngineService(engine, vault, registry, token, pin_check, models_verified, engine_version,
-                                      vault_access, history=history, preferences=preferences, lab_engine=lab_engine)
+                                      vault_access, history=history, preferences=preferences, lab_engine=lab_engine,
+                                      **idle)
     app.state.max_upload_bytes = max_upload_bytes
     app.state.ui = ui_dir is not None
     return app
@@ -425,13 +503,20 @@ def serve(app: Starlette, token: str, out=None, start: bool = True, ui: bool = F
 
 
 def default_registry() -> Registry:
-    """The format adapters and the export writer from documents/ (milestone M2)."""
-    from documents import CsvAdapter, DocumentWriter, DocxAdapter, PdfAdapter, TxtAdapter, XlsxAdapter
+    """The format adapters, the writers and the file restorer from documents/ (M2, D-32, D-33)."""
+    from documents import (
+        CsvAdapter, DocumentWriter, DocxAdapter, FileRestore, ImageAdapter, JsonAdapter, PageDownloadWriter,
+        PdfAdapter, TxtAdapter, XlsxAdapter, ocr,
+    )
 
     registry = Registry()
-    for adapter in (TxtAdapter(), CsvAdapter(), DocxAdapter(), PdfAdapter(), XlsxAdapter()):
+    for adapter in (TxtAdapter(), CsvAdapter(), DocxAdapter(), PdfAdapter(), XlsxAdapter(), JsonAdapter(),
+                    ImageAdapter()):
         registry.register(adapter)
     registry.writer = DocumentWriter()
+    registry.page_writer = PageDownloadWriter()
+    registry.restorer = FileRestore()
+    registry.ocr_available = lambda: ocr.available()     # looked up on each call, as the adapters do
     return registry
 
 

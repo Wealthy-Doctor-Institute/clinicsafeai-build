@@ -51,13 +51,16 @@ class ReferenceWriter:
         self.leak_after = leak_after          # number of clean writes before the leak starts
         self.writes = 0
 
-    def write(self, doc, result, fmt: str, header: str | None = None) -> bytes:
+    def write(self, doc, result, fmt: str, header: str | None = None, source: bytes | None = None) -> bytes:
         if header is not None and fmt == "csv":
             raise ValueError("no header on csv")
         self.writes += 1
         leak = self.leak if self.writes > self.leak_after else ""
         body = "\n".join(result.redacted_units[u.unit_id] for u in doc.units) + "\n" + leak
         return ((header + "\n") if header else "").encode("utf-8") + body.encode("utf-8")
+
+    def read_back(self, data: bytes, fmt: str) -> list[tuple[int | None, bytes]]:
+        return [(None, data)]
 
 
 @pytest.fixture()

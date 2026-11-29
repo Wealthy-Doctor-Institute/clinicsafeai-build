@@ -1,9 +1,27 @@
+# The build context holds only what the Dockerfile copies. Everything else stays on this machine,
+# so a vault, an export, a real document, a key or an .env file next to the source is never sent
+# to a builder, even a remote one. Add a line here when the Dockerfile copies a new file.
+*
+!requirements-runtime.txt
+!scripts/fetch_models.py
+!.streamlit/config.toml
+!contracts/
+!deid/
+!streamlit_app.py
+!samples/
+!docs/how_it_works.md
+!reports/benchmark_synthetic.md
+
+# Inside the folders above: caches, and anything secret or patient-related that may be dropped in.
 **/__pycache__
 **/*.pyc
-.git
-.venv
-tests
-infra
-docs/*.png
-*.zip
-reports/benchmark_run.log
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.vault
+**/*.db
+**/*.sqlite
+**/*.jsonl
+**/exports
+**/real_data

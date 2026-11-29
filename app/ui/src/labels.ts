@@ -105,7 +105,7 @@ export function reasonWording(code: string, n: number): string {
     case "scanned_page":
       return "A page is a scanned picture. Scanned pages can't be checked yet.";
     case "detector_error":
-      return "Something went wrong while checking this file. Please try again or contact support.";
+      return `${n === 1 ? "1 part" : `${n} parts`} of this file couldn't be checked, so ${n === 1 ? "it is" : "they are"} hidden on the right and the file can't be shared. Please add the file again or contact support.`;
     case "export_rescan":
       return "The last download was stopped because the final check found possible identifying information. Read the version to share again and replace anything still identifying.";
     case "timeout":
@@ -116,6 +116,31 @@ export function reasonWording(code: string, n: number): string {
 }
 
 /** Short position marker for a block of text (R2.8). */
+/** Plain names for the hidden fields a file can hold (documents/*_adapter.py). */
+const FIELD_LABEL: Record<string, string> = {
+  exif_date: "Picture details: date taken",
+  exif_person: "Picture details: author or owner",
+  exif: "Picture details",
+  gps: "Picture details: location",
+  picture_text: "Picture details",
+  xmp: "Picture details",
+  formula: "Spreadsheet formula",
+  comment: "Comment",
+  comment_author: "Comment author",
+  sheet_name: "Sheet name",
+  defined_name: "Named cell range",
+  link: "Link",
+  phonetic_guide: "Pronunciation guide",
+  sheet_part: "Other sheet content",
+  workbook_part: "Other workbook content",
+  revision_author: "Author of a tracked change",
+  account: "Account name",
+  custom_property: "Custom property",
+  custom_property_name: "Custom property name",
+  document_variable: "Document variable",
+  mail_merge: "Mail merge field",
+};
+
 export function locatorLabel(loc: Locator): string {
   switch (loc.kind) {
     case "page_block":
@@ -124,8 +149,11 @@ export function locatorLabel(loc: Locator): string {
       return `Row ${(loc.row ?? 0) + 1}`;
     case "xlsx_cell":
       return `Sheet ${(loc.table ?? 0) + 1}, row ${(loc.row ?? 0) + 1}`;
+    case "picture":
+      return loc.page ? `Page ${loc.page}, text read from a picture` : "Text read from a picture";
     case "metadata":
-      return loc.field ? `Document property: ${loc.field}` : "Document property";
+      if (!loc.field) return "Document property";
+      return FIELD_LABEL[loc.field] ?? `Document property: ${loc.field.replace(/_/g, " ")}`;
     case "docx_part": {
       const part = loc.part ?? "body";
       if (part === "body") return "";

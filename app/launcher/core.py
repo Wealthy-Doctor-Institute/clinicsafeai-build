@@ -1,4 +1,4 @@
-"""One-click launcher (MVP plan: one-click launcher; spec R1.1-R1.3, R1.6; D-27).
+"""One-click launcher (MVP plan: one-click launcher; spec R1.1-R1.3, R1.6; D-35).
 
 By default ClinicSafeAI opens in a window of its own (native.py: WebView2 on Windows, WKWebView on
 macOS). `--browser`, or a system without a usable web view, uses the Tk window that opens the
@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 from app.engine import launch
-from app.engine.desktop import Desktop, StartError, build
+from app.engine.desktop import Desktop, StartError, build, dev_switch
 
 APP_NAME = "ClinicSafeAI"
 SELF_TEST_NOTE = ("Patient: Maria Gonzalez  MRN: 4482913  DOB: 03/14/1961\n"
@@ -71,6 +71,31 @@ def quiet_streams() -> None:
     for name in ("stdout", "stderr"):
         if getattr(sys, name) is None:
             setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+            _MISSING.add(name)
+
+
+_MISSING: set[str] = set()
+
+
+def _window_pipes():
+    """Standard output and input of the engine child: the pipes the window gave it. Where Python
+    did not open them (a windowed Windows build), they are opened from the process's own handles."""
+    out, inp = sys.stdout, sys.stdin
+    if sys.platform == "win32" and ("stdout" in _MISSING or inp is None):
+        import ctypes
+        import msvcrt
+
+        kernel = ctypes.windll.kernel32
+        kernel.GetStdHandle.restype = ctypes.c_void_p
+        if "stdout" in _MISSING:
+            handle = kernel.GetStdHandle(-11)                  # STD_OUTPUT_HANDLE
+            if handle not in (None, 0, ctypes.c_void_p(-1).value):
+                out = open(msvcrt.open_osfhandle(handle, os.O_WRONLY), "w", encoding="utf-8", buffering=1)
+        if inp is None:
+            handle = kernel.GetStdHandle(-10)                  # STD_INPUT_HANDLE
+            if handle not in (None, 0, ctypes.c_void_p(-1).value):
+                inp = open(msvcrt.open_osfhandle(handle, os.O_RDONLY), "r", encoding="utf-8")
+    return out, inp
 
 
 def prepare(rules_only: bool = False, status=lambda message: None) -> Desktop:
@@ -122,13 +147,18 @@ def _json(app, method, path, token=None, payload=None) -> tuple[int, dict]:
         return status, {}
 
 
-def self_test(desk: Desktop, vault: bool, out) -> bool:
+def self_test(desk: Desktop, vault: bool, out, require_text_recognition: bool = False) -> bool:
     checks: list[tuple[str, bool]] = []
     status, health = _json(desk.app, "GET", "/v1/health", desk.token)
     checks.append(("health", status == 200 and health.get("status") in ("ok", "degraded")))
-    development = os.environ.get("DEID_DEV_UNVERIFIED_MODELS") == "1"
+    development = dev_switch("DEID_DEV_UNVERIFIED_MODELS")
     checks.append(("models verified" if health.get("models_verified") else "models not verified (development)",
                    bool(health.get("models_verified")) or development))
+    # Reported, not required: without it pictures and scanned pages can't be read (D-32). A build
+    # that bundles it (scripts/build_launcher.py --tesseract) is checked with --require-text-recognition.
+    reads = bool(health.get("text_recognition"))
+    checks.append(("text recognition" if reads else "text recognition not installed (pictures are not read)",
+                   reads or not require_text_recognition))
     status, page = call(desk.app, "GET", "/")
     checks.append(("review screen", status == 200 and b'id="root"' in page))
     status, state = _json(desk.app, "GET", "/v1/vault", desk.token)
@@ -177,12 +207,17 @@ def _arguments(argv=None) -> argparse.Namespace:
     parser.add_argument("--self-test", action="store_true", help="start, check the engine and the screen, then stop")
     parser.add_argument("--self-test-vault", action="store_true",
                         help="build workflow only (CI=true): also set up a vault and de-identify a synthetic note")
+    parser.add_argument("--require-text-recognition", action="store_true",
+                        help="with --self-test: fail when Tesseract is not found (a build that bundles it)")
     parser.add_argument("--report", metavar="FILE",
                         help="with --self-test: also write the check lines to FILE (a windowed build has no console)")
     parser.add_argument("--close-after", type=float, metavar="SECONDS", help=argparse.SUPPRESS)  # build workflow
     # Build workflow only (CI=true): with --headless, write the start-up line (port and per-launch
     # token) to FILE, because a windowed Windows build has no console for the end-to-end tests to read.
     parser.add_argument("--handshake-file", metavar="FILE", help=argparse.SUPPRESS)
+    # The app window starts the engine as a second copy of the app (app/launcher/engine_process.py,
+    # D-40): status and the start-up line go to the window through standard output.
+    parser.add_argument("--engine-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--rules-only", action="store_true",
                         help="development only, with DEID_DEV_UNVERIFIED_MODELS=1: rules without the models")
     return parser.parse_args(argv)
@@ -198,23 +233,83 @@ def main(argv=None) -> int:
             print("FAIL native window: pywebview is not available", file=report)
             return 1
         try:
-            return native.run_native(rules_only=args.rules_only, self_test=True, report=report)
+            # In the build workflow the check also takes a synthetic note through the screen in
+            # the window, which sets up records: never on a physician's computer.
+            return native.run_native(rules_only=args.rules_only, self_test=True, report=report,
+                                     flow=os.environ.get("CI") == "true")
         except RuntimeError as exc:
             print(f"FAIL native window: the web view did not start ({exc})", file=report)
             return 1
+    if args.engine_child:
+        return run_engine_child(args)
     if args.self_test or args.self_test_vault:
         return run_self_test(args)
     if args.headless:
         return run_headless(args)
     if not args.browser and not args.no_browser and os.environ.get("CLINICSAFEAI_BROWSER") != "1":
+        # The app is its own window (R1.1, D-40). If the window cannot start, the doctor is told
+        # so plainly: the review screen is never moved into a web browser behind their back.
         from app.launcher import native
         if native.available():
             try:
                 return native.run_native(rules_only=args.rules_only, close_after=args.close_after)
             except RuntimeError:
-                pass                                    # no usable web view: the browser launcher below
+                pass
+        show_window_problem(_WINDOW_PROBLEM)
+        return 7
+    # Developers only: --browser (or CLINICSAFEAI_BROWSER=1) serves the screen to a web browser.
     from app.launcher.window import run_window
     return run_window(rules_only=args.rules_only, open_browser=not args.no_browser, close_after=args.close_after)
+
+
+_WINDOW_PROBLEM = ("ClinicSafeAI can't open its window on this computer. On Windows it needs Microsoft Edge "
+                   "WebView2, which comes with Windows 10 and 11: run Windows Update, then open ClinicSafeAI "
+                   "again. If it still does not open, ask your IT support.")
+
+
+def show_window_problem(message: str) -> None:
+    """A plain message box (Tk, which comes with the app), or the console when there is none."""
+    try:
+        import tkinter
+        from tkinter import messagebox
+
+        root = tkinter.Tk()
+        root.withdraw()
+        messagebox.showerror(APP_NAME, message, parent=root)
+        root.destroy()
+    except Exception:                                   # noqa: BLE001 - no display: the console instead
+        print(message, file=sys.stderr)
+
+
+def run_engine_child(args) -> int:
+    """The engine for the app window (app/launcher/engine_process.py, D-40). Writes JSON lines to
+    standard output, a pipe only the window reads, then serves until standard input closes, which
+    happens when the window lets go or its process is gone; then it stops and locks the vault."""
+    out, inp = _window_pipes()
+
+    def say(kind: str, value) -> None:
+        out.write(json.dumps({kind: value}) + "\n")
+        out.flush()
+
+    say("clinicsafeai_status", "Starting")                     # before anything is loaded
+    try:
+        desk = prepare(rules_only=args.rules_only, status=lambda message: say("clinicsafeai_status", message))
+        desk.start(out=out, ui=True, open_browser=False)       # the start-up line: port and token
+    except StartError as exc:
+        say("clinicsafeai_error", {"code": exc.code, "message": exc.message})
+        return exc.code
+    except Exception as exc:                                    # noqa: BLE001 - the type only, never a value
+        say("clinicsafeai_error", {"code": 1, "message": "ClinicSafeAI can't start because of an unexpected "
+                                   f"problem ({type(exc).__name__}). Open it again, or ask your IT support."})
+        return 1
+    try:
+        while inp is not None and inp.read(65536):
+            pass                                                # nothing is sent: only the end counts
+    except (OSError, ValueError):
+        pass
+    finally:
+        desk.stop()
+    return 0
 
 
 def run_headless(args) -> int:
@@ -274,6 +369,6 @@ def run_self_test(args) -> int:
         return 1
     try:
         print(f"ok   started on 127.0.0.1 port {port} in {time.monotonic() - started:.0f} s", file=report)
-        return 0 if self_test(desk, args.self_test_vault, report) else 1
+        return 0 if self_test(desk, args.self_test_vault, report, args.require_text_recognition) else 1
     finally:
         desk.stop()

@@ -35,6 +35,7 @@ from spacy.lang.en.stop_words import STOP_WORDS
 from .models import verify_spacy
 from .names import COMMON_WORDS, NameIndex, promotable, relative_context
 from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer
+from .release import release_gate
 from .taxonomy import CLINICAL_TERMS, SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, to_canonical
 from .transform import Replacement, Transformer
 
@@ -71,7 +72,6 @@ _NAME_TYPES = {"PATIENT", "DOCTOR", "PERSON"}
 HIGH_RISK = {"PATIENT", "DOCTOR", "PERSON", "SSN", "MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE",
              "DEVICE", "VEHICLE", "ID", "EMAIL", "URL", "IP", "PHONE", "FAX", "DATE", "STREET",
              "CITY", "ZIP", "LOCATION", "HOSPITAL", "USERNAME", "BIOMETRIC"}
-BLOCK_REASONS = ("unsupported_content", "scanned_page", "detector_error", "timeout")   # R4.5
 _VARIATION = set(range(0xFE00, 0xFE10)) | {0x034F}
 _KEEP_TYPES = {"STATE", "COUNTRY", "PROFESSION"}
 # A field label in front of a value ("MRN: ", "Member ID: "). Never a URL scheme ("https:").
@@ -314,15 +314,39 @@ def merge_spans(spans: list[Span]) -> list[Span]:
     return merged
 
 
+# After the given name, another comma and a capitalised word that is not a credential: a list.
+_LIST_GOES_ON = re.compile(r",\s*(?!(?:MD|M\.D\.|DO|NP|PA|PA-C|RN|PhD|DDS|DMD|DVM|APRN|FNP)\b)[A-Z]")
+
+
+def _surname_first(text: str, prev: Span, s: Span, gap: str) -> bool:
+    """ "NGUYEN, CHRISTOPHER" or "Nguyen, Christopher": one surname, a comma, the given name (D-40).
+    Not a list of surnames ("Drs. Lee, Park, Shah"): the surname is not itself after a comma, and
+    no further comma-separated name follows."""
+    return (gap == ", " and " " not in text[prev.start:prev.end]
+            and not text[:prev.start].rstrip().endswith(",")
+            and _LIST_GOES_ON.match(text, s.end) is None)
+
+
 def join_name_parts(spans: list[Span], text: str) -> list[Span]:
     """Join adjacent name spans separated only by spaces or a middle initial, so detectors
     that label first and last names separately (OpenMed) yield one name, and surrogates stay
-    consistent ("Maria L. Gonzalez" -> one replacement)."""
+    consistent ("Maria L. Gonzalez" -> one replacement). A name written surname first
+    ("NGUYEN, CHRISTOPHER") is one name, and a town found in two pieces separated by one space
+    ("North" and "Kara") is one town (D-40). Other identifiers side by side stay apart: two dates
+    are two dates, each reduced to its own year."""
     out: list[Span] = []
     for s in spans:
+        if out and out[-1].entity == s.entity == "CITY" and text[out[-1].end:s.start] == " ":
+            prev = out[-1]
+            ev = dict(prev.evidence)
+            for k, v in s.evidence.items():
+                ev[k] = max(ev.get(k, 0.0), v)
+            out[-1] = Span(prev.start, s.end, "CITY", max(prev.score, s.score), prev.sources | s.sources, ev)
+            continue
         if out and out[-1].entity in _NAME_TYPES and s.entity in _NAME_TYPES:
             gap = text[out[-1].end:s.start]
-            if re.fullmatch(r" {1,2}|\s?[A-Z]\.\s?| [A-Z]\. ", gap) is not None:
+            if (re.fullmatch(r" {1,2}|\s?[A-Z]\.\s?| [A-Z]\. ", gap) is not None
+                    or _surname_first(text, out[-1], s, gap)):
                 prev = out[-1]
                 ent = max((prev.entity, s.entity), key=lambda e: TYPE_PRIORITY.get(e, 0))
                 ev = dict(prev.evidence)
@@ -520,8 +544,8 @@ class Deidentifier:
 
     @staticmethod
     def release_gate(residual: list[dict], review: list[dict], blocks: dict[str, int] | None = None) -> dict:
-        """BLOCK on any blocking reason (R4.5: unsupported_content, scanned_page, detector_error,
-        timeout); REVIEW while verification findings or review items are outstanding; else PASS."""
+        """The gate dict of one note: reason counts from verification findings, review items and
+        blocks, and the status `deid.release.release_gate` decides from them."""
         reasons: dict[str, int] = {}
         for h in residual:
             key = f"residual_{h['verifier']}"
@@ -530,9 +554,7 @@ class Deidentifier:
             reasons[r["kind"]] = reasons.get(r["kind"], 0) + 1
         for key, count in (blocks or {}).items():
             reasons[key] = reasons.get(key, 0) + count
-        if blocks or any(key in BLOCK_REASONS for key in reasons):
-            return {"status": "BLOCK", "reasons": reasons}
-        return {"status": "REVIEW" if reasons else "PASS", "reasons": reasons}
+        return {"status": release_gate(reasons, blocks).value, "reasons": reasons}
 
     # -- orchestration -----------------------------------------------------------
     def process(self, text: str, group_id: str = "default", doc_id: str = "doc") -> DeidResult:

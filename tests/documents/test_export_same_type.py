@@ -43,7 +43,8 @@ def test_r5_2_d25_word_download_carries_no_part_of_the_source():
     doc = DocxAdapter().read(generate.docx_note().data, "job-w")
     with zipfile.ZipFile(io.BytesIO(DocumentWriter().write(doc, marked(doc), "docx"))) as package:
         names = sorted(package.namelist())
-        assert names == ["[Content_Types].xml", "_rels/.rels", "word/document.xml"]
+        assert names == ["[Content_Types].xml", "_rels/.rels", "word/_rels/document.xml.rels", "word/document.xml",
+                         "word/footer1.xml", "word/header1.xml"]          # documents/docx_writer.py (D-33)
         assert all(info.date_time == (1980, 1, 1, 0, 0, 0) for info in package.infolist())
         assert b"comment" not in package.read("word/document.xml").lower()
 
@@ -74,11 +75,11 @@ def test_r5_2_d25_long_text_wraps_and_flows_onto_new_pages():
     assert " ".join(" ".join(u.text.split()) for u in again.units).count("two weeks") == 400
 
 
-def test_r5_5_d25_header_is_the_first_paragraph_of_word_and_pdf():
+def test_r5_5_d33_word_and_pdf_downloads_take_no_header_line():
     for make, adapter, fmt in ((generate.docx_note, DocxAdapter, "docx"), (generate.pdf_note, PdfAdapter, "pdf")):
         doc = adapter().read(make().data, "job-h")
-        again = adapter().read(DocumentWriter().write(doc, marked(doc), fmt, header=HEADER), "check")
-        assert again.units[0].text.strip() == HEADER
+        with pytest.raises(ValueError):
+            DocumentWriter().write(doc, marked(doc), fmt, header=HEADER)
 
 
 def test_r5_2_d25_pdf_refuses_characters_its_font_cannot_show():

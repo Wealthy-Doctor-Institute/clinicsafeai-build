@@ -11,7 +11,7 @@ interface Props {
   openTask: (taskId: string) => boolean; // true when the task's file is still open in this session
 }
 
-/** Task history (contract 0.4.0, D-27): metadata only. Search matches the task code or the type. */
+/** Task history (contract 0.4.0, D-35): metadata only. Search matches the task code or the type. */
 export function History({ openTask }: Props) {
   const { t, language } = useT();
   const [items, setItems] = useState<HistoryRecord[]>([]);

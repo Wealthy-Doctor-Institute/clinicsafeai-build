@@ -108,7 +108,7 @@ az monitor log-analytics workspace table update -g "$RG" --workspace-name "$LAW"
 | 10 | Audit query below | Every action appears with user id; no note text in any event |
 | 11 | Validation on the clinic's annotated notes | Strict recall per entity type meets the threshold set by the privacy officer; report filed |
 | 12 | Synthetic note with "her daughter alicia" | Gate shows REVIEW; download stays disabled until the acknowledgment box is ticked; the `download` event records `text_review` |
-| 13 | Batch of synthetic notes, some with a planted near miss | Zip separates `approved/` and `needs_review/`; the `batch` event counts both |
+| 13 | Batch of synthetic notes, some with a planted near miss | Zip separates `passed_checks/` and `needs_review/`; the `batch` event counts both (`passed_gate`, `needs_review`) |
 | 14 | `python -c "import os; print(os.listdir('/opt/models'))"` in the console | `gliner2`, `openmed` and `MANIFEST.json` present; `/opt/models/openmed/.openmed-integrity.json` present (the app refuses to load OpenMed without it); `OPENMED_OFFLINE=1` set |
 
 ## Audit queries (Log Analytics)

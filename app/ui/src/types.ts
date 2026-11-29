@@ -2,7 +2,7 @@
 
 export type GateState = "PASS" | "REVIEW" | "BLOCK";
 export type JobState = "DRAFT" | "DETECTED" | "NEEDS_REVIEW" | "APPROVED" | "EXPORTED" | "BLOCKED";
-export type SourceType = "txt" | "csv" | "docx" | "pdf" | "xlsx";
+export type SourceType = "txt" | "csv" | "docx" | "pdf" | "xlsx" | "json" | "image";
 export type ItemStatus = "auto" | "review" | "removed_by_user" | "kept_by_user" | "added_by_user";
 
 export interface Job {
@@ -14,7 +14,17 @@ export interface Job {
   unit_count: number;
   unsupported: string[];
   warnings: string[];
-  task_id?: string | null; // history task code (contract 0.4.0)
+  /** Download formats for this file, its own type first (D-33). */
+  export_formats: string[];
+  task_id?: string | null; // history task code (D-35)
+}
+
+/** A file with the names put back (contract 0.4.0): patient data, saved by the browser only. */
+export interface RestoredFile {
+  name: string;
+  blob: Blob;
+  restored: number;
+  unknown: number;
 }
 
 export interface Highlight {
@@ -27,7 +37,7 @@ export interface Highlight {
 }
 
 export interface Locator {
-  kind: "text" | "page_block" | "docx_part" | "csv_cell" | "xlsx_cell" | "metadata";
+  kind: "text" | "page_block" | "docx_part" | "csv_cell" | "xlsx_cell" | "picture" | "metadata";
   page?: number | null;
   part?: string | null;
   paragraph?: number | null;
@@ -47,11 +57,40 @@ export interface UnitView {
   highlights_redacted: Highlight[];
 }
 
+/** left, top, right, bottom in the page's units, from its top-left corner (contract 0.3.0). */
+export type Box = [number, number, number, number];
+
+export interface PageInfo {
+  number: number;
+  width: number;
+  height: number;
+}
+
+export interface PageBox {
+  finding_id: string;
+  page: number;
+  box: Box;
+}
+
+export interface CoveredArea {
+  area_id: string;
+  page: number;
+  box: Box;
+}
+
+export interface View {
+  units: UnitView[];
+  pages: PageInfo[];
+  page_boxes: PageBox[];
+  areas: CoveredArea[];
+}
+
 export interface Health {
   status: "ok" | "degraded";
   engine_version: string;
   contract_version: string;
   models_verified: boolean;
+  text_recognition?: boolean;
 }
 
 export interface Problem {

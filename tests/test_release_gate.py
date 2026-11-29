@@ -1,4 +1,4 @@
-"""Release gate: accuracy of the shipped engine with the verified models (D-28, D-31; R4.2, R6.3).
+"""Release gate: accuracy of the shipped engine with the verified models (D-36, D-39; R4.2, R6.3).
 
 Runs the product engine (`ClinicPrivacyEngine` defaults: rules + GLiNER2, OpenMed second check,
 name linking) on the reference synthetic set and both held-out sets, 40 notes each (1,380

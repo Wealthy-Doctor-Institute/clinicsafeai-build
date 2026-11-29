@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 
-from contracts import CATEGORIES, CanonicalDocument, ContentUnit, Locator
+from contracts import CATEGORIES, CanonicalDocument, ContentUnit, Locator, Page
 
 # Descriptions never quote file content or part names taken from the file.
 UNREADABLE_FILE = "This file could not be opened. It may be damaged or password-protected."
@@ -29,14 +29,17 @@ class Inventory:
         self.units: list[ContentUnit] = []
         self.unsupported: list[str] = []
         self.warnings: list[str] = []
+        self.pages: list[Page] = []
 
-    def add(self, text: str, locator: Locator, hidden: bool = False, category: str | None = None) -> None:
+    def add(self, text: str, locator: Locator, hidden: bool = False, category: str | None = None,
+            char_boxes: tuple | None = None) -> None:
         """Add one unit. `category` marks a unit whose whole text is one known identifier (a CSV
-        cell in a known column, an author name in file properties)."""
+        cell in a known column, an author name in file properties). `char_boxes`: one box per
+        character, for units on a page (contract 0.3.0)."""
         if category is not None and category not in CATEGORIES:
             raise ValueError(f"unknown category {category!r}")
         hidden = hidden or locator.kind == "metadata"
-        self.units.append(ContentUnit(f"u{len(self.units):06d}", text, locator, hidden, category))
+        self.units.append(ContentUnit(f"u{len(self.units):06d}", text, locator, hidden, category, char_boxes))
 
     def metadata(self, field: str, text: str, category: str | None = None) -> None:
         if text and text.strip():
@@ -52,7 +55,7 @@ class Inventory:
 
     def document(self) -> CanonicalDocument:
         doc = CanonicalDocument(self.job_id, self.source_type, self.sha256, self.units,
-                                self.unsupported, self.warnings)
+                                self.unsupported, self.warnings, self.pages)
         problems = doc.validate()
         if problems:
             raise ValueError(f"adapter produced an invalid document: {problems}")
@@ -80,7 +83,32 @@ _DOCX_NO_TEXT_PREFIXES = ("word/theme/", "word/fonts/", "customxml/itemprops")
 _DOCX_SWEEP_PREFIXES = ("customxml/item", "docmetadata/", "docprops/", "word/")
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".emf", ".wmf", ".svg", ".wdp")
 
-IMAGES_NOT_INCLUDED = "This file contains pictures. Pictures are not checked and are not included in the download."
+IMAGES_NOT_INCLUDED = ("This file contains pictures that could not be read. They are not checked and are not "
+                       "included in the download.")
+PICTURE_WORDS_UNCLEAR = ("Some words in the pictures of this file could not be read clearly. They are left out of "
+                         "the download.")
+NEEDS_OCR = ("This picture needs the text recognition component, which is not installed on this computer, "
+             "to be read.")
+
+
+def _pages(numbers: list[int]) -> str:
+    numbers = sorted(set(numbers))
+    if len(numbers) == 1:
+        return f"Page {numbers[0]}"
+    return "Pages " + ", ".join(str(n) for n in numbers[:-1]) + f" and {numbers[-1]}"
+
+
+def pictures_without_text(numbers: list[int]) -> str:
+    """Pictures with no readable text (photos, signatures, handwriting) on these pages."""
+    verb = "has" if len(set(numbers)) == 1 else "have"
+    return (f"{_pages(numbers)} {verb} pictures with no readable text, such as a photo, a signature or "
+            "handwriting. They are not in a text download and are painted over in a PDF download.")
+
+
+def pictures_not_read_clearly(numbers: list[int]) -> str:
+    """Words in pictures that could not be read clearly on these pages: left out of every download."""
+    return (f"Some words in pictures on {_pages(numbers).lower()} could not be read clearly. They are left "
+            "out of the download; please compare the version to share with the page.")
 EMBEDDED_OBJECT = "This file contains an embedded object (for example a spreadsheet or another file) that could not be read."
 MACROS = "This file contains macros, which could not be read."
 UNKNOWN_PART = "A part of this file could not be read."

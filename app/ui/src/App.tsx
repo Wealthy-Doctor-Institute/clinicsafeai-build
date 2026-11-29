@@ -26,6 +26,12 @@ function Gate({ children }: { children: ReactNode }) {
   );
 }
 
+/** SEC-7 automatic lock. The engine applies the same limit (app/engine/service.py IDLE_LOCK_SECONDS). */
+const IDLE_LOCK_MS = 15 * 60 * 1000;
+const IDLE_WARNING_MS = 60 * 1000;
+const ACTIVITY_PING_MS = 60 * 1000;
+const INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
+
 type ScreenName = "home" | "history" | "restore" | "testlab" | "settings" | "help";
 type Screen = { name: ScreenName } | { name: "review"; jobId: string };
 
@@ -64,6 +70,8 @@ export function App({ connected }: { connected: boolean }) {
   const [session, setSession] = useState({ reminderSeen: false, clipboardNoteSeen: false });
   const [vault, setVault] = useState<VaultStatus | null>(null);
   const [prefs, setPrefs] = useState<Preferences | null>(null);
+  const [confirmLock, setConfirmLock] = useState(false);
+  const [idleSecondsLeft, setIdleSecondsLeft] = useState<number | null>(null);
 
   useEffect(() => {
     if (!connected) return;
@@ -73,6 +81,9 @@ export function App({ connected }: { connected: boolean }) {
     whenLocked(() => {
       setVault((v) => (v ? { ...v, state: "locked", retention_days: null } : v));
       setScreen({ name: "home" });
+      setFiles([]);
+      setConfirmLock(false);
+      setIdleSecondsLeft(null);
     });
   }, [connected]);
 
@@ -101,15 +112,48 @@ export function App({ connected }: { connected: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [unlocked]);
 
-  // Locking closes every screen that shows patient details; after unlocking, New file opens.
-  const lock = async () => {
+  // Locking closes every open file: the engine discards them (SEC-6), and the list here, which
+  // holds the original file names, is cleared too. After unlocking, an empty New file screen opens.
+  const lockNow = useCallback(async () => {
+    setConfirmLock(false);
+    setIdleSecondsLeft(null);
     setScreen({ name: "home" });
+    setFiles([]);
     try {
       setVault(await api.vault.lock());
     } catch {
       setVault((v) => (v ? { ...v, state: "locked" } : v));
     }
-  };
+  }, []);
+  // Unsaved review decisions are lost with the open files, so the Lock button asks first.
+  const askLock = () => (files.length > 0 ? setConfirmLock(true) : void lockNow());
+
+  // Automatic lock (SEC-7): after IDLE_LOCK_MS without keyboard, mouse or touch input, with a
+  // warning for the last minute. While the person works, a status call at most once a minute
+  // tells the engine the screen is in use: the engine locks on its own when the calls stop.
+  useEffect(() => {
+    if (vault?.state !== "unlocked") return;
+    let lastInput = Date.now();
+    let lastPing = lastInput;
+    const onInput = () => {
+      lastInput = Date.now();
+      setIdleSecondsLeft(null);
+      if (lastInput - lastPing >= ACTIVITY_PING_MS) {
+        lastPing = lastInput;
+        api.vault.status().then(setVault, () => setOffline(true));
+      }
+    };
+    for (const name of INPUT_EVENTS) window.addEventListener(name, onInput, { passive: true });
+    const timer = window.setInterval(() => {
+      const idle = Date.now() - lastInput;
+      if (idle >= IDLE_LOCK_MS) void lockNow();
+      else if (idle >= IDLE_LOCK_MS - IDLE_WARNING_MS) setIdleSecondsLeft(Math.ceil((IDLE_LOCK_MS - idle) / 1000));
+    }, 1000);
+    return () => {
+      for (const name of INPUT_EVENTS) window.removeEventListener(name, onInput);
+      window.clearInterval(timer);
+    };
+  }, [vault?.state, lockNow]);
 
   const updateJob = useCallback((job: Job) => {
     setFiles((fs) => fs.map((f) => (f.job.job_id === job.job_id ? { ...f, job: { ...job, task_id: job.task_id ?? f.job.task_id } } : f)));
@@ -179,10 +223,24 @@ export function App({ connected }: { connected: boolean }) {
           <div className="usercard">
             <span className="avatar" aria-hidden="true">LR</span>
             <span className="who"><strong>{t("nav.user")}</strong><span className="muted small">{t("nav.shortcuts")}</span></span>
-            <button className="lock" onClick={lock}>{t("nav.lock")}</button>
+            <button className="lock" onClick={askLock}>{t("nav.lock")}</button>
           </div>
         </aside>
         <main>
+          {confirmLock && (
+            <div className="banner warn" role="alert">
+              <p>{t(files.length === 1 ? "lock.confirm.one" : "lock.confirm.many", { n: files.length })}</p>
+              <div className="actions">
+                <button className="primary" onClick={() => void lockNow()}>{t("lock.now")}</button>
+                <button onClick={() => setConfirmLock(false)}>{t("lock.keep")}</button>
+              </div>
+            </div>
+          )}
+          {idleSecondsLeft !== null && !confirmLock && (
+            <div className="banner warn" role="alert">
+              <p>{t("lock.idle", { n: idleSecondsLeft })}</p>
+            </div>
+          )}
           {screen.name === "home" && (
             <Home
               files={files}
@@ -196,7 +254,7 @@ export function App({ connected }: { connected: boolean }) {
               jobId={open.job.job_id}
               fileName={open.fileName}
               session={session}
-              defaultFormat={prefs?.default_formats[open.job.source_type]}
+              preferredFormat={prefs?.default_formats[open.job.source_type]}
               clipboardWarning={prefs?.clipboard_warning ?? true}
               onSession={(s) => setSession((cur) => ({ ...cur, ...s }))}
               onJob={updateJob}

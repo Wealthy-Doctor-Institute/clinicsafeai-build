@@ -1,4 +1,4 @@
-; Windows installer for ClinicSafeAI (spec R1.1, R1.4, R1.5; decision D-26).
+; Windows installer for ClinicSafeAI (spec R1.1, R1.4, R1.5; decision D-34).
 ;
 ; One file, no choices: double-click, ClinicSafeAI is installed for the signed-in user (no
 ; administrator rights), a desktop and Start-menu shortcut are made, and the app starts.

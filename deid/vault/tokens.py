@@ -11,9 +11,11 @@ import re
 import secrets
 import unicodedata
 
+from contracts import TOKEN_PATTERN
+
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # Crockford Base32: no I, L, O, U
 TOKEN_LENGTH = 6
-TOKEN_RE = re.compile(r"\[([A-Z_]+)-([0-9A-HJKMNP-TV-Z]{6})\]")
+TOKEN_RE = re.compile(TOKEN_PATTERN)
 
 # Lookup keys ignore formatting: digits only for numbers that are written many ways; letters and
 # digits for identifiers that may contain letters, so "XJ123" and "BCB123" stay distinct.

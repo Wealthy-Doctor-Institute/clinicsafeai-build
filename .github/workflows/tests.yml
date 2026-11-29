@@ -29,5 +29,17 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt
+      - name: Text recognition for pictures and scanned pages (Tesseract 5; D-32, D-40)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            choco install tesseract --version=5.5.0.20241111 -y --no-progress
+            echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
+            "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
+          else
+            brew install tesseract
+            echo "TESSERACT_HOME=$(brew --prefix)" >> "$GITHUB_ENV"
+            "$(brew --prefix)/bin/tesseract" --version
+          fi
       - run: python -m ruff check .
       - run: python -m pytest -q

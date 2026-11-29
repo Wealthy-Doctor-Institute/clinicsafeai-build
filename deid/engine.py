@@ -22,14 +22,16 @@ import time
 from dataclasses import dataclass, field
 from datetime import date
 
-from contracts import CATEGORIES, CanonicalDocument, DocumentResult, Finding, GateState
+from contracts import CATEGORIES, CanonicalDocument, DocumentResult, Finding
 
 from . import __version__
+from .columns import SCAN, SKIP, WHOLE, ColumnPlan, plan_columns, split_csv_cells
 from .models import records as model_records
+from .release import release_gate
 from .names import NAME_TYPES, NameIndex, promotable, relative_context
 from .pipeline import DeidConfig, Deidentifier, _trim, normalize_text
 from .recognizers import _STATE_ABBR
-from .taxonomy import CLINICAL_TERMS, RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
+from .taxonomy import CLINICAL_TERMS, PAYER_NAMES, RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
 from .vault import InMemoryTokenVault
 
 _REVIEW_REASON = {"near_miss": "low_confidence", "lowercase_name": "lowercase_name"}
@@ -47,13 +49,36 @@ _LABEL_WORDS = (
     "e-?mail|phone|telephone|tel|fax|name|names|surname|dob|address|addr|city|town|state|county|country|mrn|ssn|"
     "id|ids|number|num|no|code|diagnosis|dx|notes?|comments?|provider|physician|doctor|clinician|age|sex|gender|"
     "plan|group|year|month|day|time|status|type|reason|medication|medications|allergies|unit|room|bed|npi|"
-    "license|device|serial|ip|url|website|web|employer|occupation|relationship|guardian|caregiver|next|kin|and|or|the")
-_COLUMN_LABEL = re.compile(rf"(?i)^\s*(?:(?:{_LABEL_WORDS})\b[\s_\-/#.:()]*)+$")
+    "license|device|serial|ip|url|website|web|employer|occupation|relationship|guardian|caregiver|next|kin|and|or|the|"
+    # billing and claims exports
+    "claim|claims|ref|reference|payer|payor|insurer|carrier|canonical|ambiguous|mixed|line|lines|count|total|"
+    "charge|charges|adjustment|adjustments|receipt|receipts|payment|payments|paid|balance|amount|due|billed|"
+    "allowed|workflow|priority|escalation|level|has|is|unreviewed|reviewed|change|changes|days|since|dos|aging|"
+    "bucket|category|flag|stage|queue|tier|source|financial|class|cpt|icd|modifier|place|pos|units|charge")
+# The words may be joined by spaces, underscores or other separators ("Member ID", "member_id").
+_COLUMN_LABEL = re.compile(rf"(?i)^\s*(?:(?:{_LABEL_WORDS})(?![a-z0-9])[\s_\-/#.:()]*)+$")
+# A machine-style column name ("tebra_status_mixed", "lineCount"): never a person's name or code.
+_MACHINE_LABEL = re.compile(r"^(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z]+(?:[A-Z][a-z0-9]+)+)$")
+
+
+def _label_text(text: str) -> bool:
+    text = text.strip()
+    return bool(text) and bool(_COLUMN_LABEL.match(text) or _MACHINE_LABEL.fullmatch(text))
+
+
+_TABLE_CELLS = ("csv_cell", "xlsx_cell")      # a CSV file, or a sheet of a workbook (contract 0.3.0)
 
 
 def _column_label(unit) -> bool:
     loc = unit.locator
-    return loc.kind == "csv_cell" and loc.row == 0 and bool(_COLUMN_LABEL.match(unit.text)) and bool(unit.text.strip())
+    return loc.kind in _TABLE_CELLS and loc.row == 0 and _label_text(unit.text)
+
+
+def _column(loc) -> tuple[int, int] | None:
+    """(sheet, column) of a table cell; a CSV file is sheet 0."""
+    if loc.kind not in _TABLE_CELLS or loc.col is None:
+        return None
+    return (loc.table or 0, loc.col)
 
 
 def _permitted_year(text: str, today_year: int) -> bool:
@@ -86,7 +111,22 @@ def _permitted_generalized(text: str, start: int, end: int) -> bool:
 
 
 _VERIFY_ROUNDS = 3
+_ORGANIZATIONS = frozenset({"HOSPITAL", "ORGANIZATION"})
+_TITLE = re.compile(r"\b(?:Mr|Mrs|Ms|Miss|Mx|Dr|Prof)\.?\s+[A-Z]")
 _AGE = re.compile(r"\d{1,3}")
+
+
+def _is_label(value: str, spans: list, review: list[dict]) -> bool:
+    """A value of an operational column that may stay as it is (`_confirm_skips`)."""
+    if any(item["kind"] == "detector_error" for item in review):
+        return False
+    for s in spans:
+        if s.entity in NAME_TYPES:
+            if value[s.start:s.end].strip().casefold() not in PAYER_NAMES:
+                return False
+        elif "rules" in s.sources and CATEGORIES.get(s.entity) and s.entity not in _ORGANIZATIONS:
+            return False                # a pattern the rules report: phone, MRN, date, ...
+    return not any(item["entity"] in NAME_TYPES for item in review)
 
 
 @dataclass
@@ -103,6 +143,22 @@ class _Job:
     canonical: dict[str, str] = field(default_factory=dict)  # finding_id -> full name looked up in the vault
     blocks: dict[str, int] = field(default_factory=dict)
     counter: int = 0
+    plans: dict[tuple[int, int], ColumnPlan] = field(default_factory=dict)  # (sheet, column) -> plan (deid/columns.py)
+    header: dict[int, list[str]] = field(default_factory=dict)  # sheet -> header row; a CSV file is sheet 0
+    table_source: bool = False                                  # a CSV file or a workbook
+    skipped: set[str] = field(default_factory=set)              # units in skipped columns: not detected or verified
+    # Second-check results of the current pass by (rendered text, protected ranges).
+    verified: dict[tuple, list[dict]] = field(default_factory=dict)
+
+
+def _unprotected_text(text: str, protected: list[tuple[int, int]]) -> bool:
+    """Whether any letter or digit lies outside the protected (replaced) ranges."""
+    pos = 0
+    for start, end in sorted(protected):
+        if any(ch.isalnum() for ch in text[pos:start]):
+            return True
+        pos = max(pos, end)
+    return any(ch.isalnum() for ch in text[pos:])
 
 
 def _subtract(span: tuple[int, int], taken: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -149,6 +205,11 @@ class ClinicPrivacyEngine:
 
         findings: list[Finding] = []
         deadline = None if self.timeout_s is None else time.monotonic() + self.timeout_s
+        detected: dict[str, tuple] = {}             # identical cells are detected once
+        if doc.source_type in ("csv", "xlsx"):
+            job.table_source = True
+            self._plan_columns(job, doc)
+            detected = self._confirm_skips(job)
         for unit in doc.units:
             u = job.units[unit.unit_id]
             if deadline is not None and time.monotonic() >= deadline:
@@ -156,16 +217,25 @@ class ClinicPrivacyEngine:
                 u.failed = True
                 continue
             category = unit.column_category
+            plan = self._plan(job, unit)
+            if plan is not None and plan.action == WHOLE and category is None:
+                category = plan.category
             if category in CATEGORIES and category not in SAFE_HARBOR_PERMITTED:
                 # Schema rule: the whole cell of a known identifier column is one finding.
                 start, end = len(u.text) - len(u.text.lstrip()), len(u.text.rstrip())
                 if end > start:
                     findings.append(self._finding(job, unit.unit_id, start, end, category, 1.0, ["schema"], "auto"))
                 continue
+            if plan is not None and plan.action == SKIP:
+                job.skipped.add(unit.unit_id)
+                continue
             if _column_label(unit):
+                job.skipped.add(unit.unit_id)       # a column name: neither detected nor checked again
                 continue
             try:
-                spans, review = self._deid.detect_with_review(u.text)
+                if u.text not in detected:
+                    detected[u.text] = self._deid.detect_with_review(u.text)
+                spans, review = detected[u.text]
             except Exception:                       # fail closed; the message may quote document text
                 self._fail(job, u)
                 continue
@@ -184,14 +254,87 @@ class ClinicPrivacyEngine:
         self._refresh(job, doc.job_id, findings, list(job.units), redacted)
         return self._result(job, doc.job_id, findings, redacted)
 
+    @staticmethod
+    def _plan_columns(job: _Job, doc: CanonicalDocument) -> None:
+        """One plan per column of each table: the CSV file, or each sheet of a workbook."""
+        header: dict[int, dict[int, str]] = {}
+        columns: dict[int, dict[int, list[str]]] = {}
+        schema: dict[int, dict[int, str | None]] = {}
+        for unit in doc.units:
+            key = _column(unit.locator)
+            if key is None or unit.hidden:
+                continue
+            table, col = key
+            if unit.locator.row == 0:
+                header.setdefault(table, {})[col] = unit.text
+                continue
+            columns.setdefault(table, {}).setdefault(col, []).append(unit.text)
+            if unit.column_category:
+                schema.setdefault(table, {})[col] = unit.column_category
+        for table in sorted(set(header) | set(columns)):
+            names, values = header.get(table, {}), columns.get(table, {})
+            job.header[table] = [names.get(c, "") for c in range(max([*names, *values], default=-1) + 1)]
+            for col, plan in plan_columns(job.header[table], values, schema.get(table, {})).items():
+                job.plans[(table, col)] = plan
+
+    def _confirm_skips(self, job: _Job) -> dict[str, tuple]:
+        """An operational column (status, payer, bucket) is skipped only while every one of its
+        values is a label. Each distinct value is detected once, like any cell; it is a label when
+        it has at most six words, no title before a name, nothing the pattern rules report, and no
+        name the models report. The models' other answers are not used here: they read aging
+        buckets as ages and ZIP codes ("120+", "91-120") and payer names as hospitals. A model name
+        hit that is exactly a known payer ("Molina") is the payer. One value that is not a label
+        puts the whole column back to detection (D-27, D-31). Returns the detections made, so the
+        cells are not detected twice."""
+        detected: dict[str, tuple] = {}
+        for col, plan in list(job.plans.items()):
+            if plan.action != SKIP or plan.shape != "values":
+                continue
+            for value in sorted(plan.values):
+                if len(value.split()) > 6 or _TITLE.search(value):
+                    labels = False
+                else:
+                    try:
+                        if value not in detected:
+                            detected[value] = self._deid.detect_with_review(value)
+                    except Exception:       # noqa: BLE001 - the cell loop detects it again and fails closed
+                        labels = False
+                    else:
+                        labels = _is_label(value, *detected[value])
+                if not labels:
+                    job.plans[col] = ColumnPlan(SCAN, "operational_field_with_identifier")
+                    break
+        return detected
+
+    @staticmethod
+    def _plan(job: _Job, unit) -> ColumnPlan | None:
+        key = _column(unit.locator)
+        if not job.plans or key is None or not unit.locator.row or unit.hidden:
+            return None
+        return job.plans.get(key)
+
+    def column_plans(self, job_id: str) -> list[dict]:
+        """The decision for each column, for the report and the decision log (no cell values). A
+        workbook's columns also name their sheet (0-based)."""
+        job = self._job(job_id)
+        out = []
+        for (table, c), p in sorted(job.plans.items()):
+            names = job.header.get(table, [])
+            row = {"column": c, "header": names[c] if c < len(names) else "", "action": p.action,
+                   "reason": p.reason, "category": p.category}
+            out.append({"sheet": table, **row} if len(job.header) > 1 or table else row)
+        return out
+
     def apply_decision(self, result: DocumentResult, finding_id: str, action: str) -> DocumentResult:
         job = self._job(result.job_id)
-        if action not in ("remove", "keep"):
-            raise ValueError("action must be 'remove' or 'keep'")
+        if action not in ("remove", "keep", "undo"):
+            raise ValueError("action must be 'remove', 'keep' or 'undo'")
         findings = copy.deepcopy(result.findings)
         finding = next((f for f in findings if f.finding_id == finding_id), None)
         if finding is None or finding_id not in job.spans:
             raise ValueError(f"unknown finding {finding_id!r}")
+        if action == "undo":
+            return self._undo(job, result, findings, finding)
         if finding.status not in _DECIDABLE:
             raise ValueError("only review items can be removed or kept")
         finding.status = "removed_by_user" if action == "remove" else "kept_by_user"
@@ -200,6 +343,30 @@ class ClinicPrivacyEngine:
         if finding.category in NAME_TYPES and self._link_names(job, findings):
             changed = list(job.units)       # linked to a full name, or the name was propagated
         self._refresh(job, result.job_id, findings, changed, redacted)
+        return self._result(job, result.job_id, findings, redacted)
+
+    def _undo(self, job: _Job, result: DocumentResult, findings: list[Finding], finding: Finding) -> DocumentResult:
+        """Take back an item the reviewer added (contract 0.3.0). For a name, the other mentions
+        that only that name found ("propagation") go with it; the rest of the file is worked out
+        again, as the name or an age over 89 can change every unit."""
+        if finding.status != "added_by_user":
+            raise ValueError("only items the reviewer added can be taken back")
+        findings.remove(finding)
+        if finding.category in NAME_TYPES:
+            index = NameIndex()
+            for f in findings:
+                if f.status in _LINKABLE and "propagation" not in f.detectors:
+                    start, end = job.spans[f.finding_id]
+                    index.add(f.category, job.units[f.unit_id].text[start:end])
+
+            def still_known(f: Finding) -> bool:
+                start, end = job.spans[f.finding_id]
+                return bool(index) and index.owner(f.category, job.units[f.unit_id].text[start:end]) is not None
+
+            findings[:] = [f for f in findings if "propagation" not in f.detectors or still_known(f)]
+            self._link_names(job, findings)
+        redacted = dict(result.redacted_units)
+        self._refresh(job, result.job_id, findings, list(job.units), redacted)
         return self._result(job, result.job_id, findings, redacted)
 
     def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
@@ -233,9 +400,13 @@ class ClinicPrivacyEngine:
         self._deid.detect_with_review(text)
         self._deid.residual(text, [])
 
-    def rescan_export(self, data: bytes, result: DocumentResult | None = None) -> list[Finding]:
+    def rescan_export(self, data: bytes, result: DocumentResult | None = None,
+                      table: int | None = None) -> list[Finding]:
         """Final scan of the written download (R5.4). With `result`, text the reviewer kept is
-        permitted where it appears whole (D-25); everything else that is found blocks the save."""
+        permitted where it appears whole (D-25), and a CSV export, or one sheet of a workbook read
+        back as CSV (`table`), is checked cell by cell under that job's column plans (D-27).
+        Everything else that is found blocks the save."""
+        job_id = result.job_id if result is not None else None
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -249,7 +420,12 @@ class ClinicPrivacyEngine:
         findings: list[Finding] = []
         taken: list[tuple[int, int]] = []
         this_year = date.today().year
-        for hit in self._deid.residual(text, protected):
+        job = self._jobs.get(job_id) if job_id else None
+        if job is not None and table is None and job.table_source and set(job.header) == {0}:
+            table = 0                               # a CSV download of a CSV file
+        hits = (self._rescan_csv(job, text, protected, table) if job is not None and table is not None
+                else self._deid.residual(text, protected))
+        for hit in hits:
             span = (hit["start"], hit["end"])
             if _subtract(span, taken) != [span]:
                 continue                            # same text reported by a second recognizer
@@ -278,6 +454,37 @@ class ClinicPrivacyEngine:
                 if any(ch.isalnum() for ch in value):
                     values.add(value)
         return sorted(values, key=len, reverse=True)
+    def _rescan_csv(self, job: _Job, text: str, protected: list[tuple[int, int]], table: int) -> list[dict]:
+        """Download re-scan of a CSV export, or of one sheet of a workbook read back as CSV, cell by
+        cell. A cell of a skipped column is passed only while it keeps the profiled shape (a number,
+        true/false, one of the column's values); any other cell, and every cell of a scanned column,
+        is checked as before. Identical cells are checked once. Offsets are those of the text."""
+        rows = split_csv_cells(text)
+        header = [text[a:b] for a, b in rows[0]] if rows else []
+        planned = job.header.get(table, [])
+        # Rows keep their own width, so the header may be shorter than the widest row; the columns
+        # it leaves out have no name in the source either.
+        if not rows or header != planned[:len(header)] or any(planned[len(header):]):
+            return list(self._deid.residual(text, protected))    # not the table we planned: check it all
+        cache: dict[tuple, list[dict]] = {}
+        hits: list[dict] = []
+        for r, row in enumerate(rows):
+            for c, (start, end) in enumerate(row):
+                cell = text[start:end]
+                plan = job.plans.get((table, c)) if r else None
+                if plan is not None and plan.action == SKIP and plan.allows(cell):
+                    continue
+                if r == 0 and _label_text(cell):
+                    continue                        # a column name, as in the source header
+
+                inside = [(a - start, b - start) for a, b in protected if start <= a and b <= end]
+                if not _unprotected_text(cell, inside):
+                    continue
+                key = (cell, tuple(inside))
+                if key not in cache:
+                    cache[key] = list(self._deid.residual(cell, inside))
+                hits.extend({**h, "start": h["start"] + start, "end": h["end"] + start} for h in cache[key])
+        return hits
 
     # -- job state ---------------------------------------------------------------------------
     def forget(self, job_id: str) -> None:
@@ -379,25 +586,42 @@ class ClinicPrivacyEngine:
     def _refresh(self, job: _Job, job_id: str, findings: list[Finding], unit_ids: list[str],
                  redacted: dict[str, str]) -> None:
         age = self._age_over_89(job, findings)
+        job.verified = {}                              # identical cells are checked once per pass
+        by_unit = self._by_unit(findings)
         for unit_id in unit_ids:
-            redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age)
+            redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age, by_unit)
         if self._link_names(job, findings):              # the second check found a known name part
+            by_unit = self._by_unit(findings)
             for unit_id in job.units:
-                redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age)
+                redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age, by_unit)
         if self._age_over_89(job, findings) != age:      # verification found an age over 89
+            by_unit = self._by_unit(findings)
             for unit_id in job.units:
-                redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, True)
+                redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, True, by_unit)
 
-    def _refresh_unit(self, job: _Job, job_id: str, unit_id: str, findings: list[Finding], age: bool) -> str:
+    @staticmethod
+    def _by_unit(findings: list[Finding]) -> dict[str, list[Finding]]:
+        out: dict[str, list[Finding]] = {}
+        for f in findings:
+            out.setdefault(f.unit_id, []).append(f)
+        return out
+
+    def _refresh_unit(self, job: _Job, job_id: str, unit_id: str, findings: list[Finding], age: bool,
+                      by_unit: dict[str, list[Finding]] | None = None) -> str:
         """Replace, verify the output, hide anything verification finds, and repeat."""
+        if by_unit is None:
+            by_unit = self._by_unit(findings)
+        mine = by_unit.setdefault(unit_id, [])
         for round_no in range(_VERIFY_ROUNDS + 1):
-            output, segments, protected = self._render(job, job_id, unit_id, findings, age)
-            if round_no == _VERIFY_ROUNDS:
+            output, segments, protected = self._render(job, job_id, unit_id, mine, age)
+            if round_no == _VERIFY_ROUNDS or unit_id in job.skipped:
                 break
-            new = self._verify(job, unit_id, output, segments, protected, findings)
-            if not new:
-                break
+            before = [job.spans[f.finding_id] for f in mine]
+            new = self._verify(job, unit_id, output, segments, protected, mine)
+            if not new and before == [job.spans[f.finding_id] for f in mine]:
+                break                               # nothing new and no town widened (D-40)
             findings.extend(new)
+            mine.extend(new)
         return output
 
     def _render(self, job: _Job, job_id: str, unit_id: str, findings: list[Finding], age: bool):
@@ -460,7 +684,12 @@ class ClinicPrivacyEngine:
 
         taken = sorted(job.spans[f.finding_id] for f in findings if f.unit_id == unit_id)
         new = []
-        for hit in self._deid.residual(output, protected):
+        if not _unprotected_text(output, protected):
+            return new                          # the whole cell is a code or tag: nothing left to check
+        key = (output, tuple(protected))
+        if key not in job.verified:
+            job.verified[key] = list(self._deid.residual(output, protected))
+        for hit in job.verified[key]:
             if _permitted_generalized(output, hit["start"], hit["end"]):
                 continue                        # same rule as the download re-scan ("MRN" before a code)
             span = (source(hit["start"], False), source(hit["end"], True))
@@ -468,10 +697,36 @@ class ClinicPrivacyEngine:
                 start, end = _trim(u.text, start, end)
                 if end <= start or not any(ch.isalnum() for ch in u.text[start:end]):
                     continue
+                if self._widen_town(job, unit_id, findings, hit, start, end):
+                    taken = sorted(job.spans[f.finding_id] for f in findings if f.unit_id == unit_id)
+                    continue
                 new.append(self._finding(job, unit_id, start, end, hit["entity"], hit["score"],
                                          [hit["engine"]], "review", "verifier"))
                 taken = sorted(taken + [(start, end)])
         return new
+
+    @staticmethod
+    def _widen_town(job: _Job, unit_id: str, findings: list[Finding], hit: dict, start: int, end: int) -> bool:
+        """A town the second check reports one word wider than the town already found ("North"
+        next to "Kara" in "North Kara, WA") is one town: the town found grows, instead of a second
+        code and a second review item (D-40). Only a town, only one space apart, and never a kept
+        item: the reviewer's Keep is final (D-25)."""
+        if hit["entity"] != "CITY":
+            return False
+        text = job.units[unit_id].text
+        for f in findings:
+            if f.unit_id != unit_id or f.category != "CITY" or f.status in ("kept_by_user", "review"):
+                continue
+            a, b = job.spans[f.finding_id]
+            if text[end:a] == " " or text[b:start] == " ":
+                a, b = min(a, start), max(b, end)
+                job.spans[f.finding_id] = (a, b)
+                index_map = job.units[unit_id].index_map
+                f.start, f.end = index_map[a], index_map[b - 1] + 1
+                if hit["engine"] not in f.detectors:
+                    f.detectors = [*f.detectors, hit["engine"]]
+                return True
+        return False
 
     # -- result ------------------------------------------------------------------------------
     def _result(self, job: _Job, job_id: str, findings: list[Finding], redacted: dict[str, str]) -> DocumentResult:
@@ -483,6 +738,6 @@ class ClinicPrivacyEngine:
                 key = f.review_reason or "low_confidence"
                 reasons[key] = reasons.get(key, 0) + 1
         reasons.update(job.blocks)
-        gate = GateState.BLOCK if job.blocks else GateState.REVIEW if reasons else GateState.PASS
+        gate = release_gate(reasons, job.blocks)
         models = model_records() if self.models is None else list(self.models)
         return DocumentResult(job_id, findings, redacted, gate.value, reasons, __version__, models)

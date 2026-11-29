@@ -121,12 +121,12 @@ try {
   await page.getByRole("button", { name: "I understand" }).click();
   const formatSelect = page.locator(".card", { hasText: "Share with your AI service" }).locator("select");
   assert.equal(await formatSelect.inputValue(), "txt", "the default download is the same type as the file (D-25)");
-  await formatSelect.selectOption("md");
   await page.getByLabel(/Add a first line/).check();
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download for AI" }).click()]);
-  assert.match(download.suggestedFilename(), /^deidentified_\d{4}-\d{2}-\d{2}_\d{4}\.md$/, "neutral file name");
+  // A text file downloads as text, its own type (D-33); the first line is plain text there.
+  assert.match(download.suggestedFilename(), /^deidentified_\d{4}-\d{2}-\d{2}_\d{4}\.txt$/, "neutral file name");
   const content = readFileSync(await download.path(), "utf-8");
-  assert.match(content.split("\n")[0], /^<!-- Safe Harbor candidate, \d{4}-\d{2}-\d{2}, engine [\w.+-]+ -->$/);
+  assert.match(content.split("\n")[0], /^Safe Harbor candidate, \d{4}-\d{2}-\d{2}, engine [\w.+-]+$/);
   for (const value of [...SEEDED, missed]) assert.ok(!content.includes(value), `download hides ${value}`);
   assert.ok(content.includes("Heberden"), "the kept item is in the download (D-25)");
   const patient = content.match(/\[PATIENT-[0-9A-Z]{6}\]/g) ?? [];
@@ -162,8 +162,14 @@ try {
   await page.getByText("Not found on this computer: [PERSON-ZZZZZZ]").waitFor();
   await shot(page, "restored");
 
-  // Spec 9.4 Lock, then unlock with the PIN.
+  // Spec 9.4 Lock, then unlock with the PIN. With files open, Lock asks first: their unsaved review
+  // decisions are lost. "Keep working" leaves everything as it was.
   await nav.getByRole("button", { name: "Lock" }).click();
+  await page.getByText(/Lock closes (the open file|all \d+ open files)/).waitFor();
+  await page.getByRole("button", { name: "Keep working" }).click();
+  assert.equal(await page.getByRole("heading", { name: "ClinicSafeAI is locked" }).count(), 0, "keep working stays unlocked");
+  await nav.getByRole("button", { name: "Lock" }).click();
+  await page.getByRole("button", { name: "Lock now" }).click();
   await page.getByRole("heading", { name: "ClinicSafeAI is locked" }).waitFor();
   await page.getByLabel("PIN").fill("000000");
   await page.getByRole("button", { name: "Unlock" }).click();
@@ -220,6 +226,8 @@ try {
   await page.getByLabel("PIN").fill(RECOVERED_PIN);
   await page.getByRole("button", { name: "Unlock" }).click();
   await page.getByText("Drop a file here").waitFor();
+  // SEC-6: Lock closed every open file; none is listed after unlocking.
+  assert.equal(await page.locator(".recent .item").count(), 0, "lock closes open files");
 
   // Contract 0.4.0: pasted text goes through the same check, and is recorded as pasted.
   await nav.getByRole("button", { name: "New file" }).click();
@@ -232,7 +240,7 @@ try {
   assert.ok(!pasted.join(" ").includes("Delgado") && !pasted.join(" ").includes("7731904"), "pasted text is checked");
   await shot(page, "pasted");
 
-  // History: facts only, filters, details and the audit report (D-27).
+  // History: facts only, filters, details and the audit report (D-35).
   await nav.getByRole("button", { name: "History" }).click();
   await page.locator("table.data tbody tr").first().waitFor();
   const historyText = await page.locator(".page").innerText();

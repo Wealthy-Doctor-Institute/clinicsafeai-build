@@ -1,4 +1,4 @@
-"""Task history, preferences and the Test lab (contract 0.4.0; D-27, D-29; invariant 3).
+"""Task history, preferences and the Test lab (contract 0.4.0; D-35, D-37; invariant 3).
 Synthetic data only."""
 
 import json
@@ -143,7 +143,7 @@ def test_sec3_workspace_calls_write_one_audit_event_without_content(wclient, cap
 # -- preferences ---------------------------------------------------------------------------------
 def test_preferences_default_save_and_persist(wclient, home):
     prefs = wclient.get("/v1/preferences").json()
-    assert prefs["language"] == "en" and prefs["default_formats"]["docx"] == "docx"
+    assert prefs["language"] == "en" and prefs["default_formats"]["docx"] == "same"      # the file's own type
     saved = wclient.put("/v1/preferences", json={"language": "zh-CN", "default_formats": {"docx": "md"}}).json()
     assert saved["language"] == "zh-CN" and saved["default_formats"] == {**prefs["default_formats"], "docx": "md"}
     assert PreferencesStore(home / "preferences.json").get() == saved

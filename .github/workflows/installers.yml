@@ -1,17 +1,19 @@
 name: installers
 
-# Production release of the clinic installers (spec R1.1, R1.4, R1.5; decisions D-26, D-31):
+# Production release of the clinic installers (spec R1.1, R1.4, R1.5; decisions D-34, D-39):
 # ClinicSafeAI-Setup-<v>.exe for Windows and ClinicSafeAI-<v>.dmg for macOS (Apple silicon), each
 # with the SHA-256-checked models inside. Nothing reaches a release unless, on both systems:
 #   1. lint, every Python test and the screen unit tests pass;
 #   2. the accuracy release gate passes with the verified models (tests/test_release_gate.py:
 #      no identifier left visible in the reference and both held-out synthetic sets);
 #   3. the installer installs on a clean runner (Windows silently, macOS from the disk image);
-#   4. the installed app passes its self-test (OS key store, SQLCipher, verified models), opens its
-#      own window showing the review screen, and runs every file type end to end with the models
-#      (app/ui/e2e/formats.mjs against the installed app);
+#   4. the installed app passes its self-test (OS key store, SQLCipher, verified models, text
+#      recognition inside the app); in its own window a synthetic note goes from set-up through
+#      approval to a download saved on disk (app/launcher/window_check.py: the one path a browser
+#      test cannot see); and every file type runs end to end with the models
+#      (app/ui/e2e/formats.mjs against the installed app, pictures and scanned pages included);
 #   5. every file is under 2 GB, so the release can hold it.
-# Run it from the Actions tab ("Run workflow") for artifacts, or push a tag v* (for example v1.2.0)
+# Run it from the Actions tab ("Run workflow") for artifacts, or push a tag v* (for example v1.3.0)
 # to also create a draft GitHub release with both installers, SHA256SUMS.txt and INSTALL.md.
 # Synthetic data only; only the model fetch and the package installs use the network.
 
@@ -64,6 +66,18 @@ jobs:
         with:
           node-version: "22"
       - run: python -m pip install -r requirements-dev.txt -r requirements-build.txt
+      - name: Text recognition for pictures and scanned pages (Tesseract 5; D-32, D-40)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            choco install tesseract --version=5.5.0.20241111 -y --no-progress
+            echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
+            "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
+          else
+            brew install tesseract
+            echo "TESSERACT_HOME=$(brew --prefix)" >> "$GITHUB_ENV"
+            "$(brew --prefix)/bin/tesseract" --version
+          fi
 
       # 1. Code checks
       - name: Lint
@@ -101,8 +115,9 @@ jobs:
         run: python -m pytest -q -m models tests/test_release_gate.py
 
       # 3. Build and install
-      - name: Build the app with the models next to it (PyInstaller)
-        run: python scripts/build_launcher.py --models models
+      - name: Build the app with the models next to it and text recognition inside (PyInstaller)
+        shell: bash
+        run: python scripts/build_launcher.py --models models --tesseract "$TESSERACT_HOME"
       - name: Inno Setup (Windows)
         if: runner.os == 'Windows'
         run: choco install innosetup -y --no-progress
@@ -123,7 +138,7 @@ jobs:
           if (-not (Test-Path (Join-Path $target "models/MANIFEST.json"))) { throw "models not installed" }
           if (-not (Test-Path (Join-Path $env:APPDATA "Microsoft/Windows/Start Menu/Programs/ClinicSafeAI.lnk"))) { throw "no Start-menu shortcut" }
           "INSTALLED_APP=$(Join-Path $target 'ClinicSafeAI.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          python .github/scripts/run_built_app.py --home (Join-Path $env:RUNNER_TEMP "home-installed") --app (Join-Path $target "ClinicSafeAI.exe") -- --self-test-vault
+          python .github/scripts/run_built_app.py --home (Join-Path $env:RUNNER_TEMP "home-installed") --app (Join-Path $target "ClinicSafeAI.exe") -- --self-test-vault --require-text-recognition
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Open the disk image, copy the app out and self-test it (macOS)
         if: runner.os == 'macOS'
@@ -138,10 +153,10 @@ jobs:
           hdiutil detach "$RUNNER_TEMP/csa-dmg"
           test -f "$RUNNER_TEMP/Applications/ClinicSafeAI.app/Contents/Resources/models/MANIFEST.json"
           echo "INSTALLED_APP=$RUNNER_TEMP/Applications/ClinicSafeAI.app/Contents/MacOS/ClinicSafeAI" >> "$GITHUB_ENV"
-          python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-installed" --app "$RUNNER_TEMP/Applications/ClinicSafeAI.app/Contents/MacOS/ClinicSafeAI" -- --self-test-vault
+          python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-installed" --app "$RUNNER_TEMP/Applications/ClinicSafeAI.app/Contents/MacOS/ClinicSafeAI" -- --self-test-vault --require-text-recognition
 
       # 4. The installed app: its window and every file type with the models
-      - name: Installed app opens its own window with the review screen (D-27)
+      - name: Installed app opens its own window and saves a download of a synthetic note inside it (D-35, D-40)
         shell: bash
         env:
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
@@ -160,6 +175,8 @@ jobs:
           E2E_APP: ${{ env.INSTALLED_APP }}
           E2E_MODELS: "1"
           PYTHON: python
+        # Pictures and scanned pages are read by the text recognition inside the installed app:
+        # the built app never runs a Tesseract found elsewhere on a Windows computer's PATH.
         run: node e2e/formats.mjs
 
       # 5. Sizes and upload

@@ -13,6 +13,7 @@ token for every start (CLAUDE.md invariant 10).
 | Disk encryption (R1.6) | BitLocker or Device encryption on the drive that holds the vault | FileVault on, finished | The app does not start and says how to turn it on |
 | Key store | Windows Credential Manager (your user account) | Login Keychain | The app does not start |
 | Models | A `models` folder with `MANIFEST.json` next to `ClinicSafeAI.exe` | A `models` folder next to `ClinicSafeAI.app` | The app does not start; every model file is SHA-256 checked |
+| Text recognition (pictures and scanned pages, D-32, D-40) | Bundled in the `tesseract` folder next to `ClinicSafeAI.exe` | Bundled inside the app (`Contents/Frameworks/tesseract`) when built with `--tesseract "$(brew --prefix)"`; otherwise Tesseract from Homebrew on that Mac | The app starts; pictures and scanned pages are not read, a page with no text blocks the file, and PDF or picture downloads are not offered |
 
 The builds are not signed yet (decision D-4). The first time: on Windows, SmartScreen shows
 "Windows protected your PC": choose **More info**, then **Run anyway**. On macOS, right-click
@@ -41,7 +42,16 @@ pip install -r requirements-dev.txt -r requirements-build.txt
 cd app/ui && npm ci && npm run build && cd ../..
 python scripts/fetch_models.py --out models          # once, needs the network
 python scripts/build_launcher.py --models models --zip
+# Windows: bundle text recognition from a Tesseract 5 installation (UB Mannheim installer or choco install tesseract)
+python scripts/build_launcher.py --models models --tesseract "C:/Program Files/Tesseract-OCR" --zip
+# macOS: the same from Homebrew (brew install tesseract); PyInstaller collects and signs the libraries
+python scripts/build_launcher.py --models models --tesseract "$(brew --prefix)" --zip
 ```
+
+`--tesseract` copies `tesseract.exe`, its DLLs, the English language data and the output settings
+into `dist/ClinicSafeAI/tesseract/` (training tools, other languages and the uninstaller are left
+out) with a NOTICE for its Apache-2.0 licence; sign them with the rest (docs/SIGNING.md). The built
+app runs only that copy or an installed Tesseract, never one found through the PATH.
 
 Output: `dist/ClinicSafeAI/` with `ClinicSafeAI.exe` and `models/` (Windows), or
 `dist/ClinicSafeAI.app` with `dist/models/` (macOS), and `dist/ClinicSafeAI-<system>-<machine>.zip`.
@@ -52,7 +62,7 @@ with `--self-test-vault` (rules only, then with the verified models found next t
 closes the window,
 and uploads the app with its models folder for seven days.
 
-## Installers for clinics (D-26)
+## Installers for clinics (D-34)
 
 Physicians get one file and no terminal: `ClinicSafeAI-Setup-<version>.exe` (Windows) or
 `ClinicSafeAI-<version>.dmg` (macOS). Build them on the matching system after the app:
@@ -72,7 +82,8 @@ guide to send with the file is `docs/install/INSTALL.md`.
 ClinicSafeAI --self-test        # starts, checks health, the review screen and the vault status, stops
 ```
 
-It prints one line per check and no address, token or document content. `--self-test-vault` also
+It prints one line per check and no address, token or document content. Text recognition is
+reported; `--require-text-recognition` makes it a failed check (the build workflow uses it). `--self-test-vault` also
 sets up a vault and de-identifies a synthetic note; it runs only in the build workflow (`CI=true`),
 because it would replace the vault key in this computer's key store.
 

@@ -1,10 +1,6 @@
-"""Export writers (R5.2, R5.3; D-25). They write the redacted text from DocumentResult.redacted_units
+"""Export writers (R5.2, R5.3). They write the redacted text from DocumentResult.redacted_units
 and use the CanonicalDocument only for order and position (locators). The original text of a
 unit is never read here. Hidden units (properties, comments, tracked changes) are not exported.
-
-A Word or PDF download is a new file built from that text with the standard library: paragraphs
-in order, tables as tables (Word) or rows (PDF), one PDF page per source page. Nothing is copied
-from the source file, so no part, property, author name, picture or embedded object carries over.
 """
 
 from __future__ import annotations
@@ -16,9 +12,9 @@ import zipfile
 from datetime import date
 from xml.sax.saxutils import escape
 
-from contracts import EXPORT_FORMATS, CanonicalDocument, DocumentResult, ExportNotPossible
+from contracts import CanonicalDocument, DocumentResult
 
-EXPORT_EXTENSIONS = ("txt", "md", "csv", "docx", "pdf", "xlsx")
+EXPORT_EXTENSIONS = ("md", "txt", "csv", "xlsx", "docx", "json", "pdf", "png", "jpg", "tiff")
 
 
 def neutral_name(number: int, extension: str, day: date | None = None) -> str:
@@ -31,30 +27,33 @@ def neutral_name(number: int, extension: str, day: date | None = None) -> str:
     return f"deidentified_{(day or date.today()).isoformat()}_{number:04d}.{extension}"
 
 
-def _blocks(doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str, object]]:
-    """Visible content in document order: ("paragraph", text) or ("table", rows of cell texts)."""
-    return [(kind, content) for kind, content, _ in _paged_blocks(doc, result)]
+def restored_name(number: int, extension: str, day: date | None = None) -> str:
+    """`restored_YYYY-MM-DD_NNNN.<ext>` for a file with the names put back (contract 0.4.0)."""
+    return "restored_" + neutral_name(number, extension, day)[len("deidentified_"):]
 
 
-def _paged_blocks(doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str, object, int | None]]:
-    """As _blocks, with the source page of each block (PDF sources; None otherwise)."""
+def _blocks(doc: CanonicalDocument, result: DocumentResult, only=None) -> list[tuple[str, object]]:
+    """Visible content in document order: ("paragraph", text) or ("table", rows of cell texts).
+    `only`, if given, picks the units to include (a Word download puts headers in their own part)."""
     if result.job_id != doc.job_id:
         raise ValueError("result does not belong to this document")
-    blocks: list[tuple[str, object, int | None]] = []
+    blocks: list[tuple[str, object]] = []
     key = None
     cells: dict[tuple[int, int], list[str]] = {}
-    table_page: list[int | None] = [None]
 
     def close() -> None:
         if cells:
-            rows = max(r for r, _ in cells) + 1
-            cols = max(c for _, c in cells) + 1
-            blocks.append(("table", [[" ".join(cells.get((r, c), [])) for c in range(cols)] for r in range(rows)],
-                           table_page[0]))
+            # Each row keeps its own width: one long row in a ragged export must not widen the rest.
+            widths: dict[int, int] = {}
+            for r, c in cells:
+                widths[r] = max(widths.get(r, 0), c + 1)
+            rows = [[" ".join(cells.get((r, c), [])) for c in range(widths.get(r, 0))]
+                    for r in range(max(widths) + 1)]
+            blocks.append(("table", rows))
             cells.clear()
 
     for unit in doc.units:
-        if unit.hidden:
+        if unit.hidden or (only is not None and not only(unit)):
             continue
         if unit.unit_id not in result.redacted_units:
             raise ValueError("a unit has no redacted text")       # fail closed: never fall back to the original
@@ -65,15 +64,20 @@ def _paged_blocks(doc: CanonicalDocument, result: DocumentResult) -> list[tuple[
             if unit_key != key:
                 close()
                 key = unit_key
-                table_page[0] = loc.page
             cells.setdefault((loc.row, loc.col), []).append(text)
         else:
             close()
             key = None
             if text.strip():
-                blocks.append(("paragraph", text, loc.page))
+                blocks.append(("paragraph", text))
     close()
     return blocks
+
+
+def _padded(rows: list[list[str]]) -> list[list[str]]:
+    """A table with every row as wide as the widest (text and Markdown tables of documents)."""
+    width = max((len(row) for row in rows), default=0)
+    return [row + [""] * (width - len(row)) for row in rows]
 
 
 class TextWriter:
@@ -85,7 +89,7 @@ class TextWriter:
             if kind == "paragraph":
                 parts.append(content)
             else:
-                parts.append("\n".join("\t".join(re.sub(r"\s+", " ", cell) for cell in row) for row in content))
+                parts.append("\n".join("\t".join(re.sub(r"\s+", " ", cell) for cell in row) for row in _padded(content)))
         return ("\n\n".join(parts) + "\n").encode("utf-8") if parts else b""
 
 
@@ -99,7 +103,7 @@ class MarkdownWriter:
                 parts.append(content)
                 continue
             lines = []
-            for index, row in enumerate(content):
+            for index, row in enumerate(_padded(content)):
                 lines.append("| " + " | ".join(re.sub(r"\s+", " ", cell).replace("|", "\\|") for cell in row) + " |")
                 if index == 0:
                     lines.append("|" + " --- |" * len(row))
@@ -107,302 +111,195 @@ class MarkdownWriter:
         return ("\n\n".join(parts) + "\n").encode("utf-8") if parts else b""
 
 
+# A spreadsheet runs a cell that starts with one of these as a formula when it opens a CSV file.
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+_PLAIN_NUMBER = re.compile(r"[-+]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?|[-+]?\$?\.\d+%?")
+
+
+def spreadsheet_literal(value: str) -> str:
+    """A CSV cell that opens in a spreadsheet as the reviewed text, never as a formula: text that
+    starts like a formula ("=HYPERLINK(...)", "+1 419 555 0182", "@SUM") is written with an
+    apostrophe first, which spreadsheets show as text. A plain number ("-320.08") stays a number."""
+    if len(value) > 1 and value.startswith(_FORMULA_START) and not _PLAIN_NUMBER.fullmatch(value):
+        return "'" + value
+    return value
+
+
 class CsvWriter:
-    """CSV with the same rows and columns as the source table."""
+    """CSV with the same rows and columns as the source table; formula-like text is literal."""
 
     def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str = "csv") -> bytes:
         out = io.StringIO(newline="")
         writer = csv.writer(out)
         for kind, content in _blocks(doc, result):
             for row in (content if kind == "table" else [[content]]):
-                writer.writerow(row)
+                writer.writerow([spreadsheet_literal(cell) for cell in row])
         return out.getvalue().encode("utf-8")
 
 
-_XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-_DOCX_PARTS = {
-    "[Content_Types].xml": (
-        _XML_DECL + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-        '<Default Extension="xml" ContentType="application/xml"/>'
-        '<Override PartName="/word/document.xml" '
-        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-        "</Types>"),
-    "_rels/.rels": (
-        _XML_DECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
-        'officeDocument" Target="word/document.xml"/></Relationships>'),
-}
-_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_PKG = "http://schemas.openxmlformats.org/package/2006/relationships"
+_NUMBER = re.compile(r"-?(?:0|[1-9]\d{0,14})(?:\.\d{1,15})?")
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+_STYLES = (f'<styleSheet xmlns="{_MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+           '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/>'
+           '</fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+           '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+           '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>')
 
 
-def _runs(text: str) -> str:
-    """One paragraph's text as Word runs: tabs and line breaks kept, nothing else."""
-    out = []
-    for i, line in enumerate(_NOT_XML.sub(" ", text).replace("\r\n", "\n").replace("\r", "\n").split("\n")):
-        if i:
-            out.append("<w:br/>")
-        for j, piece in enumerate(line.split("\t")):
-            if j:
-                out.append("<w:tab/>")
-            if piece:
-                out.append(f'<w:t xml:space="preserve">{escape(piece)}</w:t>')
-    return f"<w:r>{''.join(out)}</w:r>" if out else ""
-
-
-def _paragraph_xml(text: str, spaced: bool = True) -> str:
-    spacing = '<w:pPr><w:spacing w:after="160"/></w:pPr>' if spaced else ""
-    return f"<w:p>{spacing}{_runs(text)}</w:p>"
-
-
-def _table_xml(rows: list[list[str]]) -> str:
-    border = '<w:{0} w:val="single" w:sz="4" w:space="0" w:color="808080"/>'
-    borders = "".join(border.format(side) for side in ("top", "left", "bottom", "right", "insideH", "insideV"))
-    body = "".join("<w:tr>" + "".join(f"<w:tc><w:tcPr/>{_paragraph_xml(cell, spaced=False)}</w:tc>" for cell in row) + "</w:tr>"
-                   for row in rows)
-    return f'<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>{borders}</w:tblBorders></w:tblPr>{body}</w:tbl>'
-
-
-def _zip(parts: dict[str, str]) -> bytes:
-    """A package with fixed dates and no properties part: nothing about who made it or when."""
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as package:
-        for name, content in parts.items():
-            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
-            package.writestr(info, content.encode("utf-8"))
-    return out.getvalue()
-
-
-class DocxWriter:
-    """Word document built from the redacted text: paragraphs and tables in order."""
-
-    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str = "docx",
-              header: str | None = None) -> bytes:
-        body = [_paragraph_xml(header)] if header else []
-        for kind, content in _blocks(doc, result):
-            if kind == "paragraph":
-                body.append(_paragraph_xml(content))
-            else:
-                body.append(_table_xml(content))
-                body.append("<w:p/>")       # Word needs a paragraph between two tables
-        if not body or body[-1].startswith("<w:tbl"):
-            body.append("<w:p/>")
-        section = ('<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>'
-                   '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" '
-                   'w:footer="720" w:gutter="0"/></w:sectPr>')
-        document = _XML_DECL + f'<w:document xmlns:w="{_W}"><w:body>{"".join(body)}{section}</w:body></w:document>'
-        return _zip({**_DOCX_PARTS, "word/document.xml": document})
-
-
-# Helvetica advance widths (1/1000 em) for printable ASCII; other characters use a wide default
-# so that lines never run past the margin.
-_HELV = dict(zip(
-    " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~",
-    [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556,
-     556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278,
-     500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469,
-     556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500,
-     278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584]))
-_PDF_W, _PDF_H, _PDF_MARGIN, _PDF_SIZE, _PDF_LEAD = 612, 792, 72, 10.5, 14
-
-
-def _pdf_width(text: str) -> float:
-    return sum(_HELV.get(ch, 667) for ch in text) * _PDF_SIZE / 1000
-
-
-def _pdf_wrap(text: str, width: float) -> list[str]:
-    lines: list[str] = []
-    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        raw = raw.replace("\t", "    ")
-        if not raw.strip():
-            lines.append("")
-            continue
-        line = ""
-        for word in re.findall(r"\S+\s*", raw):
-            if line and _pdf_width((line + word).rstrip()) > width:
-                lines.append(line.rstrip())
-                line = ""
-            while _pdf_width(word.rstrip()) > width:       # a very long word: break it
-                cut = len(word)
-                while cut > 1 and _pdf_width(word[:cut]) > width:
-                    cut -= 1
-                lines.append(word[:cut])
-                word = word[cut:]
-            line += word
-        lines.append(line.rstrip())
-    return lines
-
-
-def _pdf_string(text: str) -> bytes:
-    try:
-        data = text.encode("cp1252")
-    except UnicodeEncodeError:
-        raise ExportNotPossible("characters the PDF font cannot show") from None
-    return data.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
-
-
-class PdfWriter:
-    """PDF built from the redacted text with the built-in Helvetica font: one page or more per
-    source page, table rows as lines with cells separated by " | ". No document information
-    dictionary, so no title, author or dates."""
-
-    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str = "pdf",
-              header: str | None = None) -> bytes:
-        width = _PDF_W - 2 * _PDF_MARGIN
-        pages: list[list[bytes]] = [[]]
-        y = _PDF_H - _PDF_MARGIN
-
-        def new_page() -> None:
-            nonlocal y
-            pages.append([])
-            y = _PDF_H - _PDF_MARGIN
-
-        def paragraph(text: str) -> None:
-            nonlocal y
-            for line in _pdf_wrap(text, width):
-                if y < _PDF_MARGIN + _PDF_LEAD:
-                    new_page()
-                if line:
-                    pages[-1].append(b"BT /F1 %.1f Tf %d %.1f Td (" % (_PDF_SIZE, _PDF_MARGIN, y)
-                                     + _pdf_string(line) + b") Tj ET")
-                y -= _PDF_LEAD
-            y -= _PDF_LEAD / 2                           # space between paragraphs
-
-        if header:
-            paragraph(header)
-        page_now = None
-        for kind, content, page in _paged_blocks(doc, result):
-            if page is not None and page_now is not None and page != page_now and pages[-1]:
-                new_page()
-            page_now = page if page is not None else page_now
-            if kind == "paragraph":
-                paragraph(content)
-            else:
-                for row in content:
-                    paragraph(" | ".join(re.sub(r"\s+", " ", cell).strip() for cell in row))
-        objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"",
-                   b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]
-        kids = []
-        for ops in pages:
-            stream = b"\n".join(ops)
-            kids.append(len(objects) + 1)
-            objects.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << /Font << /F1 3 0 R >> >> "
-                           b"/Contents %d 0 R >>" % (_PDF_W, _PDF_H, len(objects) + 2))
-            objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
-        objects[1] = b"<< /Type /Pages /Kids [" + b" ".join(b"%d 0 R" % k for k in kids) + b"] /Count %d >>" % len(kids)
-        out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
-        offsets = []
-        for index, body in enumerate(objects, start=1):
-            offsets.append(len(out))
-            out += b"%d 0 obj\n" % index + body + b"\nendobj\n"
-        xref = len(out)
-        out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
-        out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
-        out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
-        return bytes(out)
-
-
-_SHEET_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml"
-_XL_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-_PLAIN_NUMBER = re.compile(r"-?(?:0|[1-9]\d{0,14})(?:\.\d{1,15})?")
-
-
-def _column_letters(index: int) -> str:
-    letters = ""
-    index += 1
-    while index:
-        index, rest = divmod(index - 1, 26)
-        letters = chr(65 + rest) + letters
-    return letters
-
-
-def _xml_text(text: str) -> str:
-    return (_NOT_XML.sub("", text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            .replace('"', "&quot;"))
+def _letters(col: int) -> str:
+    out = ""
+    col += 1
+    while col:
+        col, rest = divmod(col - 1, 26)
+        out = chr(65 + rest) + out
+    return out
 
 
 class XlsxWriter:
-    """Excel workbook built from the redacted cells (contract 0.4.0): one worksheet per visible source
-    sheet, cells in their rows and columns. Never an edited copy of the source, so no formula,
-    comment, hidden sheet, defined name, property, picture or macro can carry over; sheets are named
-    Sheet1, Sheet2 and so on, not with the source names. Plain numbers stay numbers; everything
-    else is text. No styles, so a date reduced to its year shows as that year."""
+    """A workbook with the source's sheets, rows and columns, values only: no formulas, styles,
+    comments, names or properties. Sheets are named Sheet1, Sheet2, ..., never as in the source.
+    Text is written as text, so nothing can run as a formula; plain numbers stay numbers."""
 
     def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str = "xlsx") -> bytes:
-        tables = [content for kind, content in _blocks(doc, result) if kind == "table"]
-        paragraphs = [[content] for kind, content in _blocks(doc, result) if kind == "paragraph"]
-        if paragraphs:
-            tables.append(paragraphs)
-        if not tables:
-            tables = [[]]
-        sheets = {}
-        for n, rows in enumerate(tables, 1):
-            body = []
-            for r, row in enumerate(rows, 1):
-                cells = []
-                for c, value in enumerate(row):
-                    if not value:
-                        continue
-                    ref = f"{_column_letters(c)}{r}"
-                    if _PLAIN_NUMBER.fullmatch(value):
-                        cells.append(f'<c r="{ref}"><v>{value}</v></c>')
-                    else:
-                        cells.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{_xml_text(value)}</t></is></c>')
-                body.append(f'<row r="{r}">{"".join(cells)}</row>')
-            sheets[f"xl/worksheets/sheet{n}.xml"] = (
-                _XML_DECL + f'<worksheet xmlns="{_XL_NS}"><sheetData>{"".join(body)}</sheetData></worksheet>')
-        overrides = "".join(f'<Override PartName="/{name}" ContentType="{_SHEET_CT}.worksheet+xml"/>' for name in sheets)
-        parts = {
-            "[Content_Types].xml": (
-                _XML_DECL + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        if result.job_id != doc.job_id:
+            raise ValueError("result does not belong to this document")
+        sheets: dict[int, dict[int, dict[int, str]]] = {}
+        for unit in doc.units:
+            loc = unit.locator
+            if unit.hidden or loc.kind != "xlsx_cell":
+                continue
+            if unit.unit_id not in result.redacted_units:
+                raise ValueError("a unit has no redacted text")       # fail closed
+            sheets.setdefault(loc.table, {}).setdefault(loc.row, {})[loc.col] = result.redacted_units[unit.unit_id]
+        order = sorted(sheets) or [0]
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as package:
+            def put(name: str, text: str) -> None:
+                package.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)),
+                                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + text)
+            overrides = "".join(f'<Override PartName="/xl/worksheets/sheet{i + 1}.xml" ContentType="application/'
+                                f'vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(len(order)))
+            put("[Content_Types].xml",
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
                 '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
                 '<Default Extension="xml" ContentType="application/xml"/>'
-                f'<Override PartName="/xl/workbook.xml" ContentType="{_SHEET_CT}.sheet.main+xml"/>{overrides}</Types>'),
-            "_rels/.rels": (
-                _XML_DECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
-                'officeDocument" Target="xl/workbook.xml"/></Relationships>'),
-            "xl/workbook.xml": (
-                _XML_DECL + f'<workbook xmlns="{_XL_NS}" xmlns:r="{_REL_NS}"><sheets>'
-                + "".join(f'<sheet name="Sheet{n}" sheetId="{n}" r:id="rId{n}"/>' for n in range(1, len(sheets) + 1))
-                + "</sheets></workbook>"),
-            "xl/_rels/workbook.xml.rels": (
-                _XML_DECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                + "".join(f'<Relationship Id="rId{n}" Type="{_REL_NS}/worksheet" Target="worksheets/sheet{n}.xml"/>'
-                          for n in range(1, len(sheets) + 1)) + "</Relationships>"),
-            **sheets,
-        }
-        return _zip(parts)
+                '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.'
+                'spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/'
+                f'vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>{overrides}</Types>')
+            put("_rels/.rels", f'<Relationships xmlns="{_PKG}"><Relationship Id="rId1" Type="{_REL}/officeDocument" '
+                'Target="xl/workbook.xml"/></Relationships>')
+            names = "".join(f'<sheet name="Sheet{i + 1}" sheetId="{i + 1}" r:id="rId{i + 1}"/>' for i in range(len(order)))
+            put("xl/workbook.xml", f'<workbook xmlns="{_MAIN}" xmlns:r="{_REL}"><sheets>{names}</sheets></workbook>')
+            rels = "".join(f'<Relationship Id="rId{i + 1}" Type="{_REL}/worksheet" Target="worksheets/sheet{i + 1}.xml"/>'
+                           for i in range(len(order)))
+            put("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{_PKG}">{rels}<Relationship '
+                f'Id="rId{len(order) + 1}" Type="{_REL}/styles" Target="styles.xml"/></Relationships>')
+            put("xl/styles.xml", _STYLES)
+            for i, table in enumerate(order):
+                rows = []
+                for r, cells in sorted(sheets.get(table, {}).items()):
+                    out_cells = []
+                    for c, text in sorted(cells.items()):
+                        ref = f"{_letters(c)}{r + 1}"
+                        text = _NOT_XML.sub(" ", text)
+                        if _NUMBER.fullmatch(text):
+                            out_cells.append(f'<c r="{ref}"><v>{text}</v></c>')
+                        elif text:
+                            out_cells.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">'
+                                             f'{escape(text)}</t></is></c>')
+                    rows.append(f'<row r="{r + 1}">{"".join(out_cells)}</row>')
+                put(f"xl/worksheets/sheet{i + 1}.xml", f'<worksheet xmlns="{_MAIN}"><sheetData>{"".join(rows)}'
+                    '</sheetData></worksheet>')
+        return out.getvalue()
+
+
+def read_back_xlsx(data: bytes) -> list[tuple[int, bytes]]:
+    """Each sheet of a written workbook as CSV text, for the download re-scan (R5.4). Read with the
+    same adapter as an uploaded workbook, so whatever the file holds is seen."""
+    from .xlsx_adapter import XlsxAdapter
+
+    doc = XlsxAdapter().read(data, "read-back")
+    if doc.unsupported:
+        raise ValueError("the written workbook could not be read back")
+    sheets: dict[int, dict[int, dict[int, str]]] = {}
+    extra = []
+    for unit in doc.units:
+        loc = unit.locator
+        if loc.kind == "xlsx_cell":
+            sheets.setdefault(loc.table, {}).setdefault(loc.row, {})[loc.col] = unit.text
+        elif not (loc.kind == "metadata" and loc.field == "sheet_name"):
+            extra.append(unit.text)
+    out = []
+    for index, rows in sorted(sheets.items()):
+        buffer = io.StringIO(newline="")
+        writer = csv.writer(buffer)
+        for r in range(max(rows) + 1):
+            cells = rows.get(r, {})
+            writer.writerow([cells.get(c, "") for c in range(max(cells) + 1)] if cells else [])
+        out.append((index, buffer.getvalue().encode("utf-8")))
+    if extra:                                        # anything besides cells and the neutral sheet names
+        out.append((None, "\n".join(extra).encode("utf-8")))
+    return out
 
 
 class DocumentWriter:
     """Implements contracts.ExportWriter: picks the writer for the requested format."""
 
-    def __init__(self) -> None:
-        self._writers = {"md": MarkdownWriter(), "txt": TextWriter(), "csv": CsvWriter(),
-                         "docx": DocxWriter(), "pdf": PdfWriter(), "xlsx": XlsxWriter()}
+    # A download in the uploaded file's own type (D-33) exists only for that type of file. "pdf" here
+    # is the plain PDF built from the redacted text (documents/pdf_text_writer.py, D-40); the page
+    # download that keeps the look of the pages is contracts.PageWriter.
+    _ONLY_FOR = {"csv": "csv", "xlsx": "xlsx", "docx": "docx", "json": "json", "pdf": "pdf"}
 
-    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str, header: str | None = None) -> bytes:
+    def __init__(self) -> None:
+        from .docx_writer import DocxWriter
+        from .json_writer import JsonWriter
+        from .pdf_text_writer import PdfTextWriter
+
+        self._writers = {"md": MarkdownWriter(), "txt": TextWriter(), "csv": CsvWriter(), "xlsx": XlsxWriter(),
+                         "docx": DocxWriter(), "json": JsonWriter(), "pdf": PdfTextWriter()}
+
+    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str, header: str | None = None,
+              source: bytes | None = None) -> bytes:
         """`header` (R5.5) is the caller's first line, from contracts.export_header_text(): an HTML
-        comment in Markdown, plain text in .txt, the first paragraph in .docx and .pdf, never in CSV
-        (the columns stay as in the source). Raises ExportNotPossible when this document cannot be
-        written in this format."""
+        comment in Markdown, plain text in .txt, never in a file that keeps the source's shape.
+        `source` is the uploaded file; only the JSON writer uses it, for the structure."""
         if fmt not in self._writers:
-            raise ValueError("format must be one of " + ", ".join(EXPORT_EXTENSIONS))
-        if fmt not in EXPORT_FORMATS.get(doc.source_type, ()):
+            raise ValueError("format must be md, txt, csv, xlsx, docx, json or pdf")
+        if (fmt == "csv") != (doc.source_type == "csv") or self._ONLY_FOR.get(fmt, doc.source_type) != doc.source_type:
             raise ValueError("this format is not available for this kind of file")
-        if header is not None:
-            if fmt in ("csv", "xlsx"):
-                raise ValueError("a spreadsheet download has no header line")
-            if not header or "\n" in header or "\r" in header or "--" in header:
-                raise ValueError("the header must be one line of plain text")
-        if fmt in ("docx", "pdf"):
-            return self._writers[fmt].write(doc, result, fmt, header=header)
-        body = self._writers[fmt].write(doc, result, fmt)
+        if fmt == "json":
+            body = self._writers[fmt].write(doc, result, fmt, source=source)
+        else:
+            body = self._writers[fmt].write(doc, result, fmt)
         if header is None:
             return body
+        if fmt not in ("md", "txt"):
+            raise ValueError("this download has no header line")
+        if not header or "\n" in header or "\r" in header or "--" in header:
+            raise ValueError("the header must be one line of plain text")
         line = f"<!-- {header} -->" if fmt == "md" else header
         return (line + "\n").encode("utf-8") + body
+
+    def read_back(self, data: bytes, fmt: str) -> list[tuple[int | None, bytes]]:
+        """What the re-scan reads of a written download (contract 0.3.0, 0.4.0): the file itself,
+        one CSV text per sheet of a workbook, or all text of a Word or JSON file read as an upload."""
+        if fmt == "xlsx":
+            return read_back_xlsx(data)
+        if fmt == "docx":
+            from .docx_writer import read_back_docx
+
+            return read_back_docx(data)
+        if fmt == "json":
+            from .json_writer import read_back_json
+
+            return read_back_json(data)
+        if fmt == "pdf":
+            from .pdf_text_writer import read_back_pdf_text
+
+            return read_back_pdf_text(data)
+        if fmt not in ("md", "txt", "csv"):
+            raise ValueError("format must be md, txt, csv, xlsx, docx, json or pdf")
+        return [(None, data)]

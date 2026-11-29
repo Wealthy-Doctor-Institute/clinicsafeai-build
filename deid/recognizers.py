@@ -122,7 +122,7 @@ _ORDINAL_WORD = (r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth
                  r"thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|"
                  r"twenty[- ](?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)|thirtieth|"
                  r"thirty[- ]first)")
-# Dates written in full; a weekday before one is part of the date (held-out benchmark, D-28).
+# Dates written in full; a weekday before one is part of the date (held-out benchmark, D-36).
 _DATE_FORMS = (r"(?:" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}"
                r"|\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"\.?,?\s+\d{4}"
                r"|\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})"
@@ -185,7 +185,7 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     # One line only: "2025<blank line>Dear Dr." is not an address (found in the download re-scan).
     ("STREET", _STREET, 0.9),
     # The city right after a street address, when no state follows ("..., Suite 683, South Morganport
-    # in 1 week"; held-out benchmark, D-28). The comma is required, so a new sentence is not a city.
+    # in 1 week"; held-out benchmark, D-36). The comma is required, so a new sentence is not a city.
     ("CITY", _STREET + r",[ \t]+(?P<v>[" + _UP + "][" + _LO + "]+(?:[ \t][" + _UP + "][" + _LO + r"]+){0,2})\b(?![ \t]*,?[ \t]*" + _STATE_ABBR + r"\b)", 0.8),
     ("STREET", r"\b(?i:p\.?\s?o\.?\s+box)\s+\d+\b", 0.9),
     ("ZIP", r"\b" + _STATE_ABBR + r",? (?P<v>\d{5}(?:-\d{4})?)\b", 0.9),
@@ -196,7 +196,7 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("PATIENT", r"\b(?i:patient(?: name)?|pt(?: name)?|name|caller|guardian|proxy)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK + r"(?:,? (?:" + _NAME_TOK + r"|[A-Z]\.)){1,3})", 0.9),
     ("DOCTOR", r"\b(?i:attending|provider|physician|pcp|referring(?: physician| provider)?|signed by|electronically signed by|cc)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK + r"(?:,? (?:" + _NAME_TOK + r"|[A-Z]\.)){1,3})", 0.9),
     ("DOCTOR", r"\b(?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)? " + _NAME_TOK + r"),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
-    # "Gallagher, Richard MD": surname first, then the credential (held-out benchmark, D-28).
+    # "Gallagher, Richard MD": surname first, then the credential (held-out benchmark, D-36).
     ("DOCTOR", r"\b(?P<v>" + _NAME_TOK + r", " + _NAME_TOK + r"(?: [A-Z]\.?)?),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
     # "Cardiology (Weaver)": a consultant's surname in brackets after a specialty or service.
     ("DOCTOR", r"\b(?i:" + _SERVICE + r")\s*\((?:Dr\.?\s+)?(?P<v>(?!" + _EPONYM_WORDS + r"\))" + _NAME_TOK
@@ -344,6 +344,10 @@ class _ChunkedModelRecognizer(EntityRecognizer):
                         entity_type="DETECTOR_ERROR", start=offset, end=offset, score=1.0,
                         recognition_metadata={"recognizer_name": self.name, "engine": self.engine}))
                     continue
+                if 0 <= s < len(chunk) and e == len(chunk) + 1:
+                    # GLiNER2 places the end of an entity that ends the text one past it
+                    # ("Mon, 7 Dec" alone on a line). Only that one character is trimmed (D-40).
+                    e = len(chunk)
                 if not (0 <= s < e <= len(chunk)):
                     out.append(RecognizerResult(
                         entity_type="DETECTOR_ERROR", start=offset, end=offset, score=1.0,
