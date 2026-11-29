@@ -1,4 +1,4 @@
-"""Workspace contracts (0.4.0): task history, app preferences and the Test lab (D-27).
+"""Workspace contracts (0.4.0): task history, app preferences and the Test lab (D-35).
 
 History holds facts about a task and never its content. Every field below has a fixed shape (a
 random task code, a time, a source type, a state, counts by category, versions), so no free text,
@@ -16,7 +16,7 @@ from .findings import CATEGORIES, EXPORT_FORMATS
 from .jobs import GateState, JobState
 
 # -- history ------------------------------------------------------------------------------------
-HISTORY_SOURCES: tuple[str, ...] = ("txt", "csv", "docx", "pdf", "xlsx", "paste")
+HISTORY_SOURCES: tuple[str, ...] = ("txt", "csv", "docx", "pdf", "xlsx", "json", "image", "paste")
 TASK_ID = re.compile(r"T-[0-9A-HJKMNP-TV-Z]{8}")          # random, Crockford base32: never from the file
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
 _VERSION = re.compile(r"[0-9A-Za-z.+-]{1,32}")
@@ -72,6 +72,7 @@ def parse_time(value: str) -> datetime:
 
 
 # -- preferences --------------------------------------------------------------------------------
+SAME_FORMAT = "same"
 LANGUAGES: tuple[str, ...] = ("en", "zh-CN")
 DENSITIES: tuple[str, ...] = ("standard", "compact")
 DEFAULT_PREFERENCES: dict = {
@@ -79,7 +80,8 @@ DEFAULT_PREFERENCES: dict = {
     "density": "standard",
     "clipboard_warning": True,              # remind the physician that the clipboard is shared
     "history_retention_days": DEFAULT_HISTORY_RETENTION_DAYS,
-    "default_formats": {source: formats[0] for source, formats in EXPORT_FORMATS.items()},
+    # "same": the type of the uploaded file (D-33), or one of EXPORT_FORMATS[source type]
+    "default_formats": {source: SAME_FORMAT for source in EXPORT_FORMATS},
 }
 
 
@@ -97,7 +99,7 @@ def validate_preferences(prefs: dict) -> dict:
             if not isinstance(value, dict):
                 raise ValueError("default_formats must be an object")
             for source, fmt in value.items():
-                if source not in EXPORT_FORMATS or fmt not in EXPORT_FORMATS[source]:
+                if source not in EXPORT_FORMATS or fmt not in (SAME_FORMAT, *EXPORT_FORMATS[source]):
                     raise ValueError("default_formats has a format that is not available for its file type")
                 out["default_formats"][source] = fmt
         else:

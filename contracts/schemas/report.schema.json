@@ -14,7 +14,7 @@
       "required": ["source_type", "units", "hidden_units", "processed_at", "engine_version", "models", "policy"],
       "additionalProperties": false,
       "properties": {
-        "source_type": {"enum": ["txt", "csv", "docx", "pdf", "xlsx"]},
+        "source_type": {"enum": ["txt", "csv", "docx", "pdf", "xlsx", "json", "image"]},
         "units": {"type": "integer", "minimum": 0},
         "hidden_units": {"type": "integer", "minimum": 0},
         "processed_at": {"type": "string", "format": "date-time"},

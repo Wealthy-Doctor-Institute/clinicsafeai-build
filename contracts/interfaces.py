@@ -4,6 +4,8 @@
 |------------------|----------------|---------------------|------------------|
 | DocumentAdapter  | Dev 2          | documents/          | Dev 3 (app/engine) |
 | ExportWriter     | Dev 2          | documents/          | Dev 3 (app/engine) |
+| PageWriter       | Dev 2          | documents/          | Dev 3 (app/engine) |
+| FileRestorer     | Dev 2          | documents/          | Dev 3 Restore names |
 | PrivacyEngine    | Dev 1          | deid/               | Dev 3 (app/engine) |
 | TokenVault       | Dev 1          | deid/vault/         | Dev 1 engine, Dev 3 Restore names |
 | VaultAccess      | Dev 1          | deid/vault/         | Dev 3 (app/engine) |
@@ -13,9 +15,10 @@ Integration tests in tests/integration/ exercise these boundaries end to end.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import Protocol, runtime_checkable
 
-from .document import CanonicalDocument, SourceType
+from .document import Box, CanonicalDocument, CoveredArea, SourceType
 from .findings import DocumentResult, Finding
 from .vault import VaultState
 
@@ -42,19 +45,66 @@ class ExportWriter(Protocol):
     """Writes the approved redacted output in an AI-ready format (R5.2)."""
 
     def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str,
-              header: str | None = None) -> bytes:
-        """fmt is one of `contracts.EXPORT_FORMATS[doc.source_type]`: "txt", "md", "csv", "docx"
-        or "pdf". Uses result.redacted_units only; never original text. A "docx" or "pdf" download is
-        a new file built from the redacted text (paragraphs, tables, pages), never a copy of the
-        source file, so no hidden part, property or picture of the source can carry over (D-25).
+              header: str | None = None, source: bytes | None = None) -> bytes:
+        """fmt is "md", "txt", "csv", "xlsx", "docx", "json" or "pdf" (one of the job's export formats,
+        `contracts.EXPORT_FORMATS`). Uses result.redacted_units only; never original text. A "docx"
+        or "xlsx" download is a new file built from the redacted text, never a copy of the source, so
+        no hidden part, property or picture of the source can carry over (D-25, D-33). "pdf" here is
+        the plain PDF built from the redacted text of a PDF that has a text layer (D-40): the engine
+        service uses it only when page downloads (PageWriter) are not available on this computer.
 
         `header` is the optional first line (R5.5), built by the caller with
-        `contracts.export_header_text()`. The writer puts it before the content on a line of its
-        own: as `<!-- header -->` for "md", as plain text for "txt", as the first paragraph for
-        "docx" and "pdf". A header with "csv" raises ValueError, because a CSV download keeps
-        exactly the source columns (R5.2). The caller re-scans everything after that first line
-        (R5.4), reading a "docx" or "pdf" download back with the source type's DocumentAdapter.
+        `contracts.export_header_text()`. The writer puts it on a line of its own before the
+        content: as `<!-- header -->` for "md", as plain text for "txt". A header with any other
+        format raises ValueError, because those downloads keep the shape of the source (R5.2). The
+        caller re-scans everything after that first line (R5.4).
+
+        `source` is the uploaded file. Only "json" uses it, for the shape (objects, lists, numbers)
+        the redacted values go back into; a value is taken from the source only where the redacted
+        text shows it unchanged (contract 0.4.0).
+
         Raises ExportNotPossible when this document cannot be written in this format."""
+        ...
+
+    def read_back(self, data: bytes, fmt: str) -> list[tuple[int | None, bytes]]:
+        """What the re-scan reads of a written download (R5.4), as (table, UTF-8 text) pairs: the
+        file itself for "md", "txt" and "csv" (table None), one CSV text per sheet for "xlsx"
+        (table = sheet index, contract 0.3.0), and all text of a "docx", "json" or text-built "pdf"
+        file read as an upload is (contract 0.4.0)."""
+        ...
+
+
+@runtime_checkable
+class PageWriter(Protocol):
+    """Downloads that keep the look of the pages, for PDF and picture files (contract 0.3.0).
+
+    Built from the original pages (`source`, the uploaded bytes): every replaced item is painted
+    over at its `ContentUnit.char_boxes` and shows its replacement, the reviewer's covered areas
+    are painted over, and in each picture area of a page (`Page.pictures`) only the words read from
+    it stay visible. The result has pages only: no text layer, no metadata, no form fields."""
+
+    formats: tuple[str, ...]                 # ("pdf", "png", "jpg", "tiff")
+
+    def item_boxes(self, doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str, int, Box]]:
+        """Where each item is on its page, as (finding id, page, box), one box per line of the item."""
+        ...
+
+    def page_image(self, source: bytes, doc: CanonicalDocument, result: DocumentResult,
+                   areas: list[CoveredArea], page: int, shared: bool) -> bytes:
+        """PNG of one page for the review screen: as uploaded (shared=False, patient data) or as it
+        will be shared (shared=True; items that still need a check are painted over)."""
+        ...
+
+    def write(self, source: bytes, doc: CanonicalDocument, result: DocumentResult,
+              areas: list[CoveredArea], fmt: str) -> bytes:
+        """The download: "pdf" (every page) or "png" (a picture file with one page)."""
+        ...
+
+    def read_back(self, data: bytes, fmt: str, labels: Sequence[str] = ()) -> bytes:
+        """The text of a finished page download, read with OCR, for the re-scan (R5.4). `labels` are
+        the replacements written on the pages: a replacement that OCR misread a little is put back to
+        it, so it is not taken for a missed value. Raises when the text cannot be read (OCR not
+        installed or failing), so the download is not released."""
         ...
 
 
@@ -65,18 +115,38 @@ class PrivacyEngine(Protocol):
     def process_document(self, doc: CanonicalDocument) -> DocumentResult: ...
 
     def apply_decision(self, result: DocumentResult, finding_id: str, action: str) -> DocumentResult:
-        """action is "remove" or "keep"; re-runs replacement and verification for that unit.
-        A kept item stays kept: the second check does not send it back to review (D-25)."""
+        """action is "remove" or "keep" for a review item, or "undo" for an item the reviewer added
+        (contract 0.3.0), which takes it out again; re-runs replacement and verification for that
+        unit. A kept item stays kept: the second check does not send it back to review (D-25)."""
         ...
 
     def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
                     start: int, end: int, category: str) -> DocumentResult: ...
 
-    def rescan_export(self, data: bytes, result: DocumentResult | None = None) -> list[Finding]:
+    def rescan_export(self, data: bytes, result: DocumentResult | None = None,
+                      table: int | None = None) -> list[Finding]:
         """Final scan of the text of the written export, as UTF-8 (R5.4). Any finding blocks the save.
 
-        With `result`, text the reviewer kept (status "kept_by_user") is permitted where it appears
-        whole: the physician's Keep is final (D-25). Every other identifier still blocks."""
+        With `result` (the job's current result), text the reviewer kept (status "kept_by_user") is
+        permitted where it appears whole: the physician's Keep is final (D-25); and a CSV export is
+        checked cell by cell under that job's column plans (D-27). `table` names the sheet of a
+        spreadsheet read back as CSV (ExportWriter.read_back, contract 0.3.0). Every other
+        identifier still blocks."""
+        ...
+
+
+@runtime_checkable
+class FileRestorer(Protocol):
+    """Puts the stored details back into a file, such as an AI service's answer, and returns a file
+    of the same type (contract 0.4.0, D-33). Works in memory; the result holds patient data and
+    goes only to the person who entered the PIN."""
+
+    kinds: tuple[str, ...]                   # "txt", "md", "csv", "json", "docx", "xlsx", "pdf", "png", ...
+
+    def restore(self, data: bytes, kind: str, lookup: Callable[[str], str | None]) -> tuple[bytes, int, list[str]]:
+        """Replace every token (`contracts.TOKEN_PATTERN`) that `lookup` knows. Returns (file,
+        tokens replaced, tokens not known). Raises ValueError for a file it cannot read. A PDF or a
+        picture is read with OCR; without it the call raises, as PageWriter.read_back does."""
         ...
 
 
