@@ -96,6 +96,16 @@ _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _VERSION = re.compile(r"[0-9A-Za-z.+-]{1,32}")
 
 
+# Download formats by source type (R5.2, decision D-25). The first one is the default: the same
+# type as the file the physician dropped. .md and .txt stay available for documents.
+EXPORT_FORMATS: dict[str, tuple[str, ...]] = {
+    "txt": ("txt", "md"),
+    "docx": ("docx", "md", "txt"),
+    "pdf": ("pdf", "md", "txt"),
+    "csv": ("csv",),
+}
+
+
 def export_header_text(on_date: str, engine_version: str) -> str:
     """Text of the optional first line of a download (R5.5, D-7). Names no clinic, reviewer or
     patient: only the fixed label, the date of the download (YYYY-MM-DD) and the engine version."""

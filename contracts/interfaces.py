@@ -31,19 +31,30 @@ class DocumentAdapter(Protocol):
         ...
 
 
+class ExportNotPossible(ValueError):
+    """Raised by ExportWriter.write when this document cannot be written in the requested format
+    (for example characters the PDF font cannot show). Nothing is released and the job does not
+    change state; the physician chooses another format (D-25)."""
+
+
 @runtime_checkable
 class ExportWriter(Protocol):
     """Writes the approved redacted output in an AI-ready format (R5.2)."""
 
     def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str,
               header: str | None = None) -> bytes:
-        """fmt is "md", "txt" or "csv". Uses result.redacted_units only; never original text.
+        """fmt is one of `contracts.EXPORT_FORMATS[doc.source_type]`: "txt", "md", "csv", "docx"
+        or "pdf". Uses result.redacted_units only; never original text. A "docx" or "pdf" download is
+        a new file built from the redacted text (paragraphs, tables, pages), never a copy of the
+        source file, so no hidden part, property or picture of the source can carry over (D-25).
 
         `header` is the optional first line (R5.5), built by the caller with
-        `contracts.export_header_text()`. The writer puts it on a line of its own before the
-        content: as `<!-- header -->` for "md", as plain text for "txt". A header with "csv"
-        raises ValueError, because a CSV download keeps exactly the source columns (R5.2). The
-        caller re-scans everything after that first line (R5.4)."""
+        `contracts.export_header_text()`. The writer puts it before the content on a line of its
+        own: as `<!-- header -->` for "md", as plain text for "txt", as the first paragraph for
+        "docx" and "pdf". A header with "csv" raises ValueError, because a CSV download keeps
+        exactly the source columns (R5.2). The caller re-scans everything after that first line
+        (R5.4), reading a "docx" or "pdf" download back with the source type's DocumentAdapter.
+        Raises ExportNotPossible when this document cannot be written in this format."""
         ...
 
 
@@ -54,14 +65,18 @@ class PrivacyEngine(Protocol):
     def process_document(self, doc: CanonicalDocument) -> DocumentResult: ...
 
     def apply_decision(self, result: DocumentResult, finding_id: str, action: str) -> DocumentResult:
-        """action is "remove" or "keep"; re-runs replacement and verification for that unit."""
+        """action is "remove" or "keep"; re-runs replacement and verification for that unit.
+        A kept item stays kept: the second check does not send it back to review (D-25)."""
         ...
 
     def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
                     start: int, end: int, category: str) -> DocumentResult: ...
 
-    def rescan_export(self, data: bytes) -> list[Finding]:
-        """Final scan of the written export (R5.4). Any finding blocks the save."""
+    def rescan_export(self, data: bytes, result: DocumentResult | None = None) -> list[Finding]:
+        """Final scan of the text of the written export, as UTF-8 (R5.4). Any finding blocks the save.
+
+        With `result`, text the reviewer kept (status "kept_by_user") is permitted where it appears
+        whole: the physician's Keep is final (D-25). Every other identifier still blocks."""
         ...
 
 

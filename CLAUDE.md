@@ -9,7 +9,7 @@ A locally installed Windows and macOS application that lets non-technical physic
 - **Desktop mode:** Tauri 2 window, Python engine as a sidecar bound to 127.0.0.1, single physician, works offline.
 - **Clinic-server mode:** same engine as a background service on the clinic network, browser access, TLS, individual sign-in with MFA, roles.
 
-The physician drops a file, sees the original with identifiers highlighted (left) and the redacted text (right), reviews yellow items, approves with an attestation, downloads an AI-ready file (.md, .txt or .csv), and later pastes the AI answer back to restore real names from an encrypted local vault.
+The physician drops a file, sees the original with identifiers highlighted (left) and the redacted text (right), reviews yellow items, approves with an attestation, downloads an AI-ready file of the same type (.txt, .docx, .pdf or .csv; .md as an option), and later pastes the AI answer back to restore real names from an encrypted local vault.
 
 The existing `deid/` package (v1.1.0) is the engine core. Reuse it; do not rewrite detection.
 
@@ -37,7 +37,7 @@ Every pull request must keep all of these true. If a task seems to require break
 6. **Safe Harbor transforms are fixed:** all 18 identifier categories replaced; dates reduced to year; year withheld when an age over 89 appears; ZIP reduced to 3 digits, or 000 for restricted areas. Date shifting is never used in Safe Harbor output.
 7. **Fail closed.** Unsupported content, image-only PDF pages, detector errors or timeouts, verification findings or unreviewed items block release. The gate never returns "ready" by default.
 8. **No compliance claims in the product.** Never label output "HIPAA compliant" or "de-identified". Use "Safe Harbor candidate" until the gate passes and a named reviewer attests.
-9. **Downloads use neutral file names** (`deidentified_YYYY-MM-DD_NNNN.md`), never derived from the original name, and are re-scanned as written; saving is blocked on any finding.
+9. **Downloads use neutral file names** (`deidentified_YYYY-MM-DD_NNNN.<ext>`, the same type as the source by default), never derived from the original name, and are re-scanned as written; saving is blocked on any finding. Text the reviewer explicitly kept is not a finding where it appears whole (D-25); a `.docx` or `.pdf` download is a new file built from the redacted text, never a copy of the source.
 10. **Server mode is never exposed without authentication.** Desktop mode binds only to 127.0.0.1 with a per-launch token.
 
 ## Engineering conventions
