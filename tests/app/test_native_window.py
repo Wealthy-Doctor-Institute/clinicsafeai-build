@@ -186,11 +186,11 @@ def test_d40_the_bridge_answers_the_page_with_an_event_not_through_eval(tmp_path
     screen's content security policy (script-src 'self') blocks it in WebView2 and WKWebView. The
     answer is sent as an event, run as plain script, and carries the page's ticket."""
     bridge = native.Bridge()
-    bridge.window = FakeWindow()
+    bridge._window = FakeWindow()
     name = "deidentified_2026-11-27_0001.pdf"
-    bridge.window.dialog_answer = str(tmp_path / name)
+    bridge._window.dialog_answer = str(tmp_path / name)
     assert bridge.save_file(name, base64.b64encode(b"approved bytes").decode(), "save-17-2") == {"saved": True}
-    script = bridge.window.scripts[-1]
+    script = bridge._window.scripts[-1]
     assert script == ("window.dispatchEvent(new CustomEvent('clinicsafeai-saved', "
                       '{detail: {"saved": true, "ticket": "save-17-2"}}))')
     assert "eval" not in script and name not in script and str(tmp_path) not in script   # no path, no name
@@ -199,11 +199,11 @@ def test_d40_the_bridge_answers_the_page_with_an_event_not_through_eval(tmp_path
 @pytest.mark.parametrize("ticket", ["x'));alert(1);//", "a" * 65, "", 7, ["save-1-1"]])
 def test_d40_a_ticket_that_is_not_a_plain_code_is_never_put_in_a_script(tmp_path, ticket):
     bridge = native.Bridge()
-    bridge.window = FakeWindow()
+    bridge._window = FakeWindow()
     name = "deidentified_2026-11-27_0001.pdf"
-    bridge.window.dialog_answer = str(tmp_path / name)
+    bridge._window.dialog_answer = str(tmp_path / name)
     assert bridge.save_file(name, "eA==", ticket) == {"saved": False, "error": "refused"}
-    assert bridge.window.scripts == [] and not (tmp_path / name).exists()
+    assert bridge._window.scripts == [] and not (tmp_path / name).exists()
 
 
 def test_d40_the_window_never_uses_the_eval_based_call():
@@ -215,28 +215,28 @@ def test_d40_the_window_never_uses_the_eval_based_call():
                                   "audit_2026-11-25_0003.json", "deidentified_2026-11-25_0004.xlsx"])
 def test_invariant_9_the_bridge_saves_neutral_names_where_the_physician_chooses(tmp_path, name):
     bridge = native.Bridge()
-    bridge.window = FakeWindow()
-    bridge.window.dialog_answer = str(tmp_path / name)
+    bridge._window = FakeWindow()
+    bridge._window.dialog_answer = str(tmp_path / name)
     assert bridge.save_file(name, base64.b64encode(b"approved bytes").decode()) == {"saved": True}
     assert (tmp_path / name).read_bytes() == b"approved bytes"
-    assert bridge.window.dialog[1] == name
+    assert bridge._window.dialog[1] == name
 
 
 @pytest.mark.parametrize("name", ["gonzalez_maria.docx", "deidentified_2026-11-25_0001.exe", "../x.txt",
                                   "deidentified_2026-11-25_0001.docx/../../evil", "", None])
 def test_invariant_9_the_bridge_refuses_any_other_name(tmp_path, name):
     bridge = native.Bridge()
-    bridge.window = FakeWindow()
-    bridge.window.dialog_answer = str(tmp_path / "out")
+    bridge._window = FakeWindow()
+    bridge._window.dialog_answer = str(tmp_path / "out")
     assert bridge.save_file(name, base64.b64encode(b"x").decode())["error"] == "refused"
     assert not (tmp_path / "out").exists()
 
 
 def test_the_bridge_refuses_bad_data_and_respects_a_cancelled_dialog(tmp_path):
     bridge = native.Bridge()
-    bridge.window = FakeWindow()
+    bridge._window = FakeWindow()
     assert bridge.save_file("report_2026-11-25_0001.pdf", "not base64!")["error"] == "refused"
-    bridge.window.dialog_answer = None                                   # the physician pressed Cancel
+    bridge._window.dialog_answer = None                                   # the physician pressed Cancel
     assert bridge.save_file("report_2026-11-25_0001.pdf", base64.b64encode(b"x").decode()) == {"saved": False}
 
 
@@ -292,7 +292,7 @@ def _flow(content, saves=True):
     from app.launcher import window_check
 
     bridge = native.Bridge()
-    bridge.window = FakeWindow()
+    bridge._window = FakeWindow()
     real = bridge._ask
     page = FlowPage(bridge, content, saves)
     results = window_check.run_flow(FakeWindow(), bridge, page, step_seconds=0.3)
@@ -383,3 +383,13 @@ def test_d40_the_window_waits_for_the_engine_to_stop_before_it_returns(fake_webv
     monkeypatch.setattr(native, "prepare", lambda rules_only, status: SlowDesk())
     assert native.run_native() == 0
     assert stopped.is_set()
+
+
+def test_d40_the_page_can_reach_save_file_and_nothing_else():
+    """Found with a stack dump on Windows: pywebview walks every public attribute of the object it
+    gives the page, and recurses into objects. The bridge held the window, so pywebview walked the
+    window, its WinForms form and every .NET object behind it, holding Python for good: the window
+    froze at "Starting..." (Not Responding). The bridge's only public name is save_file."""
+    bridge = native.Bridge()
+    bridge._window = FakeWindow()
+    assert [name for name in dir(bridge) if not name.startswith("_")] == ["save_file"]

@@ -103,8 +103,12 @@ class Bridge:
     the policy allows. The event carries the outcome only: never a name, a folder or any content."""
 
     def __init__(self) -> None:
-        self.window = None
-        self.saved: list[str] = []                       # for the self-test: names only
+        # Private names only (D-40): pywebview walks every public attribute of this object to offer
+        # it to the page and recurses into objects. A public `window` made it walk the window, its
+        # WinForms form and every .NET object behind it, which never ended and froze the window
+        # at "Starting..." (Not Responding) on Windows. save_file is the one public name.
+        self._window = None
+        self._saved: list[str] = []                      # for the self-test: names only
 
     def save_file(self, name: str, data: str, ticket: str | None = None) -> dict:
         """Ask where to save an approved download (or a report) and write it there."""
@@ -112,7 +116,7 @@ class Bridge:
             return {"saved": False, "error": "refused"}  # never placed in a script
         answer = self._save(name, data)
         if ticket is not None:
-            _run(self.window, f"window.dispatchEvent(new CustomEvent('{SAVED_EVENT}', "
+            _run(self._window, f"window.dispatchEvent(new CustomEvent('{SAVED_EVENT}', "
                               f"{{detail: {json.dumps({**answer, 'ticket': ticket}, sort_keys=True)}}}))")
         return answer
 
@@ -132,7 +136,7 @@ class Bridge:
             Path(target).write_bytes(payload)
         except OSError:
             return {"saved": False, "error": "write_failed"}
-        self.saved.append(name)
+        self._saved.append(name)
         return {"saved": True}
 
     def _ask(self, name: str) -> str | None:
@@ -141,7 +145,7 @@ class Bridge:
         save = getattr(getattr(webview, "FileDialog", None), "SAVE", None)
         if save is None:
             save = webview.SAVE_DIALOG
-        answer = self.window.create_file_dialog(save, directory=str(Path.home() / "Documents"), save_filename=name)
+        answer = self._window.create_file_dialog(save, directory=str(Path.home() / "Documents"), save_filename=name)
         if isinstance(answer, (list, tuple)):
             answer = answer[0] if answer else None
         return str(answer) if answer else None
@@ -196,7 +200,7 @@ def run_native(rules_only: bool = False, close_after: float | None = None, self_
     window = webview.create_window(APP_NAME, html=SPLASH, js_api=bridge, width=1440, height=920,
                                    min_size=(1080, 700), confirm_close=not self_test, background_color="#F3F1EC",
                                    text_select=True)
-    bridge.window = window
+    bridge._window = window
     state = {"desk": None, "code": 0, "checks": []}
 
     stopping = threading.Lock()
