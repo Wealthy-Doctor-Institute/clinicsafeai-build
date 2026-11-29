@@ -288,12 +288,31 @@ try {
   await page.getByText("Drop a file here").waitFor();
   assert.equal(await page.locator(".recent .item").count(), openBefore - 1, "the discarded file is gone");
 
+  // History: a file still open opens from History; after Lock closes it, History says so and offers
+  // to add it again instead of an Open button that cannot work (D-35).
+  const left = await page.locator(".recent .item").count();
+  if (left > 0) {
+    await nav.getByRole("button", { name: "History" }).click();
+    await page.locator("table.data tbody tr").first().waitFor();
+    await page.getByRole("button", { name: "Open the file" }).click();
+    await page.locator(".review .head-red").waitFor();
+    await nav.getByRole("button", { name: "Lock" }).click();
+    await page.getByRole("button", { name: "Lock now" }).click();
+    await page.getByLabel("PIN").fill(PIN);
+    await page.getByRole("button", { name: "Unlock" }).click();
+    await nav.getByRole("button", { name: "History" }).click();
+    await page.locator("table.data tbody tr", { hasText: "Closed before it was finished" }).first().click();
+    assert.equal(await page.getByRole("button", { name: "Open the file" }).count(), 0, "no Open button for a closed file");
+    await page.getByRole("button", { name: "Add the file again" }).click();
+    await page.getByText("Drop a file here").waitFor();
+  }
+
   assert.deepEqual(errors, [], "no errors in the page");
   const expected = new Set(["403 /v1/restore", "403 /v1/vault/unlock", "423 /v1/vault/unlock", "403 /v1/vault/recover"]);
   assert.deepEqual(refused.filter((r) => !expected.has(r)), [], "only the deliberate wrong PINs were refused");
   console.log("e2e flow passed: setup, review, keep is final, keep/remove, add missed, report, approve, download with header, " +
     "report PDF, copy, restore, lock/unlock, PIN lock, settings, delete patient, recovery, pasted text, history, " +
-    "audit report, test lab, language, shortcuts, discard");
+    "audit report, test lab, language, shortcuts, discard, history after lock");
 } finally {
   await browser.close();
   child.kill();

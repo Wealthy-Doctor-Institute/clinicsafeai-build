@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { Spinner } from "./components/Spinner.tsx";
 
 import type { ReactNode } from "react";
@@ -32,6 +32,8 @@ const IDLE_LOCK_MS = 15 * 60 * 1000;
 const IDLE_WARNING_MS = 60 * 1000;
 const ACTIVITY_PING_MS = 60 * 1000;
 const INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
+
+const OPEN_FILES = "clinicsafeai.open-files";
 
 type ScreenName = "home" | "history" | "restore" | "testlab" | "settings" | "help";
 type Screen = { name: ScreenName } | { name: "review"; jobId: string };
@@ -83,10 +85,42 @@ export function App({ connected }: { connected: boolean }) {
       setVault((v) => (v ? { ...v, state: "locked", retention_days: null } : v));
       setScreen({ name: "home" });
       setFiles([]);
+      try { sessionStorage.removeItem(OPEN_FILES); } catch { /* nothing kept */ }
+      restored.current = false;
       setConfirmLock(false);
       setIdleSecondsLeft(null);
     });
   }, [connected]);
+
+  // The files open in this session survive a page reload (the engine still has them): only their job
+  // ids are kept, in this tab's sessionStorage. No file name or patient detail is stored there.
+  const restored = useRef(false);
+  useEffect(() => {
+    if (!restored.current) return;
+    try {
+      sessionStorage.setItem(OPEN_FILES, JSON.stringify(files.map((f) => ({ id: f.job.job_id, at: f.addedAt.getTime() }))));
+    } catch { /* storage unavailable: a reload then starts with no open files */ }
+  }, [files]);
+  useEffect(() => {
+    if (vault?.state !== "unlocked" || restored.current) return;
+    restored.current = true;
+    let saved: { id: string; at: number }[] = [];
+    try {
+      saved = JSON.parse(sessionStorage.getItem(OPEN_FILES) ?? "[]");
+    } catch { saved = []; }
+    if (!Array.isArray(saved) || saved.length === 0) return;
+    void Promise.all(saved.slice(0, 50).map(async (entry) => {
+      try {
+        const job = await api.job(String(entry.id));
+        return { job, fileName: `${job.source_type.toUpperCase()} file`, addedAt: new Date(Number(entry.at) || Date.now()) };
+      } catch {
+        return null;
+      }
+    })).then((found) => {
+      const back = found.filter((f): f is OpenFile => f !== null);
+      if (back.length) setFiles((fs) => [...fs, ...back.filter((b) => !fs.some((f) => f.job.job_id === b.job.job_id))]);
+    });
+  }, [vault?.state]);
 
   const i18n = useMemo(() => {
     const language = prefs?.language ?? "en";
@@ -265,7 +299,10 @@ export function App({ connected }: { connected: boolean }) {
               }}
             />
           )}
-          {screen.name === "history" && <History openTask={openTask} />}
+          {screen.name === "history" && (
+            <History openTask={openTask} isOpen={(taskId) => files.some((f) => f.job.task_id === taskId)}
+              onNewFile={() => setScreen({ name: "home" })} />
+          )}
           {screen.name === "restore" && <Restore />}
           {screen.name === "testlab" && <TestLab />}
           {screen.name === "help" && <Help />}
