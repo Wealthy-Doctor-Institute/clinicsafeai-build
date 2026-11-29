@@ -83,12 +83,16 @@ export function reviewWording(h: Highlight): string {
 }
 
 export const STATUS_WORDING: Record<string, string> = {
-  auto: "Replaced",
+  auto: "Hidden automatically",
   review: "Needs your check",
-  removed_by_user: "Removed by you",
-  kept_by_user: "Kept by you",
+  removed_by_user: "Hidden by you",
+  kept_by_user: "Shown as written, by you",
   added_by_user: "Added by you",
 };
+
+/** The two choices for a word (D-41): what each button does, in the words of the version to share. */
+export const HIDE = "Keep it hidden";
+export const SHOW = "Show it as written";
 
 /** Why a file can't be shared yet, or what still needs a check (gate reasons). */
 export function reasonWording(code: string, n: number): string {

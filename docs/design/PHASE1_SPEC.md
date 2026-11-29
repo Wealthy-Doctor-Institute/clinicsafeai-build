@@ -63,7 +63,7 @@ Related documents:
 - **R2.3** Left pane: original text with each detected identifier highlighted by category; nothing removed.
 - **R2.4** Right pane: redacted text with each replacement highlighted in the same category colour.
 - **R2.5** Selecting an item in either pane selects its counterpart; panes scroll together.
-- **R2.6** Items needing review (low confidence, lower-case names, verifier findings) show in yellow with plain wording, for example "This looks like a person's name", and two actions: Remove, Keep.
+- **R2.6** Items needing review (low confidence, lower-case names, verifier findings) show in yellow with plain wording, for example "This looks like a person's name", and two actions: Keep it hidden (remove), Show it as written (keep). Any word replaced automatically offers the same two actions (D-41).
 - **R2.7** The user can select missed text in the left pane and assign a category; the redaction and verification re-run for that document.
 - **R2.8** For DOCX and PDF, text is shown with page or paragraph markers; rendered page view is out of scope.
 - **R2.9** Colour is never the only signal: each highlight also carries a category label available on hover and to screen readers; keyboard navigation between items is required.

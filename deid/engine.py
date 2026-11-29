@@ -35,7 +35,9 @@ from .taxonomy import CLINICAL_TERMS, PAYER_NAMES, RESTRICTED_ZIP3, SAFE_HARBOR_
 from .vault import InMemoryTokenVault
 
 _REVIEW_REASON = {"near_miss": "low_confidence", "lowercase_name": "lowercase_name"}
-_DECIDABLE = ("review", "removed_by_user", "kept_by_user")
+# The reviewer decides on review items and, since D-41, on automatic replacements too: the reviewer
+# attests to the whole file, so a word replaced by mistake ("insurance", a pet's name) can be put back.
+_DECIDABLE = ("auto", "review", "removed_by_user", "kept_by_user")
 _LINKABLE = ("auto", "added_by_user", "removed_by_user")     # findings whose text is replaced
 _PLACEHOLDER = re.compile(r"\[[A-Z_]+(?:-[0-9A-HJKMNP-TV-Z]{6})?\]")     # tag or token
 
@@ -336,7 +338,7 @@ class ClinicPrivacyEngine:
         if action == "undo":
             return self._undo(job, result, findings, finding)
         if finding.status not in _DECIDABLE:
-            raise ValueError("only review items can be removed or kept")
+            raise ValueError("only replaced words and review items can be hidden or shown")
         finding.status = "removed_by_user" if action == "remove" else "kept_by_user"
         redacted = dict(result.redacted_units)
         changed = [finding.unit_id]

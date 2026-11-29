@@ -59,12 +59,13 @@ try {
   }
   await shot(page, "review");
 
-  // D-25: Keep is final. The kept item leaves the list straight away, shows "Kept by you" when
+  // D-25: Keep is final. The kept item leaves the list straight away, shows "Shown as written" when
   // picked again, and the download keeps the text (the final check permits what the reviewer kept).
   const eponym = page.locator(".checklist button", { hasText: "Heberden" });
   await eponym.click();
   const eponymId = await page.locator(".cell.orig mark.sel").first().getAttribute("data-finding");
-  await page.getByRole("button", { name: "Keep", exact: true }).click();
+  await page.getByRole("button", { name: "Show it as written", exact: true }).click();
+  await page.getByText("“Heberden” is now shown as written in the version to share.").waitFor();
   await page.waitForFunction(() => ![...document.querySelectorAll(".checklist button")].some((b) => b.textContent.includes("Heberden")));
   await page.waitForFunction((id) => document.querySelector(`.cell.orig mark[data-finding="${id}"]`)
     ?.classList.contains("s-kept_by_user"), eponymId);
@@ -77,21 +78,32 @@ try {
     assert.equal(await page.locator(".checklist button", { hasText: "alicia" }).count(), 0, "alicia is not asked");
     assert.ok(!(await page.locator(".cell.red").allTextContents()).join("\n").includes("alicia"), "alicia replaced");
   } else {
-    // With the rules only, "alicia" is asked. "Keep" it, then change it to "Remove": decisions can be
+    // With the rules only, "alicia" is asked. Show it, then hide it again: decisions can be
     // revised before approval.
     await page.locator(".checklist button", { hasText: "alicia" }).click();
     const itemId = await page.locator(".cell.orig mark.sel").first().getAttribute("data-finding");
-    await page.getByRole("button", { name: "Keep", exact: true }).click();
+    await page.getByRole("button", { name: "Show it as written", exact: true }).click();
     const item = page.locator(`.cell.orig mark[data-finding="${itemId}"]`);
     await page.waitForFunction((id) => document.querySelector(`.cell.orig mark[data-finding="${id}"]`)
       ?.classList.contains("s-kept_by_user"), itemId);
     await item.click();
-    await page.locator(".card", { hasText: "Kept by you" }).waitFor();
-    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await page.locator(".card", { hasText: "Shown as written, by you" }).waitFor();
+    await page.getByRole("button", { name: "Keep it hidden", exact: true }).click();
     await page.waitForFunction((id) => document.querySelector(`.cell.orig mark[data-finding="${id}"]`)
       ?.classList.contains("s-removed_by_user"), itemId);
   }
   await removeAllReviewItems(page);
+
+  // D-41: a word replaced automatically can be shown as written and hidden again.
+  const mrn = page.locator(".cell.orig mark", { hasText: "4482913" }).first();
+  await mrn.click();
+  await page.locator(".card", { hasText: "Hidden automatically" }).waitFor();
+  await page.getByRole("button", { name: "Show it as written", exact: true }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll(".cell.red")].some((c) => c.textContent.includes("4482913")));
+  await page.locator(".card", { hasText: "Shown as written, by you" }).waitFor();
+  await page.getByRole("button", { name: "Keep it hidden", exact: true }).click();
+  await page.waitForFunction(() => ![...document.querySelectorAll(".cell.red")].some((c) => c.textContent.includes("4482913")));
+  await page.getByText("“4482913” stays hidden in the version to share.").waitFor();
 
   // R2.7 Select missed text and replace it.
   const missed = redactedText.includes("Tamarack Inn") ? "Tamarack Inn" : "farrier";

@@ -460,3 +460,5 @@ button[aria-busy="true"]:disabled { opacity: 0.85; cursor: progress; }
 .toast { position: fixed; right: 1.5rem; bottom: 1.25rem; z-index: 40; max-width: 26rem; }
 .toast .working { margin: 0; box-shadow: 0 6px 24px rgba(19, 38, 42, 0.18); border: 1px solid var(--line); }
 .closed-note { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 0.55rem 0.7rem; font-size: 0.9rem; }
+/* The current choice for a word: marked, and not offered again (D-41). */
+.actions.choice button.chosen:disabled { opacity: 1; cursor: default; background: var(--pine-soft); border-color: var(--pine); color: var(--pine-ink); font-weight: 600; }

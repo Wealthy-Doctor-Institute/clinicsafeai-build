@@ -215,12 +215,17 @@ def test_r5_4_d25_a_kept_item_stays_kept_and_downloads(client, monkeypatch):
     assert saved.status_code == 200 and "alicia" in saved.text
 
 
-def test_r2_6_only_review_items_can_be_decided(client):
+def test_r2_6_d41_replaced_words_and_review_items_can_be_decided(client):
     job, item = review_job(client)
     jid = job["job_id"]
     view = client.get(f"/v1/jobs/{jid}/view").json()
     auto = next(h for u in view["units"] for h in u["highlights_original"] if h["status"] == "auto")
-    problem(client.post(f"/v1/jobs/{jid}/findings/{auto['finding_id']}", json={"action": "keep"}), 409, "not_a_review_item")
+    shown = client.post(f"/v1/jobs/{jid}/findings/{auto['finding_id']}", json={"action": "keep"})
+    assert shown.status_code == 200                                      # D-41: an automatic replacement
+    units = client.get(f"/v1/jobs/{jid}/view").json()["units"]
+    back = next(h for u in units for h in u["highlights_redacted"] if h["finding_id"] == auto["finding_id"])
+    assert back["status"] == "kept_by_user"
+    assert client.post(f"/v1/jobs/{jid}/findings/{auto['finding_id']}", json={"action": "remove"}).status_code == 200
     problem(client.post(f"/v1/jobs/{jid}/findings/nope", json={"action": "keep"}), 404, "finding_not_found")
     problem(client.post(f"/v1/jobs/{jid}/findings/{item['finding_id']}", json={"action": "erase"}), 422, "invalid_request")
     kept = client.post(f"/v1/jobs/{jid}/findings/{item['finding_id']}", json={"action": "keep"}).json()
@@ -240,6 +245,8 @@ def test_r2_7_reviewer_adds_a_missed_item(client):
     unit = client.get(f"/v1/jobs/{jid}/view").json()["units"][0]
     assert "Brightwater" not in unit["redacted"]
     assert [h["status"] for h in unit["highlights_original"]] == ["added_by_user"]
+    mine = unit["highlights_original"][0]["finding_id"]
+    problem(client.post(f"/v1/jobs/{jid}/findings/{mine}", json={"action": "keep"}), 409, "not_a_review_item")
     problem(client.post(f"/v1/jobs/{jid}/findings", json={**body, "unit_id": "u9999"}), 404, "unit_not_found")
     problem(client.post(f"/v1/jobs/{jid}/findings", json={**body, "category": "SECRET"}), 422, "unknown_category")
     problem(client.post(f"/v1/jobs/{jid}/findings", json={**body, "start": 500, "end": 600}), 422, "invalid_selection")

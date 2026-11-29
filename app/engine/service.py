@@ -61,8 +61,8 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "finding_not_found": (404, "That item is no longer in this file. Please refresh and try again."),
     "unit_not_found": (404, "That part of the file could not be found. Please refresh and try again."),
     "wrong_state": (409, "This file can't be changed right now. Please add it again to start over."),
-    "not_a_review_item": (409, "That item can't be changed. Only items marked \"Needs your check\" can be kept, "
-                               "and only items you marked yourself can be taken back."),
+    "not_a_review_item": (409, "That item can't be changed this way. A word you marked yourself is taken back "
+                               "with Take back; any other replaced word can be kept hidden or shown as written."),
     "page_not_found": (404, "That page could not be found. Please refresh and try again."),
     "invalid_area": (422, "That area could not be used. Please draw it again on the page."),
     "area_not_found": (404, "That covered area is no longer in this file. Please refresh and try again."),

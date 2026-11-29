@@ -7,8 +7,7 @@ import { Marked } from "../components/Marked.tsx";
 import { PageView } from "../components/PageView.tsx";
 import { ReportView } from "../components/ReportView.tsx";
 import {
-  ADDABLE, AI_REMINDER, ATTESTATION, categoryLabel, family, FAMILY_LABEL, GATE, locatorLabel, reasonWording,
-  reviewWording, STATUS_WORDING, type Family,
+  ADDABLE, AI_REMINDER, ATTESTATION, categoryLabel, family, FAMILY_LABEL, GATE, locatorLabel, reasonWording, reviewWording, STATUS_WORDING, type Family, HIDE, SHOW,
 } from "../labels.ts";
 import { sliceCodePoints, trimSelection, utf16ToCodePoints } from "../text.ts";
 import type { Box, CoveredArea, Highlight, Job, PageBox, PageInfo, Report, UnitView } from "../types.ts";
@@ -257,11 +256,16 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
 
   const decide = (action: "remove" | "keep") => current && runAs("Updating the version to share…", async () => {
     const id = current.finding_id;
+    const wasReview = current.status === "review";
+    const word = current.original;
     apply(await api.decide(jobId, id, action));
-    // Remove and Keep are both final (D-25): the item leaves the list and the next one is shown.
-    const next = toCheck.find((i) => i.finding_id !== id);
     await load();
-    if (next) pick(next.finding_id);
+    setNotice(action === "remove" ? `“${word}” stays hidden in the version to share.`
+      : `“${word}” is now shown as written in the version to share.`);
+    // A review item is settled (D-25): the next one is shown. Any other word stays picked, so the
+    // change can be seen and changed back.
+    const next = wasReview ? toCheck.find((i) => i.finding_id !== id) : undefined;
+    pick(next ? next.finding_id : id);
   });
 
   const addMissed = () => pending && runAs("Replacing it in the version to share…", async () => {
@@ -531,13 +535,23 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
               {current.status === "review" && <p>{reviewWording(current)}</p>}
               <dl>
                 <dt>Original</dt><dd className="quote">“{current.original}”</dd>
-                <dt>Shared as</dt><dd className="quote">{current.status === "review" ? "(hidden until you decide)" : current.replacement || "(kept as is)"}</dd>
+                <dt>Shared as</dt><dd className="quote">{current.status === "review" ? "(hidden until you decide)"
+                  : current.status === "kept_by_user" ? "(shown as written)" : current.replacement}</dd>
               </dl>
-              {reviewing && ["review", "removed_by_user", "kept_by_user"].includes(current.status) && (
-                <div className="actions">
-                  <button className="primary" disabled={busy} onClick={() => decide("remove")}>Remove</button>
-                  <button disabled={busy} onClick={() => decide("keep")}>Keep</button>
-                </div>
+              {reviewing && ["auto", "review", "removed_by_user", "kept_by_user"].includes(current.status) && (() => {
+                const hidden = current.status === "auto" || current.status === "removed_by_user";
+                const shown = current.status === "kept_by_user";
+                return (
+                  <div className="actions choice" role="group" aria-label="In the version to share">
+                    <button className={hidden ? "chosen" : current.status === "review" ? "primary" : ""} aria-pressed={hidden}
+                      disabled={busy || hidden} onClick={() => decide("remove")}>{hidden && "✓ "}{HIDE}</button>
+                    <button className={shown ? "chosen" : ""} aria-pressed={shown}
+                      disabled={busy || shown} onClick={() => decide("keep")}>{shown && "✓ "}{SHOW}</button>
+                  </div>
+                );
+              })()}
+              {reviewing && current.status === "auto" && (
+                <p className="muted small">Not identifying, such as a common word? Choose {SHOW}.</p>
               )}
               {reviewing && current.status === "added_by_user" && (
                 <div className="actions">

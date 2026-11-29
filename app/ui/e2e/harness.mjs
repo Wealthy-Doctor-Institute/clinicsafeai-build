@@ -101,7 +101,7 @@ export async function setUpVault(page, pin = PIN) {
 export async function removeAllReviewItems(page) {
   for (let left = await page.locator(".checklist button").count(); left > 0;) {
     await page.locator(".checklist button").first().click();
-    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("button", { name: "Keep it hidden", exact: true }).click();
     await page.waitForFunction((n) => document.querySelectorAll(".checklist button").length < n, left);
     left = await page.locator(".checklist button").count();
   }

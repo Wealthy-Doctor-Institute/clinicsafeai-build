@@ -138,12 +138,28 @@ def test_r2_6_verifier_finding_becomes_a_review_item_with_original_offsets(engin
     assert kept.gate == "PASS" and len(kept.findings) == len(result.findings)     # not reported twice
 
 
-def test_decisions_are_limited_to_review_items_and_known_actions(engine):
+def test_d41_an_automatic_replacement_can_be_shown_as_written_and_hidden_again(engine):
+    """D-41: the reviewer can put back a word replaced automatically ("insurance", a pet's name),
+    as for a review item (D-25), and hide it again. Only that word changes."""
     result = engine.process_document(make_doc([REVIEW_LINE, LINES[0]]))
     auto = next(f for f in result.findings if f.status == "auto")
+    word = [REVIEW_LINE, LINES[0]][int(auto.unit_id[1:])][auto.start:auto.end]
+    others = [f.replacement for f in result.findings if f.status == "auto" and f.finding_id != auto.finding_id]
+    assert word not in joined(result)
+
+    shown = engine.apply_decision(result, auto.finding_id, "keep")
+    assert next(f for f in shown.findings if f.finding_id == auto.finding_id).status == "kept_by_user"
+    assert word in joined(shown)
+    assert all(r in joined(shown) for r in others)                      # every other replacement stays
+
+    hidden = engine.apply_decision(shown, auto.finding_id, "remove")
+    assert next(f for f in hidden.findings if f.finding_id == auto.finding_id).status == "removed_by_user"
+    assert word not in joined(hidden)
+
+
+def test_decisions_are_limited_to_known_actions_and_findings(engine):
+    result = engine.process_document(make_doc([REVIEW_LINE, LINES[0]]))
     item = next(f for f in result.findings if f.status == "review")
-    with pytest.raises(ValueError):
-        engine.apply_decision(result, auto.finding_id, "keep")
     with pytest.raises(ValueError):
         engine.apply_decision(result, item.finding_id, "delete")
     with pytest.raises(ValueError):
