@@ -60,6 +60,7 @@ try {
   let reminderSeen = false;
 
   for (const name of files) {
+    console.log(`checking ${name}`);                 // the log names the file a failure is in
     const expect = EXPECT[name];
     await page.locator("aside.sidebar").getByRole("button", { name: "New file" }).click();
     await page.getByText("Drop a file here").waitFor();
@@ -106,8 +107,10 @@ try {
     const select = page.locator(".card", { hasText: "Share with your AI service" }).locator("select");
     assert.equal(await select.inputValue(), expect.format, `${name}: its own type is offered first`);
     await select.selectOption(expect.format);
-    const [download] = await Promise.all([page.waitForEvent("download"),
-      page.getByRole("button", { name: "Download for AI" }).click()]);
+    const [download] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }).catch(async (e) => {
+      const said = await page.locator(".banner").allInnerTexts();
+      throw new Error(`${name}: no download within 120 s (${String(e).split("\n")[0]}); the screen said: ${JSON.stringify(said)}`);
+    }), page.getByRole("button", { name: "Download for AI" }).click()]);
     assert.match(download.suggestedFilename(), new RegExp(`^deidentified_\\d{4}-\\d{2}-\\d{2}_\\d{4}\\.${expect.format}$`));
     let content;
     if (READ.includes(expect.format)) {
