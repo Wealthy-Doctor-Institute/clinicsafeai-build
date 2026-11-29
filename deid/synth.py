@@ -10,9 +10,42 @@ and must be re-measured on a sample of real, human-annotated notes before produc
 from __future__ import annotations
 
 import random
+import types
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 
 from faker import Faker
+from faker.providers.date_time import Provider as _DateTimeProvider
+from faker.providers.date_time import change_year
+
+# The day every invented date is counted from, so a seed gives the same notes on any day (D-40).
+REFERENCE_DATE = date(2026, 11, 1)
+
+
+def same_notes_everywhere(fake: Faker) -> Faker:
+    """Make a seeded Faker give the same values on every computer (D-40).
+
+    Faker draws a moment between two dates with random.uniform, except on Windows, where it uses
+    random.randint. randint takes a different number of random numbers, so every value after the
+    first date differed on Windows, and the accuracy release gate measured other notes there than
+    on Linux and macOS. Dates are drawn the uniform way everywhere."""
+    for provider in fake.get_providers():
+        if isinstance(provider, _DateTimeProvider):
+            provider._rand_seconds = types.MethodType(
+                lambda self, start, end: self.generator.random.uniform(start, end), provider)
+    return fake
+
+
+def date_between_years(fake: Faker, years_back: int) -> date:
+    """A date in the `years_back` years up to REFERENCE_DATE (one random draw, as Faker's own)."""
+    return fake.date_between(start_date=change_year(REFERENCE_DATE, -years_back), end_date=REFERENCE_DATE)
+
+
+def date_of_birth(fake: Faker, minimum_age: int, maximum_age: int) -> date:
+    """Faker's date_of_birth counted from REFERENCE_DATE instead of today (one random draw)."""
+    start = change_year(REFERENCE_DATE, -(maximum_age + 1))
+    dob = fake.date_time_ad(start_datetime=start, end_datetime=change_year(REFERENCE_DATE, -minimum_age)).date()
+    return dob if dob != start else dob + timedelta(days=1)
 
 IGNORE = "IGNORE"   # text that is not PHI and should not be penalized either way (states)
 
@@ -69,17 +102,17 @@ HOSP_SUFFIX = ["Medical Center", "Rheumatology Associates", "Hospital", "Health"
 class SyntheticCorpus:
     def __init__(self, seed: int = 7):
         self.rng = random.Random(seed)
-        self.f = Faker("en_US")
+        self.f = same_notes_everywhere(Faker("en_US"))
         self.f.seed_instance(seed)
 
     # -- value generators ------------------------------------------------------------
     def date(self) -> str:
-        d = self.f.date_between(start_date="-4y", end_date="today")
+        d = date_between_years(self.f, 4)
         fmt = self.rng.choice(["%m/%d/%Y", "%-m/%-d/%Y", "%-m/%-d/%y", "%B %-d, %Y", "%b %-d, %Y", "%Y-%m-%d"])
         return _strftime(d, fmt)
 
     def dob(self) -> str:
-        return _strftime(self.f.date_of_birth(minimum_age=25, maximum_age=88), self.rng.choice(["%m/%d/%Y", "%-m/%-d/%Y"]))
+        return _strftime(date_of_birth(self.f, 25, 88), self.rng.choice(["%m/%d/%Y", "%-m/%-d/%Y"]))
 
     def mrn(self) -> str:
         return self.rng.choice([str(self.rng.randint(1_000_000, 99_999_999)),

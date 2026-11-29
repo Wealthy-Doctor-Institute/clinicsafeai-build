@@ -7,7 +7,8 @@ social work note) and value formats the first corpus does not use ("03-Mar-2026"
 March", "MRN-204819", "Apt 4B", licence plates, accession numbers, DEA numbers). It also holds
 clinical words that look like names (Foley, Gram, Apgar, Bell palsy) and must stay readable.
 
-All values come from Faker with a fixed seed: no real patient data. Gold labels are the canonical
+All values come from Faker with a fixed seed, the same on every computer and every day
+(deid/synth.py, D-40): no real patient data. Gold labels are the canonical
 types of deid/taxonomy.py; `IGNORE` marks text that is neither penalized nor required (states).
 Used by the Test lab (`app/engine`) and by benchmark/compare_baseline.py.
 """
@@ -18,7 +19,7 @@ import random
 
 from faker import Faker
 
-from .synth import IGNORE, Note, _Builder, _strftime
+from .synth import IGNORE, Note, _Builder, _strftime, date_between_years, date_of_birth, same_notes_everywhere
 
 NOT_NAMES = ["Foley catheter", "Gram stain", "Apgar scores 8 and 9", "Bell palsy", "Glasgow Coma Scale 15",
              "Wilson disease", "Lasix 40 mg", "Eliquis 5 mg twice daily", "Tylenol as needed", "Babinski sign"]
@@ -31,22 +32,22 @@ RELATIVE = ["mother", "father", "grandmother", "aunt", "stepfather", "partner"]
 class HoldoutCorpus:
     def __init__(self, seed: int = 101):
         self.rng = random.Random(seed)
-        self.f = Faker("en_US")
+        self.f = same_notes_everywhere(Faker("en_US"))
         self.f.seed_instance(seed)
 
     # -- values ----------------------------------------------------------------------
     def date(self) -> str:
-        d = self.f.date_between(start_date="-3y", end_date="today")
+        d = date_between_years(self.f, 3)
         fmt = self.rng.choice(["%d-%b-%Y", "%m-%d-%Y", "%A, %B %-d, %Y", "%-m/%-d", "%b %d %Y", "%Y/%m/%d"])
         return _strftime(d, fmt)
 
     def ordinal_date(self) -> str:
-        d = self.f.date_between(start_date="-3y", end_date="today")
+        d = date_between_years(self.f, 3)
         suffix = "th" if 11 <= d.day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(d.day % 10, "th")
         return f"the {d.day}{suffix} of {d.strftime('%B')}"
 
     def dob(self) -> str:
-        d = self.f.date_of_birth(minimum_age=1, maximum_age=85)
+        d = date_of_birth(self.f, 1, 85)
         return _strftime(d, self.rng.choice(["%m/%d/%Y", "%d-%b-%Y", "%B %-d, %Y"]))
 
     def phone(self) -> str:

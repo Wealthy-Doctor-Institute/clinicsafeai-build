@@ -314,15 +314,39 @@ def merge_spans(spans: list[Span]) -> list[Span]:
     return merged
 
 
+# After the given name, another comma and a capitalised word that is not a credential: a list.
+_LIST_GOES_ON = re.compile(r",\s*(?!(?:MD|M\.D\.|DO|NP|PA|PA-C|RN|PhD|DDS|DMD|DVM|APRN|FNP)\b)[A-Z]")
+
+
+def _surname_first(text: str, prev: Span, s: Span, gap: str) -> bool:
+    """ "NGUYEN, CHRISTOPHER" or "Nguyen, Christopher": one surname, a comma, the given name (D-40).
+    Not a list of surnames ("Drs. Lee, Park, Shah"): the surname is not itself after a comma, and
+    no further comma-separated name follows."""
+    return (gap == ", " and " " not in text[prev.start:prev.end]
+            and not text[:prev.start].rstrip().endswith(",")
+            and _LIST_GOES_ON.match(text, s.end) is None)
+
+
 def join_name_parts(spans: list[Span], text: str) -> list[Span]:
     """Join adjacent name spans separated only by spaces or a middle initial, so detectors
     that label first and last names separately (OpenMed) yield one name, and surrogates stay
-    consistent ("Maria L. Gonzalez" -> one replacement)."""
+    consistent ("Maria L. Gonzalez" -> one replacement). A name written surname first
+    ("NGUYEN, CHRISTOPHER") is one name, and a town found in two pieces separated by one space
+    ("North" and "Kara") is one town (D-40). Other identifiers side by side stay apart: two dates
+    are two dates, each reduced to its own year."""
     out: list[Span] = []
     for s in spans:
+        if out and out[-1].entity == s.entity == "CITY" and text[out[-1].end:s.start] == " ":
+            prev = out[-1]
+            ev = dict(prev.evidence)
+            for k, v in s.evidence.items():
+                ev[k] = max(ev.get(k, 0.0), v)
+            out[-1] = Span(prev.start, s.end, "CITY", max(prev.score, s.score), prev.sources | s.sources, ev)
+            continue
         if out and out[-1].entity in _NAME_TYPES and s.entity in _NAME_TYPES:
             gap = text[out[-1].end:s.start]
-            if re.fullmatch(r" {1,2}|\s?[A-Z]\.\s?| [A-Z]\. ", gap) is not None:
+            if (re.fullmatch(r" {1,2}|\s?[A-Z]\.\s?| [A-Z]\. ", gap) is not None
+                    or _surname_first(text, out[-1], s, gap)):
                 prev = out[-1]
                 ent = max((prev.entity, s.entity), key=lambda e: TYPE_PRIORITY.get(e, 0))
                 ev = dict(prev.evidence)

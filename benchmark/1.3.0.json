@@ -3,7 +3,7 @@
   "engines": "rules+gliner2",
   "dataset": "synthetic, 40 notes, 510 identifiers, seed 7",
   "strict_recall": 1.0,
-  "precision": 0.9455,
+  "precision": 0.9478,
   "per_category": {
     "ACCOUNT": 1.0,
     "AGE": 1.0,
@@ -29,7 +29,7 @@
   },
   "leaks": 0,
   "leaks_visible_in_output": 0,
-  "ms_per_note": 442,
+  "ms_per_note": 1650,
   "threshold": 0.3,
   "models": [
     {
@@ -43,6 +43,6 @@
       "sha256": "e2f8dd52cbac52756f61bdb8e6a6a2f75296bd36aef02c1992d74147cff14260"
     }
   ],
-  "measured_on": "2026-11-27",
+  "measured_on": "2026-11-28",
   "command": "DEID_MODELS_DIR=models python scripts/benchmark_file.py --n 40 --seed 7"
 }

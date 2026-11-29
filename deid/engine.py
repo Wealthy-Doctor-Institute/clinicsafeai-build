@@ -616,9 +616,10 @@ class ClinicPrivacyEngine:
             output, segments, protected = self._render(job, job_id, unit_id, mine, age)
             if round_no == _VERIFY_ROUNDS or unit_id in job.skipped:
                 break
+            before = [job.spans[f.finding_id] for f in mine]
             new = self._verify(job, unit_id, output, segments, protected, mine)
-            if not new:
-                break
+            if not new and before == [job.spans[f.finding_id] for f in mine]:
+                break                               # nothing new and no town widened (D-40)
             findings.extend(new)
             mine.extend(new)
         return output
@@ -696,10 +697,36 @@ class ClinicPrivacyEngine:
                 start, end = _trim(u.text, start, end)
                 if end <= start or not any(ch.isalnum() for ch in u.text[start:end]):
                     continue
+                if self._widen_town(job, unit_id, findings, hit, start, end):
+                    taken = sorted(job.spans[f.finding_id] for f in findings if f.unit_id == unit_id)
+                    continue
                 new.append(self._finding(job, unit_id, start, end, hit["entity"], hit["score"],
                                          [hit["engine"]], "review", "verifier"))
                 taken = sorted(taken + [(start, end)])
         return new
+
+    @staticmethod
+    def _widen_town(job: _Job, unit_id: str, findings: list[Finding], hit: dict, start: int, end: int) -> bool:
+        """A town the second check reports one word wider than the town already found ("North"
+        next to "Kara" in "North Kara, WA") is one town: the town found grows, instead of a second
+        code and a second review item (D-40). Only a town, only one space apart, and never a kept
+        item: the reviewer's Keep is final (D-25)."""
+        if hit["entity"] != "CITY":
+            return False
+        text = job.units[unit_id].text
+        for f in findings:
+            if f.unit_id != unit_id or f.category != "CITY" or f.status in ("kept_by_user", "review"):
+                continue
+            a, b = job.spans[f.finding_id]
+            if text[end:a] == " " or text[b:start] == " ":
+                a, b = min(a, start), max(b, end)
+                job.spans[f.finding_id] = (a, b)
+                index_map = job.units[unit_id].index_map
+                f.start, f.end = index_map[a], index_map[b - 1] + 1
+                if hit["engine"] not in f.detectors:
+                    f.detectors = [*f.detectors, hit["engine"]]
+                return True
+        return False
 
     # -- result ------------------------------------------------------------------------------
     def _result(self, job: _Job, job_id: str, findings: list[Finding], redacted: dict[str, str]) -> DocumentResult:

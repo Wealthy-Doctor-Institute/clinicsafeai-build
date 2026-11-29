@@ -1,6 +1,7 @@
 """The app handed to clinics must carry the review screen built from the current source."""
 import importlib.util
 import os
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +69,10 @@ def _homebrew(tmp_path):
     (prefix / "Cellar" / "tesseract" / "5.5.1" / "bin").mkdir(parents=True)
     program = prefix / "Cellar" / "tesseract" / "5.5.1" / "bin" / "tesseract"
     program.write_bytes(b"synthetic")
-    (prefix / "bin" / "tesseract").symlink_to(program)
+    try:
+        (prefix / "bin" / "tesseract").symlink_to(program)     # as Homebrew links it
+    except OSError:                                             # Windows without the symlink right
+        shutil.copy2(program, prefix / "bin" / "tesseract")
     for name in ("eng.traineddata", "osd.traineddata", "snum.traineddata", "pdf.ttf", "configs/tsv", "configs/hocr"):
         (prefix / "share" / "tessdata" / name).write_bytes(b"synthetic")
     (prefix / "opt" / "tesseract").mkdir(parents=True)
@@ -87,7 +91,7 @@ def test_d40_text_recognition_is_staged_for_the_mac_app_from_homebrew(tmp_path, 
     assert build_launcher.tesseract_problem(prefix) is None
     stage = tmp_path / "stage"
     env = build_launcher.stage_mac_tesseract(prefix, stage)
-    assert env == {"CLINICSAFEAI_TESSERACT_PROGRAM": str(program.resolve()),
+    assert env == {"CLINICSAFEAI_TESSERACT_PROGRAM": str((prefix / "bin" / "tesseract").resolve()),
                    "CLINICSAFEAI_TESSERACT_DATA": str(stage)}
     names = sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file())
     assert names == ["LICENSE-leptonica.txt", "LICENSE-tesseract.txt", "NOTICE.txt", "tessdata/configs/hocr",

@@ -82,3 +82,39 @@ def test_lowercase_relative_name_goes_to_review_not_auto_transform():
     assert "alicia" in res.text                       # flagged for a person, not silently changed
     clean = d.process("Spoke with her daughter who manages meds. His wife is here.")
     assert clean.gate["status"] == "PASS"
+
+
+# D-40: found by the release gate on Windows, where Faker writes other invented notes. Each
+# identifier was replaced, but in two pieces, so the reader got two codes for one town or one
+# doctor, and the reviewer two items.
+
+def _parts(text, spans):
+    return [(text[s.start:s.end], s.entity) for s in spans]
+
+
+def test_d40_a_town_found_in_two_pieces_is_one_city():
+    text = "Lives in North Kara, WA and works at Black Credit Union."
+    spans = [Span(9, 14, "CITY", 0.8, {"rules"}, {"rules": 0.8}), Span(15, 19, "CITY", 0.9, {"gliner2"}, {"gliner2": 0.9}),
+             Span(21, 23, "STATE", 0.9, {"rules"}, {"rules": 0.9})]
+    assert _parts(text, join_name_parts(spans, text)) == [("North Kara", "CITY"), ("WA", "STATE")]
+
+
+def test_d40_two_dates_side_by_side_stay_two_dates():
+    text = "Seen 03/14/2025 04/02/2025"
+    spans = [Span(5, 15, "DATE", 0.9, {"rules"}, {"rules": 0.9}), Span(16, 26, "DATE", 0.9, {"rules"}, {"rules": 0.9})]
+    assert len(join_name_parts(spans, text)) == 2          # each is reduced to its own year
+
+
+def test_d40_a_name_written_surname_first_is_one_name():
+    for text in ("Ordering physician: NGUYEN, CHRISTOPHER MD\n", "Ordering physician: Nguyen, Christopher MD\n"):
+        spans = [Span(20, 26, "DOCTOR", 0.9, {"gliner2"}, {"gliner2": 0.9}),
+                 Span(28, 42, "DOCTOR", 0.9, {"gliner2"}, {"gliner2": 0.9})]
+        joined = join_name_parts(spans, text)
+        assert len(joined) == 1 and joined[0].entity == "DOCTOR" and text[joined[0].start:joined[0].end].startswith(text[20:39])
+
+
+def test_d40_a_list_of_surnames_stays_a_list():
+    text = "Seen with Drs. Lee, Park, Shah today."
+    spans = [Span(15, 18, "DOCTOR", 0.9, {"rules"}, {"rules": 0.9}), Span(20, 24, "DOCTOR", 0.9, {"rules"}, {"rules": 0.9}),
+             Span(26, 30, "DOCTOR", 0.9, {"rules"}, {"rules": 0.9})]
+    assert _parts(text, join_name_parts(spans, text)) == [("Lee", "DOCTOR"), ("Park", "DOCTOR"), ("Shah", "DOCTOR")]

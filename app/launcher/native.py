@@ -39,6 +39,7 @@ MAX_SAVE_BYTES = 256 * 1024 * 1024
 SAVED_EVENT = "clinicsafeai-saved"                       # the page listens for it (app/ui/src/desktop.ts)
 TICKET = re.compile(r"[A-Za-z0-9-]{1,64}")               # the page's code for one save; goes into a script
 ROUND_TRIP_SECONDS = 30.0
+RUN_JS_SECONDS = 10.0                                    # one script in the page (see _run)
 
 # The page's save function. pywebview would build window.pywebview.api.save_file with
 # `new Function(...)`, and return its value with `eval(...)`; the review screen's content security
@@ -141,11 +142,24 @@ class Bridge:
 
 def _run(window, script: str):
     """Run a script in the page as it is. Never Window.evaluate_js: that wraps the script in eval(),
-    which the review screen's content security policy forbids (see Bridge)."""
-    try:
-        return window.run_js(script)
-    except Exception:                                    # the window is closing
-        return None
+    which the review screen's content security policy forbids (see Bridge).
+
+    pywebview waits for WebView2's answer with no time limit, and an answer can be lost (the page
+    was being replaced, or the window closed). The call therefore runs in a background thread and
+    is given up after RUN_JS_SECONDS (D-40): a lost answer can neither block the caller nor keep
+    the app running after its window has closed."""
+    answer: list = []
+
+    def call() -> None:
+        try:
+            answer.append(window.run_js(script))
+        except Exception:                                # the window is closing
+            answer.append(None)
+
+    worker = threading.Thread(target=call, name="csa-run-js", daemon=True)
+    worker.start()
+    worker.join(RUN_JS_SECONDS)
+    return answer[0] if answer else None
 
 
 def _page_text(window, script: str) -> str:

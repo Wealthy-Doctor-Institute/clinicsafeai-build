@@ -323,3 +323,41 @@ def test_d40_the_window_check_runs_only_where_the_caller_says(fake_webview, monk
     monkeypatch.setattr(window_check, "run_flow", lambda *a, **k: called.append(1) or [("window: x", True)])
     assert native.run_native(self_test=True) == 0 and called == []          # a physician's computer
     assert native.run_native(self_test=True, flow=True) == 0 and called == [1]   # the build workflow
+
+
+def test_d40_a_window_script_whose_answer_never_comes_does_not_hold_the_app(monkeypatch):
+    """pywebview waits for WebView2's answer to a script with no time limit. An answer that is
+    lost (the page was replaced, or the window closed) would block the caller for ever, and a
+    blocked thread keeps the app running after its window has closed."""
+    import threading
+    import time
+
+    monkeypatch.setattr(native, "RUN_JS_SECONDS", 0.2)
+
+    class Stuck:
+        def run_js(self, script):
+            threading.Event().wait()
+
+    began = time.monotonic()
+    assert native._run(Stuck(), "1") is None
+    assert time.monotonic() - began < 2
+
+
+def test_d40_a_window_script_answer_is_passed_back():
+    class Answers:
+        def run_js(self, script):
+            return '"ready"'
+
+    assert native._run(Answers(), "x") == '"ready"' and native._page_text(Answers(), "x") == "ready"
+
+
+def test_d40_the_app_ends_once_its_window_has_closed(monkeypatch):
+    """The window library can leave a thread waiting on a web view that is gone (D-40). When the
+    window has closed and the engine has stopped, the program ends with main()'s exit code."""
+    from app.launcher import core, entry
+
+    monkeypatch.setattr(core, "main", lambda: 3)
+    ended = []
+    monkeypatch.setattr(entry.os, "_exit", lambda code: ended.append(code))
+    entry.start()
+    assert ended == [3]
