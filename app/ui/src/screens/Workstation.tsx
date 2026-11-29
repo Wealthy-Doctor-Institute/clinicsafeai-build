@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Spinner } from "../components/Spinner.tsx";
 
 import { api, ApiError } from "../api.ts";
 import { useT, type Key } from "../i18n.ts";
@@ -112,7 +113,7 @@ export function Workstation({ prefs, health, onChange }: Props) {
 
       <div className="actions between">
         <span className="muted small">{health ? `${t("prefs.about")}: ClinicSafeAI · ${t("prefs.version", { v: health.engine_version })}` : ""}</span>
-        <button className="primary" disabled={busy} onClick={() => void save()}>{t("prefs.save")}</button>
+        <button className="primary" disabled={busy} aria-busy={busy} onClick={() => void save()}>{busy && <Spinner />}{t("prefs.save")}</button>
       </div>
     </section>
   );

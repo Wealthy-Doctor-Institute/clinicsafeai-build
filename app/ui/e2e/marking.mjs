@@ -115,8 +115,11 @@ try {
 
   // -- Restore names in the downloaded file: the same type comes back (D-33) --------------------------
   await page.locator("aside.sidebar").getByRole("button", { name: "Restore names" }).click();
-  await page.getByLabel("Or a file").setInputFiles({ name: "answer.txt", mimeType: "text/plain",
+  await page.getByRole("button", { name: "Choose a file" }).waitFor();
+  await page.locator(".file-pick input[type=file]").setInputFiles({ name: "answer.txt", mimeType: "text/plain",
     buffer: Buffer.from(content) });
+  await page.locator(".file-chip").getByText("answer.txt").waitFor();      // the chosen file is shown by name
+  await page.getByRole("button", { name: "Remove this file" }).waitFor();
   await page.getByLabel("PIN").fill(PIN);
   const [restoredFile] = await Promise.all([page.waitForEvent("download"),
     page.getByRole("button", { name: "Restore file" }).click()]);

@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { Spinner, Working } from "../components/Spinner.tsx";
 
 import { api, ApiError } from "../api.ts";
 import type { VaultStatus } from "../types.ts";
@@ -91,7 +92,7 @@ export function Setup({ onDone }: { onDone: (status: VaultStatus) => void }) {
         <input type="number" min={1} step={1} value={days} onChange={(e) => setDays(e.target.value)} />
       </label>
       {error && <div className="banner stop" role="alert">{error}</div>}
-      <button className="primary wide" type="submit" disabled={busy}>Set up</button>
+      <button className="primary wide" type="submit" disabled={busy} aria-busy={busy}>{busy ? <><Spinner />Setting up the encrypted records…</> : "Set up"}</button>
     </form>
   );
 }
@@ -126,7 +127,7 @@ export function Unlock({ onDone }: { onDone: (status: VaultStatus) => void }) {
         <input type="password" autoComplete="current-password" autoFocus value={pin} onChange={(e) => setPin(e.target.value)} />
       </label>
       {error && <div className="banner stop" role="alert">{error}</div>}
-      <button className="primary wide" type="submit" disabled={busy || !pin}>Unlock</button>
+      <button className="primary wide" type="submit" disabled={busy || !pin} aria-busy={busy}>{busy ? <><Spinner />Unlocking…</> : "Unlock"}</button>
       <p><button type="button" className="link" onClick={() => setRecovering(true)}>Forgot your PIN, or new computer?</button></p>
     </form>
   );
@@ -172,7 +173,7 @@ function Recover({ onDone, onCancel }: { onDone: (status: VaultStatus) => void; 
       </label>
       {error && <div className="banner stop" role="alert">{error}</div>}
       <div className="actions">
-        <button className="primary" type="submit" disabled={busy || !passphrase}>Recover</button>
+        <button className="primary" type="submit" disabled={busy || !passphrase} aria-busy={busy}>{busy ? <><Spinner />Recovering…</> : "Recover"}</button>
         <button type="button" onClick={onCancel}>Back</button>
       </div>
     </form>
@@ -211,6 +212,7 @@ export function Settings({ status, onChange, before, title = "Settings" }: {
       <h1>{title}</h1>
       {error && <div className="banner stop" role="alert">{error}</div>}
       {notice && <div className="banner ok" role="status">{notice}</div>}
+      {busy && <Working>Saving your change…</Working>}
       {before}
 
       <section className="card">

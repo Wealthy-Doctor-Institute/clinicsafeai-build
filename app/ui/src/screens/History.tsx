@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Spinner } from "../components/Spinner.tsx";
 
 import { api, ApiError, saveFile } from "../api.ts";
 import { categoryName, useT, type Key } from "../i18n.ts";
@@ -22,6 +23,7 @@ export function History({ openTask }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -30,6 +32,8 @@ export function History({ openTask }: Props) {
       setRetention(answer.retention_days);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setLoaded(true);
     }
   }, [state, query]);
 
@@ -122,7 +126,8 @@ export function History({ openTask }: Props) {
               ))}
             </tbody>
           </table>
-          {items.length === 0 && <p className="empty muted">{query || state ? t("history.nomatch") : t("history.empty")}</p>}
+          {!loaded && <p className="loading empty" role="status"><Spinner />{t("history.loading")}</p>}
+          {loaded && items.length === 0 && <p className="empty muted">{query || state ? t("history.nomatch") : t("history.empty")}</p>}
         </div>
 
         <aside className="card details">
