@@ -50,7 +50,7 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            choco install tesseract --version=5.5.0.20241111 -y --no-progress
+            for try in 1 2 3; do choco install tesseract --version=5.5.0.20241111 -y --no-progress && break; [ "$try" = 3 ] && exit 1; echo "Chocolatey did not answer, trying again in 60 s"; sleep 60; done
             echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
             "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
           else
@@ -116,7 +116,7 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            choco install tesseract --version=5.5.0.20241111 -y --no-progress
+            for try in 1 2 3; do choco install tesseract --version=5.5.0.20241111 -y --no-progress && break; [ "$try" = 3 ] && exit 1; echo "Chocolatey did not answer, trying again in 60 s"; sleep 60; done
             echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
             "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
           else
