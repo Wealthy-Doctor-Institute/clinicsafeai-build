@@ -16,11 +16,15 @@ NEEDED = ["requirements-runtime.txt", "scripts/fetch_models.py", ".streamlit/con
 
 
 def _docker() -> bool:
-    return shutil.which("docker") is not None and subprocess.run(
-        ["docker", "info"], capture_output=True, timeout=30).returncode == 0
+    """A running engine for Linux images: the Dockerfile builds one, and 'docker build -o' needs
+    BuildKit. GitHub's Windows machines run Docker for Windows containers, without either."""
+    if shutil.which("docker") is None:
+        return False
+    info = subprocess.run(["docker", "info", "--format", "{{.OSType}}"], capture_output=True, text=True, timeout=30)
+    return info.returncode == 0 and info.stdout.strip() == "linux"
 
 
-@pytest.mark.skipif(not _docker(), reason="no running Docker engine")
+@pytest.mark.skipif(not _docker(), reason="no running Docker engine for Linux images")
 def test_the_build_context_holds_only_the_files_the_image_copies(tmp_path):
     ctx = tmp_path / "ctx"
     shutil.copytree(ROOT, ctx, ignore=shutil.ignore_patterns(".git", ".venv", "node_modules", "models", ".cache"))
