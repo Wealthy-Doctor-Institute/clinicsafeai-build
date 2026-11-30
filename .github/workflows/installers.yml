@@ -217,7 +217,8 @@ jobs:
           tag="installer-${RUNNER_OS}-${GITHUB_RUN_NUMBER}"
           version=$(python -c "import re; print(re.search(r'__version__ = \"([^\"]+)\"', open('deid/__init__.py').read()).group(1))")
           cp docs/install/INSTALL.md dist/installer/INSTALL.md
-          (cd dist/installer && shasum -a 256 ClinicSafeAI-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          sum="sha256sum"; command -v sha256sum >/dev/null || sum="shasum -a 256"   # Windows (Git Bash) and Linux; macOS
+          (cd dist/installer && $sum ClinicSafeAI-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
             --title "ClinicSafeAI ${version} for ${RUNNER_OS} (build ${GITHUB_RUN_NUMBER})" \
             --notes "Built and tested by run ${GITHUB_RUN_ID} from ${GITHUB_SHA}." dist/installer/*
