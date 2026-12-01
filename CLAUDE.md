@@ -79,6 +79,8 @@ git tag v1.3.0 && git push origin v1.3.0                  # release: both instal
 # Text in pictures and scanned pages needs Tesseract 5 (Windows: choco install tesseract or the UB Mannheim installer; macOS: brew install tesseract; Linux: apt install tesseract-ocr). Built apps carry their own: build_launcher.py --tesseract "C:/Program Files/Tesseract-OCR" (Windows) or --tesseract "$(brew --prefix)" (macOS, D-40)
 ```
 
+Setting up another computer (Windows or macOS), running the app with one double-click, and the installer builds on the personal mirror: `scripts/local/README.md`.
+
 The clinic installers (one file per system, D-34) are built by `.github/workflows/installers.yml`; physician guide `docs/install/INSTALL.md`. The app window is `app/launcher/native.py` (D-35), in place of the Tauri shell planned for M5.
 
 ## Current state (2026-11-28)
