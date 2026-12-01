@@ -12,17 +12,33 @@ import { Home, type OpenFile } from "./screens/Home.tsx";
 import { Restore } from "./screens/Restore.tsx";
 import { Review } from "./screens/Review.tsx";
 import { TestLab } from "./screens/TestLab.tsx";
+import { NavIndicator } from "./components/NavIndicator.tsx";
+import { SheetDemo } from "./components/SheetDemo.tsx";
 import { Settings, Setup, Unlock } from "./screens/Vault.tsx";
 import { Workstation } from "./screens/Workstation.tsx";
 import type { Health, Job, Preferences, VaultStatus } from "./types.ts";
 
 /** Set up, unlock and start-up messages: one sheet on the desk under the brand. */
-function Gate({ children }: { children: ReactNode }) {
+/** The screens before the app opens. With `demo`, the sign-in layout: the invented note on the desk
+ * (left) shows what ClinicSafeAI does, the form sits on its own panel (right). */
+function Gate({ children, demo = false }: { children: ReactNode; demo?: boolean }) {
+  if (!demo) {
+    return (
+      <div className="gate">
+        <Brand />
+        {children}
+        <p className="footnote">Runs on this computer only. Patient names and their codes stay here, encrypted.</p>
+      </div>
+    );
+  }
   return (
-    <div className="gate">
-      <Brand />
-      {children}
-      <p className="footnote">Runs on this computer only. Patient names and their codes stay here, encrypted.</p>
+    <div className="gate split">
+      <div className="gate-desk"><SheetDemo /></div>
+      <div className="gate-panel">
+        <Brand />
+        {children}
+        <p className="footnote">Runs on this computer only. Patient names and their codes stay here, encrypted.</p>
+      </div>
     </div>
   );
 }
@@ -223,8 +239,8 @@ export function App({ connected }: { connected: boolean }) {
     );
   }
   if (!vault) return <Gate><div className="page narrow"><p className="loading" role="status"><Spinner />Starting…</p></div></Gate>;
-  if (vault.state === "not_set_up") return <Gate><Setup onDone={setVault} /></Gate>;
-  if (vault.state === "locked") return <Gate><Unlock onDone={setVault} /></Gate>;
+  if (vault.state === "not_set_up") return <Gate demo><Setup onDone={setVault} /></Gate>;
+  if (vault.state === "locked") return <Gate demo><Unlock onDone={setVault} /></Gate>;
 
   const { t } = i18n;
   const open = files.find((f) => screen.name === "review" && f.job.job_id === screen.jobId);
@@ -234,6 +250,7 @@ export function App({ connected }: { connected: boolean }) {
     <I18n.Provider value={i18n}>
       <div className="app">
         <aside className="sidebar">
+          <NavIndicator active={active} />
           <button className="brand" aria-label="ClinicSafeAI" onClick={() => setScreen({ name: "home" })}>
             <Brand />
           </button>
@@ -276,6 +293,7 @@ export function App({ connected }: { connected: boolean }) {
               <p>{t("lock.idle", { n: idleSecondsLeft })}</p>
             </div>
           )}
+          <div className="screen" key={screen.name === "review" ? `review:${screen.jobId}` : screen.name}>
           {screen.name === "home" && (
             <Home
               files={files}
@@ -310,6 +328,7 @@ export function App({ connected }: { connected: boolean }) {
             <Settings status={vault} onChange={setVault} title={t("nav.settings")}
               before={prefs ? <Workstation prefs={prefs} health={health} onChange={setPrefs} /> : null} />
           )}
+          </div>
         </main>
       </div>
     </I18n.Provider>
