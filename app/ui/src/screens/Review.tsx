@@ -3,6 +3,7 @@ import { Spinner, Working } from "../components/Spinner.tsx";
 
 import { api, ApiError, saveFile } from "../api.ts";
 import { copyText } from "../clipboard.ts";
+import { CountUp } from "../components/CountUp.tsx";
 import { Marked } from "../components/Marked.tsx";
 import { PageView } from "../components/PageView.tsx";
 import { ReportView } from "../components/ReportView.tsx";
@@ -495,8 +496,8 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
           <div className="card">
             <h3>Summary</h3>
             <div className="tally">
-              <div><b>{counts.reduce((n, [, c]) => n + c, 0)}</b><span>replaced</span></div>
-              <div className={toCheck.length ? "check" : ""}><b>{toCheck.length}</b><span>to check</span></div>
+              <div><CountUp value={counts.reduce((n, [, c]) => n + c, 0)} /><span>replaced</span></div>
+              <div className={toCheck.length ? "check" : ""}><CountUp value={toCheck.length} /><span>to check</span></div>
             </div>
             {counts.length === 0 ? <p className="muted">Nothing identifying was found.</p> : (
               <ul className="counts">

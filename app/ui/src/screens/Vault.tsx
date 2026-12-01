@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { PinField } from "../components/PinField.tsx";
 import { Spinner, Working } from "../components/Spinner.tsx";
 
 import { api, ApiError } from "../api.ts";
@@ -9,6 +10,7 @@ import type { VaultStatus } from "../types.ts";
 
 const PIN_MIN = 6;
 const PIN_MAX = 64;
+const UNLOCKED_PAUSE_MS = 450;   // the "Unlocked" moment before the app opens
 
 function message(e: unknown): string {
   if (e instanceof ApiError) {
@@ -21,21 +23,54 @@ function message(e: unknown): string {
   return "Something went wrong. Please try again.";
 }
 
+/** What the line under a new PIN says while it is typed. */
+function lengthNote(pin: string): [ReactNode, "ok" | "warn" | "muted"] {
+  if (!pin) return [`At least ${PIN_MIN} characters: letters, numbers or both.`, "muted"];
+  if (pin.length < PIN_MIN) {
+    const left = PIN_MIN - pin.length;
+    return [`${left} more character${left === 1 ? "" : "s"}.`, "muted"];
+  }
+  if (pin.length > PIN_MAX) return [`At most ${PIN_MAX} characters.`, "warn"];
+  return ["✓ Long enough.", "ok"];
+}
+
+/** What the line under "enter it again" says. */
+function matchNote(pin: string, again: string): [ReactNode, "ok" | "warn" | "muted"] | [null, "muted"] {
+  if (!again) return [null, "muted"];
+  if (again === pin) return ["✓ The PINs match.", "ok"];
+  if (again.length >= pin.length) return ["The PINs don't match yet.", "warn"];
+  return [null, "muted"];
+}
+
+function Steps({ at }: { at: 1 | 2 }) {
+  return (
+    <ol className="steps" aria-label="Setting up">
+      <li className={at === 1 ? "now" : "past"} aria-current={at === 1 ? "step" : undefined}>Choose a PIN</li>
+      <li className={at === 2 ? "now" : ""} aria-current={at === 2 ? "step" : undefined}>Save the recovery passphrase</li>
+    </ol>
+  );
+}
+
 export function Setup({ onDone }: { onDone: (status: VaultStatus) => void }) {
   const [pin, setPin] = useState("");
   const [again, setAgain] = useState("");
   const [days, setDays] = useState("365");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [shake, setShake] = useState(0);
   const [passphrase, setPassphrase] = useState<string | null>(null);
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [stored, setStored] = useState(false);
 
+  const refuse = (text: string) => {
+    setError(text);
+    setShake((n) => n + 1);
+  };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (pin.length < PIN_MIN || pin.length > PIN_MAX) return setError(`Please choose a PIN of ${PIN_MIN} to ${PIN_MAX} characters.`);
-    if (pin !== again) return setError("The two PINs do not match.");
+    if (pin.length < PIN_MIN || pin.length > PIN_MAX) return refuse(`Please choose a PIN of ${PIN_MIN} to ${PIN_MAX} characters.`);
+    if (pin !== again) return refuse("The two PINs do not match.");
     const n = Number(days);
     if (!Number.isInteger(n) || n < 1) return setError("Please enter how many days to keep records: a whole number, 1 or more.");
     setBusy(true);
@@ -53,14 +88,23 @@ export function Setup({ onDone }: { onDone: (status: VaultStatus) => void }) {
   };
 
   if (passphrase && status) {
+    const groups = passphrase.split("-");
     return (
-      <div className="page narrow">
+      <div className="gate-form step-in">
+        <Steps at={2} />
         <h1>Save your recovery passphrase</h1>
         <p>
           If you forget your PIN or move to a new computer, this passphrase is the only way to restore names from
           earlier files. It is shown only now. Write it down and keep it somewhere safe, away from this computer.
         </p>
-        <p className="passphrase" aria-label="Recovery passphrase">{passphrase}</p>
+        <p className="passphrase">
+          <span className="rows">
+            {groups.map((g, i) => (
+              <span key={i} className="pair"><span className="grp">{g}</span>{i < groups.length - 1 && <span className="sep">-</span>}</span>
+            ))}
+          </span>
+        </p>
+        <p className="muted small">{groups.length} groups of {groups[0]?.length ?? 4}. There is no letter O, I or L: those are always the digits 0 and 1.</p>
         <label className="check">
           <input type="checkbox" checked={stored} onChange={(e) => setStored(e.target.checked)} />
           I have stored the recovery passphrase somewhere safe.
@@ -72,24 +116,24 @@ export function Setup({ onDone }: { onDone: (status: VaultStatus) => void }) {
     );
   }
 
+  const [lenText, lenTone] = lengthNote(pin);
+  const [matchText, matchTone] = matchNote(pin, again);
   return (
-    <form className="page narrow" onSubmit={submit}>
+    <form className="gate-form" onSubmit={submit}>
+      <Steps at={1} />
       <h1>Set up ClinicSafeAI</h1>
       <p className="muted">
         Original names and their codes are kept encrypted on this computer only. Choose a PIN to open them, and how
         long to keep them.
       </p>
-      <label className="block">
-        Choose a PIN ({PIN_MIN} or more characters)
-        <input type="password" autoComplete="new-password" value={pin} onChange={(e) => setPin(e.target.value)} />
-      </label>
-      <label className="block">
-        Enter the PIN again
-        <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
-      </label>
+      <PinField label={`Choose a PIN (${PIN_MIN} or more characters)`} value={pin} onChange={setPin} autoComplete="new-password"
+        autoFocus note={lenText} noteTone={lenTone} shake={shake} invalid={Boolean(error) && pin.length < PIN_MIN} />
+      <PinField label="Enter the PIN again" value={again} onChange={setAgain} autoComplete="new-password"
+        note={matchText} noteTone={matchTone} invalid={matchTone === "warn"} />
       <label className="block">
         Keep originals and codes for (days)
         <input type="number" min={1} step={1} value={days} onChange={(e) => setDays(e.target.value)} />
+        <span className="field-note muted">{days === "365" ? "One year. " : ""}After that they are deleted, and names in older answers can no longer be restored.</span>
       </label>
       {error && <div className="banner stop" role="alert">{error}</div>}
       <button className="primary wide" type="submit" disabled={busy} aria-busy={busy}>{busy ? <><Spinner />Setting up the encrypted records…</> : "Set up"}</button>
@@ -100,7 +144,9 @@ export function Setup({ onDone }: { onDone: (status: VaultStatus) => void }) {
 export function Unlock({ onDone }: { onDone: (status: VaultStatus) => void }) {
   const [pin, setPin] = useState("");
   const [busy, setBusy] = useState(false);
+  const [opened, setOpened] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [shake, setShake] = useState(0);
   const [recovering, setRecovering] = useState(false);
 
   const submit = async (e: FormEvent) => {
@@ -108,9 +154,12 @@ export function Unlock({ onDone }: { onDone: (status: VaultStatus) => void }) {
     setBusy(true);
     setError(null);
     try {
-      onDone(await api.vault.unlock(pin));
+      const status = await api.vault.unlock(pin);
+      setOpened(true);
+      window.setTimeout(() => onDone(status), UNLOCKED_PAUSE_MS);
     } catch (err) {
       setError(message(err));
+      setShake((n) => n + 1);
     } finally {
       setPin("");
       setBusy(false);
@@ -119,15 +168,22 @@ export function Unlock({ onDone }: { onDone: (status: VaultStatus) => void }) {
 
   if (recovering) return <Recover onDone={onDone} onCancel={() => setRecovering(false)} />;
   return (
-    <form className="page narrow" onSubmit={submit}>
+    <form className="gate-form" onSubmit={submit}>
+      <span className={`lock-mark${opened ? " open" : ""}`} aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28">
+          <path className="shackle" d="M8 10V7.5a4 4 0 0 1 8 0V10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          <rect x="5" y="10" width="14" height="10" rx="2.2" fill="currentColor" />
+          <circle cx="12" cy="15" r="1.5" fill="#fff" />
+        </svg>
+      </span>
       <h1>ClinicSafeAI is locked</h1>
       <p className="muted">Enter your PIN to open files and restore names.</p>
-      <label className="block">
-        PIN
-        <input type="password" autoComplete="current-password" autoFocus value={pin} onChange={(e) => setPin(e.target.value)} />
-      </label>
+      <PinField label="PIN" value={pin} onChange={(v) => { setPin(v); if (error) setError(null); }} autoComplete="current-password"
+        autoFocus shake={shake} invalid={Boolean(error)} />
       {error && <div className="banner stop" role="alert">{error}</div>}
-      <button className="primary wide" type="submit" disabled={busy || !pin} aria-busy={busy}>{busy ? <><Spinner />Unlocking…</> : "Unlock"}</button>
+      <button className={`primary wide${opened ? " done" : ""}`} type="submit" disabled={busy || opened || !pin} aria-busy={busy}>
+        {opened ? "✓ Unlocked" : busy ? <><Spinner />Unlocking…</> : "Unlock"}
+      </button>
       <p><button type="button" className="link" onClick={() => setRecovering(true)}>Forgot your PIN, or new computer?</button></p>
     </form>
   );
@@ -139,6 +195,7 @@ function Recover({ onDone, onCancel }: { onDone: (status: VaultStatus) => void; 
   const [again, setAgain] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [shake, setShake] = useState(0);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -150,27 +207,23 @@ function Recover({ onDone, onCancel }: { onDone: (status: VaultStatus) => void; 
       onDone(await api.vault.recover(passphrase.trim(), pin));
     } catch (err) {
       setError(message(err));
+      setShake((n) => n + 1);
     } finally {
       setBusy(false);
     }
   };
 
+  const [lenText, lenTone] = lengthNote(pin);
+  const [matchText, matchTone] = matchNote(pin, again);
   return (
-    <form className="page narrow" onSubmit={submit}>
+    <form className="gate-form step-in" onSubmit={submit}>
       <h1>Use your recovery passphrase</h1>
       <p className="muted">Enter the passphrase you saved at setup, then choose a new PIN.</p>
-      <label className="block">
-        Recovery passphrase
-        <input type="password" autoComplete="off" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
-      </label>
-      <label className="block">
-        New PIN
-        <input type="password" autoComplete="new-password" value={pin} onChange={(e) => setPin(e.target.value)} />
-      </label>
-      <label className="block">
-        Enter the new PIN again
-        <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
-      </label>
+      <PinField label="Recovery passphrase" value={passphrase} onChange={setPassphrase} autoComplete="off" autoFocus
+        shake={shake} invalid={Boolean(error)} note="Eight groups of four characters, with or without the dashes." />
+      <PinField label="New PIN" value={pin} onChange={setPin} autoComplete="new-password" note={lenText} noteTone={lenTone} />
+      <PinField label="Enter the new PIN again" value={again} onChange={setAgain} autoComplete="new-password"
+        note={matchText} noteTone={matchTone} invalid={matchTone === "warn"} />
       {error && <div className="banner stop" role="alert">{error}</div>}
       <div className="actions">
         <button className="primary" type="submit" disabled={busy || !passphrase} aria-busy={busy}>{busy ? <><Spinner />Recovering…</> : "Recover"}</button>
