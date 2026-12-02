@@ -39,6 +39,11 @@ folder and double-click the `.exe`.
 3. Open your Applications folder and double-click **ClinicSafeAI**.
 4. If the Mac says it cannot check the app: open **System Settings**, then **Privacy & Security**,
    scroll down, click **Open Anyway**, then **Open**. This appears only the first time.
+5. When you set up or unlock ClinicSafeAI, the Mac may show "ClinicSafeAI wants to use your
+   confidential information stored in "ClinicSafeAI" in your keychain". This is the Mac's own
+   Keychain, where ClinicSafeAI keeps the key that locks your saved names. Type the password you
+   use to log in to this Mac (not your ClinicSafeAI PIN), then click **Always Allow**. With
+   **Allow** it asks again next time. It asks once more after each update.
 
 ## First start
 
@@ -53,8 +58,9 @@ shows the app. Nothing is sent over the internet: everything runs on this comput
 
 1. In **New file**, drop a file (text, Word, Excel, PDF or CSV), or choose **Paste text** and paste
    the note.
-2. Check each item marked **Needs your check**: **Remove** replaces it, **Keep** leaves it as it is.
-   Either way it leaves the list.
+2. Check each item marked **Needs your check**: **Keep it hidden** replaces it with a code, **Show it
+   as written** leaves it as it is. Either way it leaves the list, and you can change your mind by
+   clicking the word again.
 3. Read the version to share, tick the confirmation and click **Approve**.
 4. Click **Download for AI** and choose where to save it. You get the same kind of file you dropped
    (Word gives Word, Excel gives Excel, PDF gives PDF). Upload that file to your AI service.
@@ -65,7 +71,8 @@ checks the app on invented notes. Closing the ClinicSafeAI window stops the app 
 
 ## Updating and removing
 
-- **Update:** run the new installer. Your PIN and saved names stay.
+- **Update:** run the new installer. Your PIN and saved names stay. On a Mac, the Keychain asks once
+  more (step 5 above).
 - **Remove on Windows:** Settings, then Apps, then ClinicSafeAI, then Uninstall.
 - **Remove on Mac:** drag ClinicSafeAI from Applications to the Trash.
 
@@ -82,7 +89,9 @@ in ClinicSafeAI before you remove it.
   the login Keychain.
 - The app listens on 127.0.0.1 only and makes no network connections.
 - The installers are not code-signed yet (decision D-4), which is why Windows and macOS ask once
-  before the first start.
+  before the first start, and why the Mac Keychain asks for the login password again after each
+  update: without a Developer ID signature, macOS cannot tell that the new version is the same app.
+  The key never leaves the Keychain.
 - Every release lists the SHA-256 of each file in `SHA256SUMS.txt`. Check a download before
   installing: `Get-FileHash ClinicSafeAI-Setup-1.3.0.exe -Algorithm SHA256` (Windows) or
   `shasum -a 256 ClinicSafeAI-1.3.0.dmg` (Mac), and compare with the list.
