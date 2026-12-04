@@ -99,19 +99,23 @@ _FROM_KEYRING = object()
 class MacKeychainStore:
     """macOS (D-42): every entry in one login-Keychain item, created so that any application may read
     it without a confirmation window, as Windows Credential Manager does for programs of the same
-    user. One item means one read per start; no window means nothing to approve at each unlock or
-    after each update of an app that is not signed with a Developer ID.
+    user. No window means nothing to approve at each unlock or after each update of an app that is
+    not signed with a Developer ID.
 
     `/usr/bin/security` does the work. Secrets go to it on standard input, never on its command line,
-    and never into an exception message. Interactive mode does not report a failed command in its exit
-    status, so every write is read back; a write the Keychain did not keep refuses to go on.
+    and never into an exception message. An item is never changed in place: on macOS that asks for
+    permission even for such an item, and with no one to answer, the call and every later write wait
+    for ever (found on a build machine, 2026-12-04). Each write therefore adds a new copy, with a
+    higher generation number, in the other of two slots, reads it back, then deletes the older copy;
+    a start after a crash at any step finds one complete copy and takes the newest. A write the
+    Keychain did not keep stops the app (fail closed).
 
-    Entries kept by earlier versions as three items with the default access (`legacy`) are copied into
-    the single item once, the first time it is missing; reading them may show the old window one last
-    time. They are not deleted, because deleting asks again. If they cannot be read, the store starts
-    empty and the recovery passphrase opens the vault (`deid.vault.access`)."""
+    Entries kept by earlier versions as three items with the default access (`legacy`) are copied
+    once, the first time no slot exists; reading them may show the old window one last time. They
+    are not deleted, because deleting them asks again. If they cannot be read, the store starts empty
+    and the recovery passphrase opens the vault (`deid.vault.access`)."""
 
-    ACCOUNT = "vault-store"
+    SLOTS = ("vault-store-1", "vault-store-2")
 
     def __init__(self, command: list[str] | None = None, legacy=_FROM_KEYRING) -> None:
         self._command = list(command or SECURITY_TOOL)
@@ -120,6 +124,8 @@ class MacKeychainStore:
         self._legacy = legacy
         self._lock = threading.RLock()
         self._items: dict[str, str] | None = None
+        self._generation = 0
+        self._slot: str | None = None             # the slot that holds the newest copy
 
     def __repr__(self) -> str:
         return "MacKeychainStore()"
@@ -131,27 +137,42 @@ class MacKeychainStore:
         except (OSError, subprocess.SubprocessError):
             raise KeyStoreUnavailable("the operating system key store is not available") from None
 
-    def _find(self) -> str | None:
-        out = self._run(["find-generic-password", "-s", SERVICE, "-a", self.ACCOUNT, "-w"])
+    def _find(self, slot: str) -> str | None:
+        out = self._run(["find-generic-password", "-s", SERVICE, "-a", slot, "-w"])
         if out.returncode == 44:                     # errSecItemNotFound
             return None
         if out.returncode != 0:
             raise KeyStoreUnavailable("the operating system key store is not available")
         return out.stdout.strip()
 
+    def _delete(self, slot: str) -> None:
+        out = self._run(["delete-generic-password", "-s", SERVICE, "-a", slot])
+        if out.returncode not in (0, 44):
+            raise KeyStoreUnavailable("the operating system key store did not remove the entry")
+
+    @staticmethod
+    def _parse(text: str) -> tuple[int, dict[str, str]]:
+        try:
+            data = json.loads(text)
+            generation, items = data["generation"], data["items"]
+        except (ValueError, KeyError, TypeError):
+            raise KeyStoreUnavailable("the key store entry cannot be read") from None
+        if (not isinstance(generation, int) or not isinstance(items, dict)
+                or not all(isinstance(v, str) for v in items.values())):
+            raise KeyStoreUnavailable("the key store entry cannot be read")
+        return generation, items
+
     def _load(self) -> dict[str, str]:
         if self._items is None:
-            text = self._find()
-            if text is None:
-                self._items = self._move_older_entries()
+            copies = []
+            for slot in self.SLOTS:
+                text = self._find(slot)
+                if text is not None:
+                    copies.append((*self._parse(text), slot))
+            if copies:
+                self._generation, self._items, self._slot = max(copies, key=lambda c: c[0])
             else:
-                try:
-                    items = json.loads(text)
-                except ValueError:
-                    raise KeyStoreUnavailable("the key store entry cannot be read") from None
-                if not isinstance(items, dict) or not all(isinstance(v, str) for v in items.values()):
-                    raise KeyStoreUnavailable("the key store entry cannot be read")
-                self._items = items
+                self._items = self._move_older_entries()
         return self._items
 
     def _move_older_entries(self) -> dict[str, str]:
@@ -176,16 +197,24 @@ class MacKeychainStore:
         return moved
 
     def _write(self, items: dict[str, str]) -> None:
+        old = self._slot
+        target = self.SLOTS[1] if old == self.SLOTS[0] else self.SLOTS[0]
         if not items:
-            out = self._run(["delete-generic-password", "-s", SERVICE, "-a", self.ACCOUNT])
-            if out.returncode not in (0, 44):
-                raise KeyStoreUnavailable("the operating system key store did not remove the entry")
+            for slot in self.SLOTS:
+                self._delete(slot)
+            self._generation, self._slot = 0, None
             return
-        data = json.dumps(items, separators=(",", ":"), sort_keys=True)
-        self._run(["-i"], stdin=f"add-generic-password -U -A -s {SERVICE} -a {self.ACCOUNT} -l {SERVICE} "
+        generation = self._generation + 1
+        data = json.dumps({"generation": generation, "items": items}, separators=(",", ":"), sort_keys=True)
+        self._delete(target)                          # a stale copy from before a crash, if any
+        self._run(["-i"], stdin=f"add-generic-password -A -s {SERVICE} -a {target} -l {SERVICE} "
                                 f"-X {data.encode('ascii').hex()}\n")
-        if self._find() != data:
+        # Interactive mode does not report a failed command in its exit status: read the copy back.
+        if self._find(target) != data:
             raise KeyStoreUnavailable("the operating system key store did not keep the entry")
+        self._generation, self._slot = generation, target
+        if old is not None:
+            self._delete(old)
 
     def get(self, name: str) -> str | None:
         with self._lock:

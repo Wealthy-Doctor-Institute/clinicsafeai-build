@@ -59,6 +59,8 @@ def run(args):
 if sys.argv[1:] == ["-i"]:
     for line in sys.stdin:
         if line.strip():
+            with (HERE / "stdin.log").open("a") as log:
+                log.write(line)
             run(shlex.split(line))
     code = 0            # like the real tool: a failed command in interactive mode is not the exit code
 else:
@@ -111,10 +113,10 @@ def test_d42_every_entry_is_one_item_the_app_reads_without_a_confirmation_window
     assert keys.check_pin(PIN, now=NOW) is True
 
     items = keychain(tool_dir)
-    assert list(items) == ["ClinicSafeAI/vault-store"]
-    item = items["ClinicSafeAI/vault-store"]
+    assert len(items) == 1 and next(iter(items)).startswith("ClinicSafeAI/vault-store-")
+    item = next(iter(items.values()))
     assert item["any_app"] is True and item["label"] == "ClinicSafeAI"
-    stored = json.loads(bytes.fromhex(item["hex"]))
+    stored = json.loads(bytes.fromhex(item["hex"]))["items"]
     assert set(stored) == {"vault-key", "pin-hash"} and len(bytes.fromhex(stored["vault-key"])) == 32
 
 
@@ -123,11 +125,9 @@ def test_d42_secrets_never_appear_on_a_command_line(tool):
     store = MacKeychainStore(command, legacy=None)
     store.set("vault-key", "ab" * 32)
     store.set("pin-hash", "$argon2id$v=19$synthetic")
-    data = json.dumps({"pin-hash": "$argon2id$v=19$synthetic", "vault-key": "ab" * 32}, separators=(",", ":"),
-                      sort_keys=True)
     for line in command_lines(tool_dir):
         joined = " ".join(line)
-        assert "ab" * 32 not in joined and "argon2id" not in joined and data.encode().hex() not in joined
+        assert "ab" * 32 not in joined and "argon2id" not in joined and "-X" not in joined
 
 
 def test_d42_a_restart_reads_back_what_was_written_including_a_pin_lock(tool):
@@ -153,7 +153,8 @@ def test_d42_the_older_three_item_layout_is_moved_once_without_deleting_it(tool)
     store = MacKeychainStore(command, legacy=legacy)
     assert store.get("vault-key") == "cd" * 32
     assert legacy.dump() == {"vault-key": "cd" * 32, "pin-hash": "$argon2id$v=19$older"}   # untouched: deleting asks again
-    assert json.loads(bytes.fromhex(keychain(tool_dir)["ClinicSafeAI/vault-store"]["hex"]))["pin-hash"] == "$argon2id$v=19$older"
+    stored = json.loads(bytes.fromhex(next(iter(keychain(tool_dir).values()))["hex"]))["items"]
+    assert stored["pin-hash"] == "$argon2id$v=19$older"
 
     assert MacKeychainStore(command, legacy=Untouched()).get("pin-hash") == "$argon2id$v=19$older"
 
@@ -201,3 +202,33 @@ def test_d42_macos_uses_the_single_item_store_and_windows_keeps_the_keyring_stor
     sentinel = object()
     monkeypatch.setattr(keys_module, "KeyringKeyStore", lambda: sentinel)
     assert keys_module.os_key_store() is sentinel
+
+
+def test_d42_an_item_is_never_changed_in_place(tool):
+    """Changing an existing item asks for permission even when any app may read it; with no one to
+    answer, the call and every later write wait for ever (build machine, 2026-12-04)."""
+    tool_dir, command = tool
+    keys = VaultKeys(MacKeychainStore(command, legacy=None))
+    keys.create_vault_key()
+    keys.set_pin(PIN)
+    for _ in range(3):
+        keys.check_pin("000000", now=NOW)
+    written = (tool_dir / "stdin.log").read_text().splitlines()
+    assert len(written) >= 5 and all(" -U" not in line for line in written)
+    assert all("-U" not in line for line in command_lines(tool_dir))
+    assert len(keychain(tool_dir)) == 1                                   # the older copy is deleted each time
+
+
+def test_d42_a_crash_between_writing_the_new_copy_and_deleting_the_old_one_keeps_the_newest(tool):
+    tool_dir, command = tool
+    first = MacKeychainStore(command, legacy=None)
+    first.set("vault-key", "ab" * 32)
+    old = dict(keychain(tool_dir))
+    first.set("pin-hash", "$argon2id$v=19$newer")
+    state = {**old, **keychain(tool_dir)}                                 # as if the delete never ran
+    (tool_dir / "keychain.json").write_text(json.dumps(state))
+    assert len(state) == 2
+    again = MacKeychainStore(command, legacy=Untouched())
+    assert again.get("pin-hash") == "$argon2id$v=19$newer" and again.get("vault-key") == "ab" * 32
+    again.set("pin-attempts", "{}")
+    assert len(keychain(tool_dir)) == 1
