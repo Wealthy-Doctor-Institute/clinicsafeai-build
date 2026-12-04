@@ -2,7 +2,7 @@
 SQLCipher vault with its key, PIN, recovery key and retention job (M3)."""
 
 from .keys import (
-    KeyringKeyStore, KeyStore, KeyStoreUnavailable, MemoryKeyStore, PinLocked, RecoveryFailed, VaultKeys, VaultLocked,
+    KeyringKeyStore, KeyStore, KeyStoreUnavailable, MacKeychainStore, MemoryKeyStore, PinLocked, RecoveryFailed, VaultKeys, VaultLocked,
 )
 from .memory import InMemoryTokenVault
 from .retention import purge_if_due
@@ -12,6 +12,6 @@ from .tokens import TOKEN_RE, new_token, normalize_value
 __all__ = [
     "InMemoryTokenVault", "TOKEN_RE", "new_token", "normalize_value",
     "SqlCipherVault", "VaultKeyError", "create_vault", "open_vault", "recover_vault", "purge_if_due",
-    "KeyStore", "KeyringKeyStore", "MemoryKeyStore", "VaultKeys",
+    "KeyStore", "KeyringKeyStore", "MacKeychainStore", "MemoryKeyStore", "VaultKeys",
     "KeyStoreUnavailable", "VaultLocked", "PinLocked", "RecoveryFailed",
 ]

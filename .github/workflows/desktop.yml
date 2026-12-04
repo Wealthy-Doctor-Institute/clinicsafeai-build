@@ -62,10 +62,11 @@ jobs:
         shell: bash
         run: |
           python - <<'EOF'
-          from deid.vault.keys import KeyringKeyStore
-          store = KeyringKeyStore()
+          from deid.vault.keys import os_key_store
+          store = os_key_store()            # macOS: the single Keychain item (D-42); Windows: Credential Manager
           store.set("ci-probe", "synthetic")
           assert store.get("ci-probe") == "synthetic"
+          assert type(store)().get("ci-probe") == "synthetic"   # a new process reads it back
           store.delete("ci-probe")
           print("key store ok:", type(store).__name__)
           EOF

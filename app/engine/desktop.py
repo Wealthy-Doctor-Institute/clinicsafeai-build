@@ -95,13 +95,13 @@ def check_disk(vault_file: Path) -> None:
 
 
 def key_store():
-    from deid.vault.keys import KeyringKeyStore, KeyStoreUnavailable, MemoryKeyStore
+    from deid.vault.keys import KeyStoreUnavailable, MemoryKeyStore, os_key_store
 
     if dev_switch(MEMORY_KEYSTORE):
         print(f"Development only: {MEMORY_KEYSTORE}=1, the vault key is kept in memory.", file=sys.stderr)
         return MemoryKeyStore()
     try:
-        return KeyringKeyStore()
+        return os_key_store()
     except KeyStoreUnavailable:
         raise StartError(_KEY_STORE_MESSAGE.format(store=_store_name()), 3) from None
 
