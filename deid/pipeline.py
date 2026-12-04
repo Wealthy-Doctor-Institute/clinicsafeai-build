@@ -34,6 +34,7 @@ from spacy.lang.en.stop_words import STOP_WORDS
 
 from .models import verify_spacy
 from .names import COMMON_WORDS, NameIndex, promotable, relative_context
+from .precision import clinical_ranges, inside, second_look, trim_name
 from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer
 from .release import release_gate
 from .taxonomy import CLINICAL_TERMS, SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, to_canonical
@@ -252,6 +253,9 @@ def _relative_first_name(text: str, start: int, end: int, entity: str) -> bool:
     return relative_context(text, start)
 
 
+_SPELLED_OLD_AGE = re.compile(r"(?i)(?:ninety|one hundred|a hundred|hundred)\b")
+
+
 def _plausible(entity: str, value: str, allow_lower: bool = False) -> bool:
     v = value.strip()
     if not v or not any(c.isalnum() for c in v):
@@ -259,9 +263,9 @@ def _plausible(entity: str, value: str, allow_lower: bool = False) -> bool:
     if entity == "DATE":
         if _DURATION.match(v) or _PURE_YEAR.match(v):
             return False                       # durations and bare years are not PHI
-        return bool(_MONTH_WORD.search(v) or re.search(r"\d{1,4}[/-]\d{1,2}", v))
+        return bool(_MONTH_WORD.search(v) or re.search(r"\d{1,4}[/.-]\d{1,2}", v) or re.fullmatch(r"\d{8}", v))
     if entity == "AGE":
-        return bool(re.search(r"\d", v))
+        return bool(re.search(r"\d", v) or _SPELLED_OLD_AGE.match(v))
     if entity in {"PATIENT", "DOCTOR", "PERSON"}:
         words = [w.strip(".,").lower() for w in v.split()]
         if all(w in _NAME_STOPWORDS for w in words):
@@ -423,6 +427,7 @@ class Deidentifier:
         apart: they are never auto-transformed, but always reviewed, whatever their score."""
         allow = self._allow
         out, lower, errors = [], [], []
+        clinical = clinical_ranges(text)          # "Murphy's sign", "INR 2.3", "5/5 strength" (D-43)
         for r in raw_results(analyzer, text):
             eng = _engine_of(r)
             if r.entity_type == "DETECTOR_ERROR":
@@ -440,7 +445,9 @@ class Deidentifier:
             if (ent in _STRUCTURED and ent not in _NO_LABEL_TRIM
                     and (m := _FIELD_LABEL.match(text, s, e)) and m.end() < e):
                 s = m.end()               # keep a known field label ("MRN:") readable; transform the value
-            if e <= s:
+            if ent in _NAME_TYPES:
+                s, e = trim_name(text, s, e)      # "Iris coloboma" -> "Iris"
+            if e <= s or inside(clinical, s, e, text):
                 continue
             span = Span(s, e, ent, float(r.score), {eng}, {eng: float(r.score)})
             if _plausible(ent, text[s:e]) or _relative_first_name(text, s, e, ent):
@@ -469,6 +476,7 @@ class Deidentifier:
                    else "near_miss", "entity": x.entity, "start": x.start, "end": x.end,
                    "score": round(x.score, 3), "sources": sorted(x.sources)}
                   for x in merge_spans(weak)]
+        spans, review = second_look(text, spans, review)   # names that are ordinary words (D-43)
         return spans, review + errors
 
     def detect(self, text: str) -> list[Span]:
@@ -502,9 +510,12 @@ class Deidentifier:
     def _scan_output(self, analyzer, output: str, protected: list[tuple[int, int]], floor: float,
                      verifier: str) -> list[dict]:
         hits = []
+        clinical = clinical_ranges(output)
         for r in raw_results(analyzer, output):
             if r.score < floor:
                 continue
+            if inside(clinical, *_trim(output, r.start, r.end), output):
+                continue                          # "5/5 strength" left as written is not a finding (D-43)
             ent = to_canonical(r.entity_type)
             if ent is None or ent in _KEEP_TYPES:
                 continue

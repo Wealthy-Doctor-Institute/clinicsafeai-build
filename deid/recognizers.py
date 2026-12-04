@@ -93,6 +93,14 @@ _KIN_STOP = (r"(?:who|whom|whose|which|that|is|was|has|had|have|will|would|can|c
              r"kidney|renal|liver|heart|lung|breast|colon|prostate|leukemia|lymphoma|"
              r"smoker|smokes|smoked|drinks|etoh|nonsmoker|cardiac|vascular|autoimmune|"
              r"pmh|fhx|fh|ra|sle|oa|ibd|ckd|esrd|afib|dvt|pe)")
+# Words that cannot start a lower-case name after "patient"/"pt" or a name label.
+_LOWER_NAME_STOP = (r"is|was|has|had|have|be|been|being|feels|felt|seems|appears|remains|continues|reports|states|"
+                    r"denies|says|presents|returns|came|comes|arrived|here|now|today|also|still|then|the|a|an|his|her|"
+                    r"their|not|no|doing|did|does|tolerating|tolerated|ambulating|walking|sitting|lying|resting|"
+                    r"sleeping|eating|alert|awake|oriented|stable|comfortable|afebrile|seen|will|would|can|could|"
+                    r"should|may|might|must|need|needs|return|call|come|go|follow|start|stop|take|continue|see|get|"
+                    r"try|receive|undergo|to|for|with|at|in|on|of|and|or|but|none|n/a|na|unknown|same|see|refer|"
+                    r"reports|education|instructed|advised|counseled|given|received|discharged|admitted|transferred")
 _KIN_WORDS = (r"(?:wife|husband|spouse|daughter|son|mother|father|sister|brother|niece|nephew|aunt|uncle|"
               r"partner|fianc[eé]e?|caregiver|grandson|granddaughter|grandmother|grandfather|guardian|"
               r"stepson|stepdaughter|stepmother|stepfather|son-in-law|daughter-in-law|friend|neighbou?r)")
@@ -177,7 +185,13 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("DATE", r"\b" + _WEEKDAY + r",?\s+" + _DATE_FORMS + r"\b", 0.92),
     ("DATE", r"\b(?i:the)\s+(?:\d{1,2}(?:st|nd|rd|th)|(?i:" + _ORDINAL_WORD + r"))\s+(?i:of)\s+" + _MONTH
              + r"\b(?:,?\s+\d{4}\b)?", 0.9),
+    # A date of birth glued to its label or written as eight digits ("DOB01021950", "dob01/02/1950").
+    ("DATE", r"(?<![A-Za-z])(?i:dob|d\.o\.b\.?|date of birth|birth ?date)[ \t]*[:#]?[ \t]*"
+             r"(?P<v>\d{8}|\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2}))(?!\d)", 0.95),
+    ("DATE", r"\b\d{1,2}\.\d{1,2}\.(?:19|20)\d{2}\b", 0.85),                   # "03.14.2026"
     # Ages (the transform decides: only ages over 89 are identifiers)
+    ("AGE", r"\b(?P<v>(?i:ninety|one hundred|a hundred)(?:[- ](?i:one|two|three|four|five|six|seven|eight|nine))?)"
+            r"[- ](?i:years?|yrs?)[- ](?i:old)\b", 0.9),                              # "ninety-two-year-old"
     ("AGE", r"\b(?P<v>\d{1,3})[- ](?:year|yr)s?[- ]old\b", 0.9),
     ("AGE", r"\b(?i:age[d]?|aged)\s*:?\s*(?P<v>\d{1,3})\b", 0.85),
     ("AGE", r"\b(?P<v>\d{1,3})\s*(?i:yo|y/o|y\.o\.|yrs? old)\b", 0.85),
@@ -205,6 +219,22 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     # line and followed by an identifier cue, so headings such as "ASSESSMENT, PLAN" do not match.
     ("PATIENT", r"(?m)^[ \t]*(?P<v>[A-Z][A-Z'-]+, [A-Z][A-Z'-]+(?: [A-Z]\.?)?)(?=[ \t]*(?:#|\(|\d|(?i:mrn|dob|d\.o\.b|"
                 r"age|sex|acct|account)\b)|[ \t]*\n[ \t]*(?i:dob|mrn|date of birth|d\.o\.b|#))", 0.9),
+    # "McDonald, Ronald (last, first)": surname first, marked as such.
+    ("PATIENT", r"(?m)^[ \t]*(?P<v>" + _NAME_TOK + r", " + _NAME_TOK + r")(?=[ \t]*\((?i:last,? first|ln,? fn|surname))", 0.9),
+    # Letters read as digits in a scanned name after "Pt"/"Patient": "Pt J0hn Sm1th" (D-43).
+    ("PATIENT", r"\b(?i:pt|patient)\.?[ \t]+(?P<v>(?=[A-Za-z0-9 \t]*\d)[A-Z](?=[a-z0-9]*[a-z][a-z0-9]*[a-z])[a-z0-9]{2,}"
+                r"[ \t]+[A-Z](?=[a-z0-9]*[a-z][a-z0-9]*[a-z])[a-z0-9]{2,})\b", 0.85),
+    # A name broken by a hyphen at the end of a line: "Pt Rob-<line break>ert Lee" (D-43).
+    ("PATIENT", r"\b(?i:pt|patient)\.?[ \t]+(?P<v>[A-Z][a-z]+-\n[a-z]+(?:[ \t]+" + _NAME_TOK + r")?)", 0.85),
+    # Review-only (score below the 0.30 threshold): a lower-case name after "patient"/"pt" and before a
+    # reporting verb ("patient anna lee seen today"), or after a name label ("Seen: mcdonald, ronald").
+    ("PATIENT", r"\b(?i:patient|pt)[ \t]+(?P<v>(?!(?:" + _LOWER_NAME_STOP + r")\b)[a-z][a-z'-]+[ \t]+"
+                r"(?!(?:" + _LOWER_NAME_STOP + r")\b)[a-z][a-z'-]+)(?=[ \t]+(?:seen|says|said|reports|reported|presents|"
+                r"presented|was|is|has|had|c/o|complains|denies|states|stated|here|returns|returned|came|comes|arrived|"
+                r"agrees|declined|declines)\b)", 0.2),
+    ("PATIENT", r"\b(?i:patient(?: name)?|pt(?: name)?|name|seen|caller|guardian|proxy)[ \t]*:[ \t]*"
+                r"(?P<v>(?!(?:" + _LOWER_NAME_STOP + r")\b)[a-z][a-z'-]+(?:,?[ \t]+(?!(?:" + _LOWER_NAME_STOP
+                + r")\b)[a-z][a-z'-]+){1,2})\b", 0.2),
     # Review-only signal (score below the 0.30 threshold, so it is never auto-transformed): a
     # lower-case word right after a kinship or caregiver word, as in "her daughter alicia".
     # Every detector misses lower-case names; this routes the note to REVIEW instead.
