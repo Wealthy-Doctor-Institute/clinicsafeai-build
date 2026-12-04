@@ -135,6 +135,18 @@ def cmd_evaluate(a) -> int:
     return 0
 
 
+def cmd_tricky(a) -> int:
+    from .synth_tricky import score, to_markdown
+
+    split = lambda v: tuple(x for x in v.split(",") if x)  # noqa: E731
+    result = score(split(a.engines), split(a.verify), a.threshold)
+    print(to_markdown(result))
+    print(f"\nMissed identifiers: {len(result['leaks'])}; traps replaced: {len(result['over_replaced'])}")
+    if a.out:
+        Path(a.out).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return 0
+
+
 def main(argv=None) -> int:
     from .transform import RESEARCH_MODES, research_build
 
@@ -161,6 +173,13 @@ def main(argv=None) -> int:
     e.add_argument("--threshold", type=float, default=0.3)
     e.add_argument("--report", default=None)
     e.set_defaults(func=cmd_evaluate)
+
+    t = sub.add_parser("tricky", help="Score the tricky-case set by family (deid/synth_tricky.py)")
+    t.add_argument("--engines", default="rules", help="detectors, e.g. rules,gliner2")
+    t.add_argument("--verify", default="", help="second check, e.g. openmed")
+    t.add_argument("--threshold", type=float, default=0.3)
+    t.add_argument("--out", default=None, help="write the full result, with every miss, as JSON")
+    t.set_defaults(func=cmd_tricky)
 
     a = ap.parse_args(argv)
     return a.func(a)

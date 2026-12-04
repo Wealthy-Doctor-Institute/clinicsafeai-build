@@ -8,7 +8,8 @@ identifiers), scored as the Test lab and deid/evaluate.py score them. A release 
 - at least 99% of identifiers are replaced without the reviewer;
 - at least 90% of replaced characters belong to an identifier (precision; a regression guard: over-
   replacing is not a leak, and the product pipeline measured 92.0% on the reference set on 2026-11-25);
-- every model was verified against MANIFEST.json.
+- every model was verified against MANIFEST.json;
+- on the tricky-case set (D-43), no identifier is left visible and no look-alike is replaced.
 
 Needs the models, in a pytest run of its own:
     DEID_DEV_UNVERIFIED_MODELS=0 DEID_MODELS_DIR=models python -m pytest -q -m models tests/test_release_gate.py
@@ -67,3 +68,29 @@ def test_release_gate_no_identifier_is_left_visible(engine, name, corpus, seed):
     assert missed == [], f"{name} seed {seed}: identifiers left visible: {missed[:5]}"
     assert replaced / identifiers >= MIN_REPLACED, f"{name} seed {seed}: {replaced}/{identifiers} replaced"
     assert in_gold / max(masked, 1) >= MIN_PRECISION, f"{name} seed {seed}: precision {in_gold / max(masked, 1):.3f}"
+
+
+def test_release_gate_tricky_cases(engine):
+    """D-43: the tricky-case set (deid/synth_tricky.py) through the shipped engine: names that are also
+    words in every casing, eponyms, clinical numbers, damaged text. No identifier left visible and no
+    look-alike replaced, except the cases kept apart as known limits."""
+    from app.engine.testlab import _REPLACED
+    from deid.synth_tricky import cases
+
+    missed, over = [], []
+    for case in cases():
+        if case.family == "known_limits":
+            continue
+        note = case.note
+        data = note.text.encode("utf-8")
+        doc = CanonicalDocument(f"tricky-{note.note_id}", "txt", hashlib.sha256(data).hexdigest(),
+                                [ContentUnit("u000000", note.text, Locator("text", paragraph=0))])
+        result = engine.process_document(doc)
+        engine.forget(doc.job_id)
+        missed += [{**m, "family": case.family} for m in score_note(note, result)["missed_examples"]]
+        replaced = [(f.start, f.end) for f in result.findings                # an age of 89 or under is kept as is
+                    if f.status in _REPLACED and f.replacement != note.text[f.start:f.end]]
+        over += [{"family": case.family, "text": note.text[s:e]} for s, e in case.traps
+                 if any(a < e and s < b for a, b in replaced)]
+    assert missed == [], f"identifiers left visible: {missed[:5]}"
+    assert over == [], f"look-alikes replaced: {over[:5]}"
