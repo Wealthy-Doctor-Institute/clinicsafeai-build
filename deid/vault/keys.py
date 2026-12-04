@@ -1,7 +1,8 @@
 """Vault key, app PIN and recovery key (R7.3, R7.5, SEC-4, spec 9.4).
 
 - The vault key is 256 random bits, kept only in the operating system key store (macOS Keychain,
-  Windows Credential Manager). It is never written to disk in plaintext.
+  Windows Credential Manager). It is never written to disk in plaintext. On macOS every entry is one
+  login-Keychain item that the app reads without a confirmation window (D-42, `MacKeychainStore`).
 - The PIN is checked with Argon2id; only the Argon2id hash is kept, in the key store. Five wrong
   PINs lock the vault for five minutes; the count and the lock are kept in the key store, so
   restarting the app does not clear them.
@@ -16,8 +17,11 @@ from __future__ import annotations
 import base64
 import json
 import secrets
+import subprocess
+import sys
 import threading
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Protocol
 
 import keyring
@@ -85,6 +89,130 @@ class KeyringKeyStore:
             keyring.delete_password(SERVICE, name)
         except keyring.errors.PasswordDeleteError:
             pass
+
+
+SECURITY_TOOL = ["/usr/bin/security"]
+_LEGACY_NAMES = ("vault-key", "pin-hash", "pin-attempts")
+_FROM_KEYRING = object()
+
+
+class MacKeychainStore:
+    """macOS (D-42): every entry in one login-Keychain item, created so that any application may read
+    it without a confirmation window, as Windows Credential Manager does for programs of the same
+    user. One item means one read per start; no window means nothing to approve at each unlock or
+    after each update of an app that is not signed with a Developer ID.
+
+    `/usr/bin/security` does the work. Secrets go to it on standard input, never on its command line,
+    and never into an exception message. Interactive mode does not report a failed command in its exit
+    status, so every write is read back; a write the Keychain did not keep refuses to go on.
+
+    Entries kept by earlier versions as three items with the default access (`legacy`) are copied into
+    the single item once, the first time it is missing; reading them may show the old window one last
+    time. They are not deleted, because deleting asks again. If they cannot be read, the store starts
+    empty and the recovery passphrase opens the vault (`deid.vault.access`)."""
+
+    ACCOUNT = "vault-store"
+
+    def __init__(self, command: list[str] | None = None, legacy=_FROM_KEYRING) -> None:
+        self._command = list(command or SECURITY_TOOL)
+        if not Path(self._command[0]).is_file():
+            raise KeyStoreUnavailable("the operating system key store is not available")
+        self._legacy = legacy
+        self._lock = threading.RLock()
+        self._items: dict[str, str] | None = None
+
+    def __repr__(self) -> str:
+        return "MacKeychainStore()"
+
+    def _run(self, args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run([*self._command, *args], input=stdin, capture_output=True, text=True,
+                                  timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError):
+            raise KeyStoreUnavailable("the operating system key store is not available") from None
+
+    def _find(self) -> str | None:
+        out = self._run(["find-generic-password", "-s", SERVICE, "-a", self.ACCOUNT, "-w"])
+        if out.returncode == 44:                     # errSecItemNotFound
+            return None
+        if out.returncode != 0:
+            raise KeyStoreUnavailable("the operating system key store is not available")
+        return out.stdout.strip()
+
+    def _load(self) -> dict[str, str]:
+        if self._items is None:
+            text = self._find()
+            if text is None:
+                self._items = self._move_older_entries()
+            else:
+                try:
+                    items = json.loads(text)
+                except ValueError:
+                    raise KeyStoreUnavailable("the key store entry cannot be read") from None
+                if not isinstance(items, dict) or not all(isinstance(v, str) for v in items.values()):
+                    raise KeyStoreUnavailable("the key store entry cannot be read")
+                self._items = items
+        return self._items
+
+    def _move_older_entries(self) -> dict[str, str]:
+        legacy = self._legacy
+        if legacy is _FROM_KEYRING:
+            try:
+                legacy = KeyringKeyStore()
+            except KeyStoreUnavailable:
+                legacy = None
+        if legacy is None:
+            return {}
+        moved: dict[str, str] = {}
+        try:
+            for name in _LEGACY_NAMES:
+                value = legacy.get(name)
+                if value is not None:
+                    moved[name] = value
+        except Exception:                             # declined or unreadable: start empty, see above
+            return {}
+        if moved:
+            self._write(moved)
+        return moved
+
+    def _write(self, items: dict[str, str]) -> None:
+        if not items:
+            out = self._run(["delete-generic-password", "-s", SERVICE, "-a", self.ACCOUNT])
+            if out.returncode not in (0, 44):
+                raise KeyStoreUnavailable("the operating system key store did not remove the entry")
+            return
+        data = json.dumps(items, separators=(",", ":"), sort_keys=True)
+        self._run(["-i"], stdin=f"add-generic-password -U -A -s {SERVICE} -a {self.ACCOUNT} -l {SERVICE} "
+                                f"-X {data.encode('ascii').hex()}\n")
+        if self._find() != data:
+            raise KeyStoreUnavailable("the operating system key store did not keep the entry")
+
+    def get(self, name: str) -> str | None:
+        with self._lock:
+            return self._load().get(name)
+
+    def set(self, name: str, value: str) -> None:
+        with self._lock:
+            items = {**self._load(), name: value}
+            self._write(items)
+            self._items = items
+
+    def delete(self, name: str) -> None:
+        with self._lock:
+            items = self._load()
+            if name not in items:
+                return
+            items = {k: v for k, v in items.items() if k != name}
+            self._write(items)
+            self._items = items
+
+
+def os_key_store() -> KeyStore:
+    """The operating system key store for this computer: one Keychain item on macOS (D-42), Credential
+    Manager on Windows through keyring. Anything else is refused (invariant 4)."""
+    if sys.platform == "darwin":
+        return MacKeychainStore()
+    return KeyringKeyStore()
 
 
 class MemoryKeyStore:
