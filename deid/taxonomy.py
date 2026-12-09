@@ -10,6 +10,8 @@ Safe Harbor references are to 45 CFR 164.514(b)(2)(i)(A)-(R), as quoted in the H
 
 from __future__ import annotations
 
+import re
+
 # Canonical entity -> HIPAA Safe Harbor identifier letter (None = not one of the 18,
 # but redacted by default because it can narrow identity, e.g., hospital name).
 SAFE_HARBOR_CATEGORY: dict[str, str | None] = {
@@ -212,4 +214,77 @@ CLINICAL_TERMS = frozenset({
     "DMARDs", "NSAID", "NSAIDs", "TNF", "JAK", "PPI", "SSRI",
     # dosing and care settings
     "PRN", "BID", "TID", "QID", "QHS", "SubQ", "ICU", "PCP",
+    # medicines by brand or generic name: models take them for people, places or user names (QA-017)
+    "Humira", "Enbrel", "Remicade", "Simponi", "Cimzia", "Orencia", "Actemra", "Kevzara", "Rituxan", "Xeljanz",
+    "Olumiant", "Rinvoq", "Otezla", "Cosentyx", "Taltz", "Stelara", "Tremfya", "Skyrizi", "Benlysta", "Saphnelo",
+    "Plaquenil", "Arava", "Imuran", "CellCept", "Prolia", "Forteo", "Evenity", "Fosamax", "Boniva", "Reclast",
+    "Krystexxa", "Uloric", "Zyloprim", "Colcrys", "Mitigare", "Celebrex", "Mobic", "Aleve", "Advil", "Motrin",
+    "Tylenol", "Voltaren", "Naprosyn", "Medrol", "Deltasone", "Kenalog", "Depo-Medrol", "Trexall", "Otrexup",
+    "Rasuvo", "Azulfidine", "Allegra", "Claritin", "Zyrtec", "Benadryl", "Flonase", "Singulair", "Lasix",
+    "Bumex", "Aldactone", "Diovan", "Cozaar", "Norvasc", "Lopressor", "Toprol", "Coreg", "Zestril", "Lipitor",
+    "Crestor", "Zocor", "Plavix", "Eliquis", "Xarelto", "Coumadin", "Pradaxa", "Lovenox", "Glucophage",
+    "Januvia", "Jardiance", "Farxiga", "Ozempic", "Wegovy", "Mounjaro", "Trulicity", "Victoza", "Lantus",
+    "Humalog", "Novolog", "Synthroid", "Levoxyl", "Valium", "Xanax", "Ativan", "Klonopin", "Ambien", "Lunesta",
+    "Zoloft", "Prozac", "Lexapro", "Celexa", "Paxil", "Cymbalta", "Effexor", "Wellbutrin", "Remeron", "Elavil",
+    "Lyrica", "Neurontin", "Topamax", "Keppra", "Lamictal", "Depakote", "Abilify", "Seroquel", "Zyprexa",
+    "Risperdal", "Adderall", "Ritalin", "Concerta", "Vyvanse", "Percocet", "Vicodin", "Norco", "OxyContin",
+    "Dilaudid", "Ultram", "Suboxone", "Narcan", "Nexium", "Prilosec", "Protonix", "Pepcid", "Zofran", "Reglan",
+    "Miralax", "Colace", "Imodium", "Augmentin", "Keflex", "Zithromax", "Levaquin", "Cipro", "Bactrim",
+    "Macrobid", "Flagyl", "Diflucan", "Valtrex", "Tamiflu", "Paxlovid", "Advair", "Symbicort", "Spiriva",
+    "Ventolin", "ProAir", "Flovent", "Viagra", "Cialis", "Flomax", "Proscar", "Premarin", "Keytruda", "Opdivo",
+    "Herceptin", "Avastin", "Gleevec", "Revlimid", "Ibrance", "Tagrisso", "Xtandi", "Zytiga", "Botox",
+    "Dupixent", "Xolair", "Entyvio", "Ocrevus", "Tysabri", "Copaxone", "Aimovig", "Emgality", "Imitrex",
+})
+
+# Endings of generic medicine names (WHO stems): "palovarotene", "adalimumab", "tofacitinib".
+_DRUG_STEM = re.compile(r"(?i)^[a-z]{4,}(?:mab|nib|tinib|ciclib|parib|zomib|lisib|rafenib|vir|navir|buvir|asvir|"
+                        r"previr|tegravir|ciclovir|pril|sartan|olol|dipine|statin|fibrate|gliptin|gliflozin|glutide|"
+                        r"glitazone|formin|prazole|tidine|setron|triptan|gepant|zepam|zolam|barbital|oxetine|"
+                        r"ipramine|triptyline|azine|peridone|apine|idone|caine|profen|fenac|coxib|oxicam|dronate|"
+                        r"rotene|tretinoin|thiazide|semide|terol|tropium|lukast|cillin|mycin|micin|oxacin|cycline|"
+                        r"azole|conazole|bendazole|parin|xaban|gatran|grel|cept|kinra|limus|sporin|trexate|"
+                        r"uracil|platin|rubicin|taxel|mustine|zolid|penem|bactam|floxacin|sone|solone|onide)$")
+
+
+def drug_like(value: str) -> bool:
+    """A single word that is built like a generic medicine name."""
+    return bool(_DRUG_STEM.fullmatch(value.strip()))
+
+US_STATES = frozenset("""alabama alaska arizona arkansas california colorado connecticut delaware florida georgia
+hawaii idaho illinois indiana iowa kansas kentucky louisiana maine maryland massachusetts michigan minnesota
+mississippi missouri montana nebraska nevada ohio oklahoma oregon pennsylvania tennessee texas utah vermont
+virginia washington wisconsin wyoming""".split() + [
+    "new hampshire", "new jersey", "new mexico", "new york", "north carolina", "north dakota", "rhode island",
+    "south carolina", "south dakota", "west virginia", "district of columbia", "puerto rico", "guam",
+    "american samoa", "u.s. virgin islands", "virgin islands", "northern mariana islands",
+    "al", "ak", "az", "ar", "ca", "co", "ct", "de", "dc", "fl", "ga", "hi", "id", "il", "in", "ia", "ks", "ky", "la",
+    "me", "md", "ma", "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm", "ny", "nc", "nd", "oh", "ok", "or",
+    "pa", "ri", "sc", "sd", "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy", "as", "gu", "mp", "pr", "vi"])
+COUNTRY_CODES = frozenset({"us", "usa", "u.s", "u.s.a", "uk", "u.k", "eu", "uae"})
+# Countries by their usual English names. A country is larger than a state, so Safe Harbor keeps it
+# (45 CFR 164.514(b)(2)(i)(B)): a place a detector calls a state, a city or a location and that is
+# one of these is a country, and stays as written.
+COUNTRIES = frozenset("""
+afghanistan albania algeria andorra angola argentina armenia australia austria azerbaijan bahamas bahrain
+bangladesh barbados belarus belgium belize benin bhutan bolivia bosnia botswana brazil brunei bulgaria burundi
+cambodia cameroon canada chile china colombia comoros congo croatia cuba cyprus czechia denmark djibouti
+dominica ecuador egypt eritrea estonia eswatini ethiopia fiji finland france gabon gambia germany ghana greece
+grenada guatemala guinea guyana haiti honduras hungary iceland india indonesia iran iraq ireland israel italy
+jamaica japan kazakhstan kenya kiribati kosovo kuwait kyrgyzstan laos latvia lebanon lesotho liberia libya
+liechtenstein lithuania luxembourg madagascar malawi malaysia maldives mali malta mauritania mauritius mexico
+micronesia moldova monaco mongolia montenegro morocco mozambique myanmar namibia nauru nepal netherlands
+nicaragua niger nigeria norway oman pakistan palau palestine panama paraguay peru philippines poland portugal
+qatar romania russia rwanda samoa senegal serbia seychelles singapore slovakia slovenia somalia spain sudan
+suriname sweden switzerland syria taiwan tajikistan tanzania thailand togo tonga tunisia turkey turkmenistan
+tuvalu uganda ukraine uruguay uzbekistan vanuatu venezuela vietnam yemen zambia zimbabwe
+""".split()) | frozenset({
+    "antigua and barbuda", "bosnia and herzegovina", "burkina faso", "cabo verde", "cape verde",
+    "central african republic", "costa rica", "cote d'ivoire", "ivory coast", "czech republic",
+    "democratic republic of the congo", "dominican republic", "east timor", "timor-leste", "el salvador",
+    "equatorial guinea", "great britain", "england", "scotland", "wales", "northern ireland", "guinea-bissau",
+    "hong kong", "marshall islands", "new zealand", "north korea", "north macedonia", "papua new guinea",
+    "puerto rico", "saint lucia", "san marino", "sao tome and principe", "saudi arabia", "sierra leone",
+    "solomon islands", "south africa", "south korea", "south sudan", "sri lanka", "the bahamas", "the gambia",
+    "the netherlands", "the philippines", "trinidad and tobago", "united arab emirates", "united kingdom",
+    "united states", "united states of america", "vatican city",
 })

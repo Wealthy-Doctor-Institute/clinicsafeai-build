@@ -41,6 +41,7 @@ LOCK_MINUTES = 5
 _KDF = {"time_cost": 3, "memory_cost": 65536, "parallelism": 4}
 _OS_KEY_STORES = {"keyring.backends.macOS.Keyring", "keyring.backends.Windows.WinVaultKeyring"}
 _VAULT_KEY, _PIN_HASH, _PIN_STATE = "vault-key", "pin-hash", "pin-attempts"
+_RECOVERY_STATE = "recovery-attempts"       # wrong recovery passphrases, counted like wrong PINs (QA-028)
 
 
 class KeyStoreUnavailable(Exception):
@@ -305,7 +306,7 @@ class VaultKeys:
         self._store.set(_VAULT_KEY, key.hex())
 
     def forget(self) -> None:
-        for name in (_VAULT_KEY, _PIN_HASH, _PIN_STATE):
+        for name in (_VAULT_KEY, _PIN_HASH, _PIN_STATE, _RECOVERY_STATE):
             self._store.delete(name)
 
     # -- PIN ----------------------------------------------------------------------------------
@@ -315,20 +316,15 @@ class VaultKeys:
         self._store.delete(_PIN_STATE)
 
     def check_pin(self, pin: str, now: datetime | None = None) -> bool:
-        """True when the PIN is right. Raises PinLocked during a lock and VaultLocked when no PIN
-        is set. Wrong attempts are counted in the key store."""
+        """True when the PIN is right, False when it is wrong. Raises PinLocked during a lock, and
+        for the wrong PIN that starts one (the fifth in a row), so the person is told at once;
+        VaultLocked when no PIN is set. Wrong attempts are counted in the key store."""
         now = _utc(now)
         with self._lock:
             stored = self._store.get(_PIN_HASH)
             if not stored:
                 raise VaultLocked("no PIN is set up")
-            state = json.loads(self._store.get(_PIN_STATE) or "{}")
-            failed = int(state.get("failed", 0))
-            if state.get("locked_until"):
-                until = datetime.fromisoformat(state["locked_until"])
-                if now < until:
-                    raise PinLocked(until)
-                failed = 0
+            failed = self._failed(_PIN_STATE, now)
             try:
                 correct = isinstance(pin, str) and self._hasher.verify(stored, pin)
             except (argon2_errors.VerificationError, argon2_errors.InvalidHashError):
@@ -336,13 +332,54 @@ class VaultKeys:
             if correct:
                 self._store.delete(_PIN_STATE)
                 return True
-            failed += 1
-            if failed >= MAX_FAILED_PINS:
-                until = now + timedelta(minutes=LOCK_MINUTES)
-                self._store.set(_PIN_STATE, json.dumps({"failed": 0, "locked_until": until.isoformat()}))
-            else:
-                self._store.set(_PIN_STATE, json.dumps({"failed": failed}))
+            self._count(_PIN_STATE, failed, now)
             return False
+
+    def pin_locked_until(self, now: datetime | None = None) -> datetime | None:
+        """When the next PIN may be tried, while a lock is running; None otherwise. Counts nothing."""
+        return self._until(_PIN_STATE, _utc(now))
+
+    # -- wrong attempts: five in a row start a five-minute wait, kept in the key store -----------
+    def _until(self, name: str, now: datetime) -> datetime | None:
+        state = json.loads(self._store.get(name) or "{}")
+        if state.get("locked_until"):
+            until = datetime.fromisoformat(state["locked_until"])
+            if now < until:
+                return until
+        return None
+
+    def _failed(self, name: str, now: datetime) -> int:
+        """Wrong attempts so far. Raises PinLocked while the wait is running."""
+        until = self._until(name, now)
+        if until is not None:
+            raise PinLocked(until)
+        state = json.loads(self._store.get(name) or "{}")
+        return 0 if state.get("locked_until") else int(state.get("failed", 0))
+
+    def _count(self, name: str, failed: int, now: datetime) -> None:
+        """One more wrong attempt; the one that reaches the limit starts the wait and raises PinLocked."""
+        failed += 1
+        if failed >= MAX_FAILED_PINS:
+            until = now + timedelta(minutes=LOCK_MINUTES)
+            self._store.set(name, json.dumps({"failed": 0, "locked_until": until.isoformat()}))
+            raise PinLocked(until)
+        self._store.set(name, json.dumps({"failed": failed}))
+
+    # -- recovery passphrase attempts (QA-028) ---------------------------------------------------
+    def recovery_allowed(self, now: datetime | None = None) -> None:
+        """Raises PinLocked while recovery attempts are on hold after five wrong passphrases."""
+        with self._lock:
+            self._failed(_RECOVERY_STATE, _utc(now))
+
+    def recovery_failed(self, now: datetime | None = None) -> None:
+        """Count a wrong recovery passphrase. Raises PinLocked when it is the fifth in a row."""
+        now = _utc(now)
+        with self._lock:
+            self._count(_RECOVERY_STATE, self._failed(_RECOVERY_STATE, now), now)
+
+    def recovery_succeeded(self) -> None:
+        with self._lock:
+            self._store.delete(_RECOVERY_STATE)
 
 
 # -- recovery key -----------------------------------------------------------------------------------

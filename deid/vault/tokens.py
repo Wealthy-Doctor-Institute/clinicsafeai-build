@@ -11,7 +11,9 @@ import re
 import secrets
 import unicodedata
 
-from contracts import TOKEN_PATTERN
+from collections.abc import Callable
+
+from contracts import TOKEN_PATTERN, TOKENIZED_CATEGORIES
 
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # Crockford Base32: no I, L, O, U
 TOKEN_LENGTH = 6
@@ -34,6 +36,8 @@ def normalize_value(category: str, value: str) -> str:
     if category in _DIGITS_ONLY and (digits := re.sub(r"\D", "", text)):
         return digits
     if category in _ALNUM_ONLY and (alnum := "".join(ch for ch in text if ch.isalnum())):
+        if category == "MRN" and alnum.isdigit() and len(alnum.lstrip("0")) >= 4:
+            return alnum.lstrip("0")         # "04482913" on an old chart is record number 4482913
         return alnum
     text = " ".join(text.split())
     start, end = 0, len(text)
@@ -42,3 +46,78 @@ def normalize_value(category: str, value: str) -> str:
     while end > start and not text[end - 1].isalnum():
         end -= 1
     return text[start:end]
+
+
+# -- codes in text that comes back (R7.2) -----------------------------------------------------------
+# An AI answer, or a person retyping it, may change a code's case or spacing, or write a letter the
+# codes never use for the digit it looks like (O for 0, I or L for 1). Such a code is still that
+# code: the six characters are compared as written, never guessed.
+_LOOSE_RE = re.compile(r"\[[ \t]*([A-Za-z_]{2,24})[ \t]*-[ \t]*([0-9A-Za-z]{6})[ \t]*\]")
+_READ_AS = str.maketrans("ILO", "110")
+_CATEGORY_WORDS = "|".join(sorted(TOKENIZED_CATEGORIES, key=len, reverse=True))
+# What is left of a code that lost a bracket or a character: reported, never restored.
+_BROKEN_RE = re.compile(rf"(?<![0-9A-Za-z\[])(\[[ \t]*)?({_CATEGORY_WORDS})[ \t]*-[ \t]*([0-9A-Za-z]{{3,9}})"
+                        rf"([ \t]*\])?(?![0-9A-Za-z\]])", re.IGNORECASE)
+
+
+def canonical_token(written: str) -> str | None:
+    """The code a piece of text stands for when only its case, its spacing or a look-alike letter
+    differs from the code as issued; None when it is not a whole code."""
+    match = _LOOSE_RE.fullmatch(written.strip())
+    if not match:
+        return None
+    token = f"[{match.group(1).upper()}-{match.group(2).upper().translate(_READ_AS)}]"
+    return token if TOKEN_RE.fullmatch(token) else None
+
+
+def tokens_in(text: str) -> list[str]:
+    """Every code in `text`, as issued, in order of first appearance."""
+    found: list[str] = []
+    for match in _LOOSE_RE.finditer(text):
+        token = canonical_token(match.group(0))
+        if token and token not in found:
+            found.append(token)
+    return found
+
+
+def _broken(match: re.Match) -> bool:
+    opened, category, code, closed = match.groups()
+    if opened and closed:
+        return len(code) != 6                       # a whole code is handled as a code
+    if opened or closed:
+        return True
+    plain = code.translate(_READ_AS)
+    return (len(code) == 6 and category.isupper() and all(ch in ALPHABET for ch in plain)
+            and any(ch.isdigit() for ch in plain) and any(ch.isalpha() for ch in plain))
+
+
+def restore_codes(text: str, value_of: Callable[[str], str | None]) -> tuple[str, int, list[str]]:
+    """`text` with every code `value_of` knows replaced by its value: (text, codes replaced, pieces
+    left as they are). Left and reported, as written: a code this vault does not hold, and what
+    looks like a code but is not a whole one (a missing bracket or character). Nothing is guessed."""
+    restored = 0
+    left: list[str] = []
+    spans: list[tuple[int, int]] = []
+
+    def swap(match: re.Match) -> str:
+        nonlocal restored
+        written = match.group(0)
+        token = canonical_token(written)
+        value = value_of(token) if token else None
+        if value is not None:
+            restored += 1
+            return value
+        # Reported: a code as issued that this vault does not hold, or one of its categories in
+        # another case. "[see-below1]" in an answer is not a code and is left alone.
+        if (TOKEN_RE.fullmatch(written) or match.group(1).upper() in TOKENIZED_CATEGORIES) and written not in left:
+            left.append(written)
+        return written
+
+    for match in _LOOSE_RE.finditer(text):
+        spans.append(match.span())
+    for match in _BROKEN_RE.finditer(text):
+        if _broken(match) and not any(a < match.end() and match.start() < b for a, b in spans):
+            piece = match.group(0).strip()
+            if piece not in left:
+                left.append(piece)
+    return _LOOSE_RE.sub(swap, text), restored, left

@@ -33,8 +33,9 @@ const EXPECT = {
   "note_scan.pdf": { state: "review", format: "pdf" },
   "note_label.pdf": { state: "review", format: "pdf" },
   "note_scan_text_layer.pdf": { state: "review", format: "pdf", warning: true },
-  // Text drawn as shapes, with no words to read: its page comes back blank.
-  "note_outlined.pdf": { state: "review", format: "pdf", warning: true, blank: true },
+  // Text drawn as shapes, with no words to read: nothing to check or share, so it is refused when it
+  // is added, with the reason, and no task is made (QA-026).
+  "note_outlined.pdf": { state: "refused", says: "No text could be read in this file" },
   "scan.png": { state: "review", format: "png" },
   "scan.jpg": { state: "review", format: "jpg", hidden: true },
   "referral_letter.txt": { state: "review", format: "txt" },
@@ -57,7 +58,6 @@ const results = [];
 try {
   await page.goto(`http://127.0.0.1:${hello.port}/#token=${hello.token}`);
   await setUpVault(page);
-  let reminderSeen = false;
 
   for (const name of files) {
     console.log(`checking ${name}`);                 // the log names the file a failure is in
@@ -65,6 +65,13 @@ try {
     await page.locator("aside.sidebar").getByRole("button", { name: "New file" }).click();
     await page.getByText("Drop a file here").waitFor();
     await page.setInputFiles("input[type=file]", join(dir, name));
+    if (expect.state === "refused") {
+      await page.locator(".banner.stop", { hasText: expect.says }).waitFor();
+      assert.equal(await page.locator(".review").count(), 0, `${name}: not opened`);
+      await shot(page, name.replace(/\W/g, "_"));
+      results.push(`${name}: refused with the reason, as expected`);
+      continue;
+    }
     const badge = page.locator(".review .badge");
     await badge.waitFor();
     await page.waitForFunction(() => document.querySelector(".review .badge")?.textContent !== "");
@@ -100,10 +107,7 @@ try {
     await shot(page, name.replace(/\W/g, "_"));
     await page.locator(".review .badge").getByText("Ready to share").waitFor({ timeout: 10_000 });
     await approve(page);
-    if (!reminderSeen) {
-      await page.getByRole("button", { name: "I understand" }).click();
-      reminderSeen = true;
-    }
+    await page.getByRole("button", { name: "I understand" }).click();   // QA-024: for each approved file
     const select = page.locator(".card", { hasText: "Share with your AI service" }).locator("select");
     assert.equal(await select.inputValue(), expect.format, `${name}: its own type is offered first`);
     await select.selectOption(expect.format);

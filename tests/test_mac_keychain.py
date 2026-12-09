@@ -135,7 +135,9 @@ def test_d42_a_restart_reads_back_what_was_written_including_a_pin_lock(tool):
     first = VaultKeys(MacKeychainStore(command, legacy=None))
     key = first.create_vault_key()
     first.set_pin(PIN)
-    for _ in range(5):
+    for _ in range(4):
+        first.check_pin("000000", now=NOW)
+    with pytest.raises(keys_module.PinLocked):
         first.check_pin("000000", now=NOW)
 
     again = VaultKeys(MacKeychainStore(command, legacy=Untouched()))

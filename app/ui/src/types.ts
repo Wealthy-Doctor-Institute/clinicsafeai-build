@@ -1,4 +1,4 @@
-// Shapes from contracts/api/openapi.yaml (contract 0.4.0). Field names are binding.
+// Shapes from contracts/api/openapi.yaml (contract 0.6.0). Field names are binding.
 
 export type GateState = "PASS" | "REVIEW" | "BLOCK";
 export type JobState = "DRAFT" | "DETECTED" | "NEEDS_REVIEW" | "APPROVED" | "EXPORTED" | "BLOCKED";
@@ -17,6 +17,8 @@ export interface Job {
   /** Download formats for this file, its own type first (D-33). */
   export_formats: string[];
   task_id?: string | null; // history task code (D-35)
+  /** Replaced items a page download shows by their type only, because the code does not fit (0.6.0). */
+  page_codes_short?: number;
 }
 
 /** A file with the names put back (contract 0.4.0): patient data, saved by the browser only. */
@@ -105,6 +107,8 @@ export type VaultStateName = "not_set_up" | "locked" | "unlocked";
 export interface VaultStatus {
   state: VaultStateName;
   retention_days: number | null;
+  /** Present while the wait after five wrong PINs runs (contract 0.6.0). */
+  pin_wait_seconds?: number;
 }
 
 export interface DeletedCounts {

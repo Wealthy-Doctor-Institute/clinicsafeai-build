@@ -18,7 +18,7 @@ const NOT_SAVED = "Not saved: the save window was closed. Press the button again
 interface Props {
   jobId: string;
   fileName: string;
-  session: { reminderSeen: boolean; clipboardNoteSeen: boolean };
+  session: { reminded: string[]; clipboardNoteSeen: boolean };
   preferredFormat?: string;      // workstation preference (D-35): "same" or a format, used if this file can have it
   clipboardWarning?: boolean;
   onSession: (s: Partial<Props["session"]>) => void;
@@ -363,6 +363,9 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const reviewing = job.state === "NEEDS_REVIEW";
   const approved = job.state === "APPROVED" || job.state === "EXPORTED";
   const reasons = Object.entries(job.gate_reasons ?? {});
+  // QA-013: after a stopped download with nothing left to decide, reading the file again and
+  // confirming once more is what lets the reviewer go on (the next download is checked again).
+  const canApprove = job.gate === "PASS" || (job.gate === "REVIEW" && reasons.length === 1 && reasons[0][0] === "export_rescan");
 
   const row = (r: { key: string; label: string; units: UnitView[] }) => (
     <div className="row" key={r.key}>
@@ -590,20 +593,20 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
                 </p>
               )}
               <label className="check">
-                <input type="checkbox" checked={attest} onChange={(e) => setAttest(e.target.checked)} disabled={job.gate !== "PASS"} />
+                <input type="checkbox" checked={attest} onChange={(e) => setAttest(e.target.checked)} disabled={!canApprove} />
                 {ATTESTATION}
               </label>
-              <button className="primary wide" disabled={busy || job.gate !== "PASS" || !attest} onClick={approve}>Approve</button>
+              <button className="primary wide" disabled={busy || !canApprove || !attest} onClick={approve}>Approve</button>
             </div>
           )}
 
           {approved && (
             <div className="card">
               <h3>Share with your AI service</h3>
-              {!session.reminderSeen ? (
+              {!session.reminded.includes(jobId) ? (
                 <>
                   <p>{AI_REMINDER}</p>
-                  <button className="primary wide" onClick={() => onSession({ reminderSeen: true })}>I understand</button>
+                  <button className="primary wide" onClick={() => onSession({ reminded: [...session.reminded, jobId] })}>I understand</button>
                 </>
               ) : (
                 <>
@@ -622,6 +625,15 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
                     <p className="muted small">
                       Built from pictures of the pages: replaced items and the areas you covered are painted over,
                       and in pictures only the words that were read stay visible.
+                    </p>
+                  )}
+                  {PAGE_FORMATS.includes(format) && (job.page_codes_short ?? 0) > 0 && (
+                    <p className="banner warn small" role="status">
+                      {job.page_codes_short === 1 ? "1 replaced item is" : `${job.page_codes_short} replaced items are`} shown
+                      by type only in this download, for example [PATIENT], because the whole code does not fit in
+                      {job.page_codes_short === 1 ? " its" : " their"} place on the page at a size that can be read. Names
+                      can't be restored later for {job.page_codes_short === 1 ? "that item" : "those items"}.
+                      {formatsOf(job).some((v) => !PAGE_FORMATS.includes(v)) && " The text and Markdown downloads keep every code."}
                     </p>
                   )}
                   {TEXT_ONLY.includes(format) && (

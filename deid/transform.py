@@ -148,7 +148,9 @@ class Transformer:
             return Replacement(0, 0, entity, value, "keep")
         if entity == "DATE":
             m = _YEAR.search(value)
-            if m and not age_over_89:
+            # A year more than 89 years back shows an age over 89 by itself ("DOB: 1930"), whether or
+            # not the note states the age (QA-002).
+            if m and not age_over_89 and int(m.group(0)) >= date.today().year - 89:
                 return Replacement(0, 0, entity, m.group(0), "generalize")
             # Year is withheld when the note documents an age over 89, because the
             # year may be "indicative of such age" (164.514(b)(2)(i)(C)).

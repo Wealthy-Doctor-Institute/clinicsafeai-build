@@ -24,9 +24,13 @@ from contracts import TOKENIZED_CATEGORIES, FindingStatus, SourceType
 from .keys import (
     KEY_BYTES, KeyStore, VaultKeys, VaultLocked, check_pin_format, new_recovery_passphrase, unwrap_key, wrap_key,
 )
-from .tokens import TOKEN_RE, new_token, normalize_value
+from .tokens import TOKEN_RE, new_token, normalize_value, restore_codes, tokens_in
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Version 2 (QA-021): `token_documents` also holds the value as each document writes it and when,
+# so a note gets its own spelling back. A version 1 vault gains the two columns when it is opened.
+_UPGRADES = {"1": ("ALTER TABLE token_documents ADD COLUMN value TEXT",
+                   "ALTER TABLE token_documents ADD COLUMN used_at TEXT")}
 _MAX_ATTEMPTS = 100
 _SCHEMA = """
 CREATE TABLE documents (
@@ -38,7 +42,9 @@ CREATE TABLE tokens (
   value TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT NOT NULL,
   UNIQUE (category, norm_key)
 );
-CREATE TABLE token_documents (token TEXT NOT NULL, doc_id TEXT NOT NULL, PRIMARY KEY (token, doc_id));
+CREATE TABLE token_documents (
+  token TEXT NOT NULL, doc_id TEXT NOT NULL, value TEXT, used_at TEXT, PRIMARY KEY (token, doc_id)
+);
 CREATE TABLE decisions (
   doc_id TEXT NOT NULL, finding_id TEXT NOT NULL, status TEXT NOT NULL,
   reviewer TEXT NOT NULL, decided_at TEXT NOT NULL
@@ -59,9 +65,12 @@ def _stamp(now: datetime | None) -> str:
     return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
+MAX_RETENTION_DAYS = 3650          # ten years: a mistyped 99999 is refused, not stored (QA-033)
+
+
 def _check_retention(days) -> int:
-    if isinstance(days, bool) or not isinstance(days, int) or days < 1:
-        raise ValueError("the retention period must be a whole number of days, at least 1")
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_RETENTION_DAYS:
+        raise ValueError(f"the retention period must be a whole number of days, from 1 to {MAX_RETENTION_DAYS}")
     return days
 
 
@@ -84,6 +93,12 @@ class SqlCipherVault:
                 self._db.executescript(_SCHEMA)
                 self._set_meta("schema_version", str(SCHEMA_VERSION))
             version = self._meta("schema_version")
+            if not create and version in _UPGRADES:
+                with self.batch() as db:
+                    for statement in _UPGRADES[version]:
+                        db.execute(statement)
+                    self._set_meta("schema_version", str(SCHEMA_VERSION))
+                version = self._meta("schema_version")
         except sqlcipher.DatabaseError:
             self._db.close()
             self._db = None
@@ -215,27 +230,43 @@ class SqlCipherVault:
                     raise RuntimeError("could not issue a unique token")
                 db.execute("INSERT INTO tokens (token, category, norm_key, value, created_at, last_used_at) "
                            "VALUES (?, ?, ?, ?, ?, ?)", (token, category, norm, value.strip(), stamp, stamp))
-            db.execute("INSERT OR IGNORE INTO token_documents (token, doc_id) VALUES (?, ?)", (token, doc_id))
+            db.execute("INSERT OR IGNORE INTO token_documents (token, doc_id, value, used_at) VALUES (?, ?, ?, ?)",
+                       (token, doc_id, value.strip(), stamp))
             return token
 
     def restore(self, text: str, now: datetime | None = None) -> tuple[str, int, list[str]]:
         stamp = _stamp(now)
-        restored = 0
-        unknown: list[str] = []
         with self.batch() as db:
-            def swap(match) -> str:
-                nonlocal restored
-                token = match.group(0)
+            # The document these codes come from: the one that holds most of them, the latest on a
+            # tie. Its spelling of each value is the one given back (QA-021).
+            found = tokens_in(text)
+            rows: list[tuple] = []
+            for start in range(0, len(found), 500):
+                part = found[start:start + 500]
+                rows += db.execute("SELECT token, doc_id, value, used_at, rowid FROM token_documents WHERE token IN "
+                                   f"({','.join('?' * len(part))})", part).fetchall()
+            seen: dict[str, list] = {}
+            for _, doc_id, _, used_at, rowid in rows:
+                entry = seen.setdefault(doc_id, [0, "", 0])
+                entry[0] += 1
+                entry[1], entry[2] = max(entry[1], used_at or ""), max(entry[2], rowid)
+            source = max(seen, key=lambda d: tuple(seen[d])) if seen else None
+            written: dict[str, tuple] = {}
+            for token, doc_id, value, used_at, rowid in rows:
+                if value is None:
+                    continue
+                rank = (doc_id == source, used_at or "", rowid)
+                if token not in written or rank > written[token][0]:
+                    written[token] = (rank, value)
+
+            def value_of(token: str) -> str | None:
                 row = db.execute("SELECT value FROM tokens WHERE token = ?", (token,)).fetchone()
                 if row is None:
-                    if token not in unknown:
-                        unknown.append(token)
-                    return token
+                    return None
                 db.execute("UPDATE tokens SET last_used_at = max(last_used_at, ?) WHERE token = ?", (stamp, token))
-                restored += 1
-                return row[0]
+                return written[token][1] if token in written else row[0]
 
-            return TOKEN_RE.sub(swap, text), restored, unknown
+            return restore_codes(text, value_of)
 
     # -- originals and decisions --------------------------------------------------------------
     def store_document(self, doc_id: str, sha256: str, source_type: str, original: bytes,

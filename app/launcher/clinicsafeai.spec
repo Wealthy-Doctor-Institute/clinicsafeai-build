@@ -92,5 +92,5 @@ if sys.platform == "darwin":
     app = BUNDLE(                                        # noqa: F821
         coll, name="ClinicSafeAI.app", icon=str(ASSETS / "icon.icns"), bundle_identifier="ai.clinicsafe.desktop",
         info_plist={"CFBundleDisplayName": "ClinicSafeAI", "CFBundleShortVersionString": VERSION,
-                    "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "12.0"},
+                    "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0"},
     )

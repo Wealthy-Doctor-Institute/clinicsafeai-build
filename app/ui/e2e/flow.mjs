@@ -171,18 +171,27 @@ try {
   await page.getByText("That PIN was not accepted").waitFor();
   await restore(PIN);
   await page.locator("pre.result").getByText("Summary for Mary Johnson: continue methotrexate").waitFor();
-  await page.getByText("Not found on this computer: [PERSON-ZZZZZZ]").waitFor();
+  await page.getByText("Not found on this computer: [PERSON-ZZZZZZ].").waitFor();
+  // QA-022: a code in lower case is still that code; one that lost a bracket is reported, not guessed.
+  await page.getByLabel("AI answer").fill(`Summary for ${patient[0].toLowerCase()}; see ${patient[0].slice(1)}.`);
+  await restore(PIN);
+  await page.locator("pre.result").getByText(`Summary for Mary Johnson; see ${patient[0].slice(1)}.`).waitFor();
+  await page.getByText(`This looks like a code but is incomplete, so it was left as written: ${patient[0].slice(1)}.`).waitFor();
+  // QA-025: Clear empties every field, the PIN included.
+  await page.getByLabel("PIN").fill("123456");
+  await page.locator(".restore").getByRole("button", { name: "Clear" }).click();
+  assert.equal(await page.getByLabel("PIN").inputValue(), "", "Clear empties the PIN");
+  assert.equal(await page.getByLabel("AI answer").inputValue(), "", "Clear empties the answer");
+  await page.getByLabel("AI answer").fill(`Summary for ${patient[0]}: continue methotrexate. [PERSON-ZZZZZZ]`);
+  await restore(PIN);
+  await page.locator("pre.result").getByText("Summary for Mary Johnson: continue methotrexate").waitFor();
   await shot(page, "restored");
 
-  // Spec 9.4 Lock, then unlock with the PIN. With files open, Lock asks first: their unsaved review
-  // decisions are lost. "Keep working" leaves everything as it was.
+  // Spec 9.4 Lock, then unlock with the PIN. Lock acts at once, with files open too (QA-023, D-44):
+  // the lock screen says that the open files were closed.
   await nav.getByRole("button", { name: "Lock" }).click();
-  await page.getByText(/Lock closes (the open file|all \d+ open files)/).waitFor();
-  await page.getByRole("button", { name: "Keep working" }).click();
-  assert.equal(await page.getByRole("heading", { name: "ClinicSafeAI is locked" }).count(), 0, "keep working stays unlocked");
-  await nav.getByRole("button", { name: "Lock" }).click();
-  await page.getByRole("button", { name: "Lock now" }).click();
   await page.getByRole("heading", { name: "ClinicSafeAI is locked" }).waitFor();
+  await page.getByText(/(The file that was open was|The \d+ files that were open were) closed/).waitFor();
   await page.getByLabel("PIN").fill("000000");
   await page.getByRole("button", { name: "Unlock" }).click();
   await page.getByText("That PIN was not accepted").waitFor();
@@ -210,26 +219,41 @@ try {
   await nav.getByRole("button", { name: "Restore names" }).click();
   await page.getByLabel("AI answer").fill(`Summary for ${patient[0]}.`);
   await restore(NEW_PIN);
-  await page.getByText(`Not found on this computer: ${patient[0]}`).waitFor();
+  await page.getByText(`Not found on this computer: ${patient[0]}.`).waitFor();
 
-  // Spec 9.4 Five wrong PINs lock unlocking for five minutes.
+  // Spec 9.4 Five wrong PINs lock unlocking for five minutes. QA-029: the fifth wrong PIN says so
+  // at once, Unlock is off during the wait, and the wait is still shown after the page is opened again.
   await nav.getByRole("button", { name: "Lock" }).click();
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 4; i++) {
     await page.getByLabel("PIN").fill("000000");
     await page.getByRole("button", { name: "Unlock" }).click();
-    await page.locator('[role="alert"]').waitFor();
+    await page.getByText("That PIN was not accepted").waitFor();
   }
-  await page.getByLabel("PIN").fill(NEW_PIN);
+  await page.getByLabel("PIN").fill("000000");
   await page.getByRole("button", { name: "Unlock" }).click();
-  await page.getByText(/Too many wrong PINs\. Please wait [1-5] minutes?/).waitFor();
+  await page.getByText("Too many wrong PINs. Please wait 5 minutes, then try again.").waitFor();
+  await page.getByLabel("PIN").fill(NEW_PIN);
+  assert.ok(await page.getByRole("button", { name: "Unlock" }).isDisabled(), "Unlock is off during the wait");
+  await page.reload();
+  await page.getByText(/Too many wrong PINs\. Please wait [1-5] minutes?, then try again\./).waitFor();
+  assert.ok(await page.getByRole("button", { name: "Unlock" }).isDisabled(), "the wait is kept when the app is opened again");
   await shot(page, "pin-locked");
 
   // R7.5 Recovery with the passphrase sets a new PIN and unlocks.
   await page.getByRole("button", { name: "Forgot your PIN, or new computer?" }).click();
+  // QA-030: Recover stays off until the passphrase has its eight groups and the two PINs are valid and the same.
+  const recover = page.getByRole("button", { name: "Recover" });
   await page.getByLabel("Recovery passphrase").fill("not the right words");
+  await page.getByLabel("New PIN", { exact: true }).fill("ab123");
+  await page.getByText("At least 6 characters.").waitFor();
+  await page.getByLabel("Enter the new PIN again").fill("ab123");
+  assert.ok(await recover.isDisabled(), "Recover is off with a short passphrase and a short PIN");
+  await page.getByLabel("Recovery passphrase").fill("0000-0000-0000-0000-0000-0000-0000-0000");
+  assert.ok(await recover.isDisabled(), "Recover is off with a short PIN");
   await page.getByLabel("New PIN", { exact: true }).fill(RECOVERED_PIN);
+  assert.ok(await recover.isDisabled(), "Recover is off until the PINs match");
   await page.getByLabel("Enter the new PIN again").fill(RECOVERED_PIN);
-  await page.getByRole("button", { name: "Recover" }).click();
+  await recover.click();
   await page.getByText("That recovery passphrase did not work").waitFor();
   await page.getByLabel("Recovery passphrase").fill(passphrase);
   await page.getByRole("button", { name: "Recover" }).click();
@@ -258,7 +282,22 @@ try {
   const historyText = await page.locator(".page").innerText();
   for (const value of [...SEEDED, "Delgado", "7731904", "Rosa"]) assert.ok(!historyText.includes(value), `history hides ${value}`);
   assert.ok(historyText.includes("Pasted text") && historyText.includes("Downloaded"), "pasted and downloaded tasks listed");
-  await page.getByLabel("State").selectOption("EXPORTED");
+  // QA-032: the filter lists the states as the State column words them, and the search finds a
+  // type by the word in the Type column.
+  await page.getByLabel("State").selectOption({ label: "Downloaded" });
+  await page.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 1);
+  await page.getByLabel("State").selectOption({ label: "Ready to share" });
+  await page.waitForFunction(() => [...document.querySelectorAll("table.data tbody tr")]
+    .every((row) => row.textContent.includes("Ready to share")));
+  await page.getByLabel("State").selectOption("");
+  const search = page.getByRole("searchbox");
+  await search.fill("Pasted");
+  await page.waitForFunction(() => { const rows = [...document.querySelectorAll("table.data tbody tr")];
+    return rows.length >= 1 && rows.every((row) => row.textContent.includes("Pasted text")); });
+  await search.fill("Excel");
+  await page.getByText("No tasks match this search.").waitFor();
+  await search.fill("");
+  await page.getByLabel("State").selectOption({ label: "Downloaded" });
   await page.waitForFunction(() => document.querySelectorAll("table.data tbody tr").length === 1);
   const [auditFile] = await Promise.all([page.waitForEvent("download"),
     page.getByRole("button", { name: "Export audit report" }).click()]);
@@ -309,7 +348,6 @@ try {
     await page.getByRole("button", { name: "Open the file" }).click();
     await page.locator(".review .head-red").waitFor();
     await nav.getByRole("button", { name: "Lock" }).click();
-    await page.getByRole("button", { name: "Lock now" }).click();
     await page.getByLabel("PIN").fill(PIN);
     await page.getByRole("button", { name: "Unlock" }).click();
     await nav.getByRole("button", { name: "History" }).click();

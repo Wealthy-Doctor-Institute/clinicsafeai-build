@@ -27,6 +27,9 @@ from contracts import (
 from contracts.workspace import parse_time
 
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # Crockford base32, as contracts.TASK_ID
+# The words the History screen shows for each type, so a search for "Word" finds Word files (QA-032).
+_SOURCE_WORDS = {"txt": "text", "csv": "csv", "docx": "word", "pdf": "pdf", "xlsx": "excel", "json": "json",
+                 "image": "picture", "paste": "pasted text"}
 _RESIDUAL_REASONS = ("verifier", "final_check", EXPORT_RESCAN_REASON)
 
 
@@ -163,7 +166,8 @@ class HistoryStore:
             items = [r for r in items if r["state"] == state]
         if query:
             q = query.strip().upper()
-            items = [r for r in items if q in r["task_id"] or q.lower() == r["source"] or q.lower() in r["source"]]
+            items = [r for r in items if q in r["task_id"] or q.lower() in r["source"]
+                     or q.lower() in _SOURCE_WORDS.get(r["source"], "")]
         return [dict(r) for r in items]
 
     def get(self, task_id: str) -> dict | None:

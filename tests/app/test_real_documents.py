@@ -76,10 +76,25 @@ def test_m2_hidden_word_content_is_shown_for_review_but_not_downloaded(client):
 
 
 @pytest.mark.parametrize("make, extension", [
-    (generate.pdf_scanned, "pdf"), (generate.pdf_outlined_text, "pdf"), (generate.docx_with_embedded_object, "docx"),
-    (generate.png_scan, "png"),
+    (generate.pdf_outlined_text, "pdf"), (generate.png_scan, "png"),
 ], ids=lambda value: getattr(value, "__name__", value))
-def test_r3_7_files_with_unreadable_content_cannot_be_approved_or_downloaded(client, make, extension, monkeypatch):
+def test_r3_7_a_file_in_which_nothing_can_be_read_is_refused_with_the_reason(client, make, extension, monkeypatch):
+    """Fail closed (invariant 7). Nothing was read, so there is nothing to review or share: the file
+    is refused when it is added, with the adapter's own explanation, and no task is made (QA-031)."""
+    from documents import ocr
+
+    monkeypatch.setattr(ocr, "available", lambda: False)     # no text recognition on this computer
+    response = send(client, make(), extension)
+    body = response.json()
+    assert response.status_code == 415 and body["code"] == "unreadable_file", body
+    assert body["message"].endswith("This file can't be checked or shared.") and len(body["message"]) > 60
+    assert client.get("/v1/history").json()["items"] == []
+
+
+@pytest.mark.parametrize("make, extension", [(generate.pdf_scanned, "pdf"), (generate.docx_with_embedded_object, "docx")],
+                         ids=lambda value: getattr(value, "__name__", value))
+def test_r3_7_a_file_with_unreadable_content_beside_its_text_cannot_be_approved_or_downloaded(client, make, extension,
+                                                                                              monkeypatch):
     from documents import ocr
 
     monkeypatch.setattr(ocr, "available", lambda: False)     # no text recognition on this computer
@@ -90,11 +105,12 @@ def test_r3_7_files_with_unreadable_content_cannot_be_approved_or_downloaded(cli
     assert client.post(f"/v1/jobs/{jid}/export", json={"format": "md"}).status_code == 409
 
 
-def test_r3_7_a_file_with_the_wrong_extension_is_blocked_not_guessed(client):
+def test_r3_7_a_file_with_the_wrong_extension_is_refused_not_guessed(client):
     for extension in ("pdf", "png", "xlsx", "docx"):
-        job = send(client, generate.txt_note(), extension).json()
-        assert job["state"] == "BLOCKED" and job["unit_count"] == 0, extension
+        response = send(client, generate.txt_note(), extension)
+        assert response.status_code == 415 and response.json()["code"] == "unreadable_file", extension
     assert send(client, generate.txt_note(), "gif").status_code == 415
+    assert client.get("/v1/history").json()["items"] == []
 
 
 def test_sec3_audit_for_real_files_has_file_type_and_no_content(client, capsys):

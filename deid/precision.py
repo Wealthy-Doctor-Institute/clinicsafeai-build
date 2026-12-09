@@ -96,15 +96,24 @@ _CLINICAL_LABEL = (r"(?:(?i:blood pressure|heart rate|pulse|resp(?:iratory)? rat
                    r"bilirubin|albumin|BMI|QTc|LVEF|weight|height|pain|strength|power|vision|acuity|reflexes|GCS|"
                    r"Glasgow Coma Scale|score|stage|grade|NYHA(?: class)?|Apgar|Gleason|Mallampati|ECOG|PHQ-?9|"
                    r"GAD-?7|MMSE|MoCA|Wells(?: score)?|CHA2DS2-VASc|HAS-BLED|MELD|Child-Pugh|FiO2|PEEP|"
-                   r"urine output|fluids at|max dose|dose)"
+                   r"urine output|fluids at|max dose|dose|DAS-?28(?:-(?:CRP|ESR))?|HAQ(?:-DI)?|CDAI|SDAI|BASDAI|"
+                   r"BASFI|ASDAS(?:-CRP)?|SLEDAI(?:-2K)?|PASI|RAPID-?3|VAS|FRAX|mRSS|ESSDAI|BVAS|WOMAC|KOOS)"
                    r"|BP|HR|RR|SpO2|SaO2|T|PT|QRS|QT|EF|K|Na|Cl|CO2|Cr|BG|TG|Hb|T4|wt|ht|Wt|Ht|MAP|CVP|UOP|"
                    r"KPS|ASA)")
 # "PR" and "VA" are also state codes ("PR 89102" is a ZIP code): only their clinical forms count.
 # Never a five-digit whole number: that is the shape of a ZIP code.
 _NUMBER = r"(?!\d{5}(?!\.\d))\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?)?(?:\s*-\s*\d+(?:\.\d+)?)?%?"
+# Counts that reach five digits: after one of these labels a five-digit number is a lab value, not a
+# ZIP code ("WBC 10200/uL, platelets 43604", QA-012).
+_COUNT_LABEL = (r"(?i:WBC|white (?:blood cell )?count|white cells?|platelets?|plt|neutrophils?|ANC|lymphocytes?|"
+                r"eosinophils?|monocytes?|RBC|BNP|NT-?proBNP|pro-?BNP|ferritin|D-?dimer|CK|CPK|LDH|troponin|"
+                r"viral load|HIV RNA|HCV RNA|HBV DNA|CD4|IgE|IgG|AFP|hCG|beta-?hCG|lipase|amylase|"
+                r"triglycerides|urine protein|colony count|CFU)")
 _CLINICAL_PATTERNS = [
+    re.compile(r"\b" + _COUNT_LABEL + r"\b[ \t]*(?:[:=][ \t]*|(?i:of|was|is|at|to|count)[ \t]+)?\d{4,7}(?:\.\d+)?"
+               r"(?![\d-])(?:[ \t]*/[ \t]*(?:[uµ]L|mm3|mL|L|dL))?"),
     # a value right after a vital-sign, lab, scale or score label: "INR 2.3", "Strength 5/5", "pain 8/10"
-    re.compile(r"\b" + _CLINICAL_LABEL + r"\b[ \t]*(?:[:=][ \t]*|(?i:of|was|is|at|to)[ \t]+)?" + _NUMBER
+    re.compile(r"\b" + _CLINICAL_LABEL + r"\b[ \t]*(?:[:=@][ \t]*|(?i:of|was|is|at|to)[ \t]+)?" + _NUMBER
                + r"(?!\s*/\s*\d)(?![\d/])(?![ \t-]*(?i:y/?o\b|yrs?\b|years?\b|-year))"),
     # fractions that a clinical word follows: "2/6 systolic murmur", "1/2 tab", "20/20 OU", "3/4 strength"
     re.compile(r"\b\d{1,2}/\d{1,2}(?![/\d])(?=[ \t]*(?i:(?:holo|early |late |mid[- ]?)?systolic|diastolic|SEM|murmur|"
@@ -266,6 +275,8 @@ def second_look(text: str, spans: list, review: list[dict]) -> tuple[list, list[
             if len(words) == 1 and words[0].lower() in WORD_NAMES:
                 before, after = text[max(0, s.start - 60):s.start], text[s.end:s.end + 60]
                 titled = value.split()[0].rstrip(".").lower() in _TITLE_TOKENS
+                if _PET_BEFORE.search(before):
+                    continue                             # "Patient's dog Max": the dog's name
                 if not (titled or _BEFORE_EVIDENCE.search(before) or _AFTER_EVIDENCE.match(after)
                         or words[0].lower() in known):
                     if _shape(words[0]) in ("lower", "odd"):
@@ -283,7 +294,8 @@ def second_look(text: str, spans: list, review: list[dict]) -> tuple[list, list[
                     continue
             if (start, end) != (s.start, s.end):
                 s = _replace(s, start=start, end=end)
-        elif s.entity in ("CITY", "ORGANIZATION", "HOSPITAL", "LOCATION") and not any(c.isupper() for c in value):
+        elif s.entity in ("CITY", "ORGANIZATION", "HOSPITAL", "LOCATION") and not any(c.isupper() for c in value) \
+                and any(c.isalpha() for c in value):       # GPS coordinates have no letters and are no word
             before = text[max(0, s.start - 60):s.start]
             context = _PLACE_BEFORE if s.entity in ("CITY", "LOCATION") else _EMPLOYER_BEFORE
             if not context.search(before):
@@ -310,4 +322,100 @@ _EVERYDAY = {
     "bank", "court", "park", "field", "station", "plant", "factory", "warehouse", "restaurant", "kitchen",
     "baker", "cook", "nurse", "driver", "teacher", "student", "worker", "hunter", "fisher", "farmer", "exam",
     "neuro", "app", "glasses", "phone", "the", "a", "an", "of", "and",
+    "insurance", "insurer", "wearable", "tracker", "monitor", "watch", "device", "portal", "pharmacy", "lab",
+    "laboratory", "employer", "company", "business", "agency", "government", "police", "college", "university",
+    "daycare", "facility", "shelter", "hospice", "rehab", "practice", "department", "family", "friends",
+    "neighbors", "neighbours", "household", "staff", "team", "registry", "billing", "records", "reception",
+    "front", "desk", "provider", "payer", "plan", "medicare", "medicaid", "service", "services", "unit", "ward",
 }
+# A one-word name after an animal word is the animal's name ("Patient's dog Max came along").
+_PET_BEFORE = re.compile(r"(?i:\b(?:dog|cat|puppy|kitten|pet|horse|pony|parrot|bird|rabbit|hamster|service animal|"
+                         r"guide dog|therapy dog)s?[ \t]*,?[ \t]*(?:named[ \t]+|called[ \t]+)?[\"“']?)$")
+
+
+def everyday_word(text: str, start: int, end: int, entity: str) -> bool:
+    """What the second check reported is an everyday word, not an identifier: a lower-case place or
+    employer word with no "lives in" or "works at" before it ("sent to insurance"), or a pet's name."""
+    value = text[start:end]
+    if entity in NAME_TYPES:
+        return len(_tokens(value)) == 1 and bool(_PET_BEFORE.search(text[max(0, start - 60):start]))
+    if entity in ("CITY", "ORGANIZATION", "HOSPITAL", "LOCATION") and value == value.lower() and any(c.isalpha() for c in value):
+        context = _PLACE_BEFORE if entity in ("CITY", "LOCATION") else _EMPLOYER_BEFORE
+        return (not context.search(text[max(0, start - 60):start])
+                and all(w.lower() in WORD_NAMES or w.lower() in _EVERYDAY for w in _tokens(value)))
+    return False
+
+
+def weak_common_word(text: str, start: int, end: int) -> bool:
+    """A one-word name guess on an ordinary word (WORD_NAMES) with nothing around it that marks a person: no
+    title, relative word, name label or appositive. Such a low-score guess is not worth a question."""
+    value = text[start:end]
+    words = _tokens(value)
+    if len(words) != 1 or words[0].lower() not in WORD_NAMES:
+        return False
+    before, after = text[max(0, start - 60):start], text[end:end + 60]
+    if _PET_BEFORE.search(before):
+        return True
+    titled = value.split()[0].rstrip(".").lower() in _TITLE_TOKENS
+    return not (titled or _BEFORE_EVIDENCE.search(before) or _AFTER_EVIDENCE.match(after))
+
+
+# -- details that identify a person without naming them (Safe Harbor R; QA-009) ----------------------
+# Found by wording, never replaced automatically: each becomes a question for the reviewer.
+_DETAILS = [
+    re.compile(r"(?i)\bthe only (?:known |living |surviving )?(?:patient|person|case|resident|man|woman|child|family|"
+               r"survivor)\b(?:[ \t]+(?:in|of|at|from)[ \t]+(?:(?:the|this|our|his|her|their)[ \t]+)?[\w-]+)?"),
+    re.compile(r"(?i)(?<=\b)(?:(?:the|a|an|is|was|as|our|his|her|their)[ \t]+)(?:(?:former|current|acting|retired|incoming|"
+               r"local|town|city|county|state)[ \t]+)*"
+               r"(?:mayor|governor|senator|congress(?:man|woman|person)|state representative|sheriff|police chief|"
+               r"fire chief|chief of police|judge|district attorney|pastor|priest|rabbi|imam|bishop|school principal|"
+               r"superintendent|head coach|news anchor|tv anchor|radio host|council(?:lor|or|man|woman| member)|"
+               r"alder(?:man|woman)|ambassador|consul|ceo|celebrity|actor|actress|professional (?:athlete|"
+               r"footballer|golfer|boxer)|team captain)\b(?![ \t]*:)"),
+    re.compile(r"(?i)\b(?:former[ \t]+)?(?:olympic|paralympic|nobel|pulitzer|grammy|oscar|emmy|world cup|super bowl|"
+               r"world champion(?:ship)?|national champion(?:ship)?)\b[^.;\n]{0,50}?(?:medal(?:l?ist)?|winner|"
+               r"laureate|champion|athlete|player|competitor|finalist)\b(?:[ \t]*\((?:18|19|20)\d{2}\))?"),
+    re.compile(r"(?i)\b(?:identical |fraternal |conjoined )?(?:triplet|quadruplet|quintuplet|sextuplet|conjoined twin)s?"
+               r"(?:[ \t]+(?:brothers?|sisters?|siblings?))?\b"),
+    re.compile(r"(?i)\b(?:was |were |is |been |appeared |featured |interviewed |reported |made )?(?:in|on) the "
+               r"(?:local |national |evening )?(?:news|newspapers?|papers?|headlines|media|television|radio)\b"
+               r"[^.;\n]{0,70}"),
+    re.compile(r"(?i)\b(?:world|national|state|guinness)[ \t]+record(?:[ \t-]?holder)?\b[^.;\n]{0,40}"),
+    re.compile(r"(?i)\b(?:voice ?print|fingerprints?|retinal? scan|iris scan|face scan|facial recognition|palm ?print)"
+               r"\b(?:[ \t]+(?:enrolled|on file|recorded|registered|taken|captured|stored))"),
+]
+
+
+def identifying_details(text: str, taken: list[tuple[int, int]]) -> list[dict]:
+    """Review items for wording that can point to one person without a name: a public office, a
+    one-of-a-kind statement, a medal, a multiple birth, a news story. Text already marked is skipped."""
+    out: list[dict] = []
+    for pattern in _DETAILS:
+        for m in pattern.finditer(text):
+            start, end = m.start(), m.end()
+            lead = re.match(r"(?i)(?:(?:the|a|an|is|was|as|our|his|her|their)[ \t]+)+", text[start:end])
+            if lead and pattern is _DETAILS[1]:
+                start += lead.end()                 # "the mayor": the question is about "mayor"
+            while end > start and text[end - 1] in " \t,":
+                end -= 1
+            # leave out the parts other findings already cover: "the mayor of [town]" asks about "mayor"
+            for a, b in sorted(taken):
+                if a < end and start < b:
+                    if a <= start:
+                        start = min(end, b)
+                    else:
+                        end = a
+            while end > start and not text[end - 1].isalnum() and text[end - 1] != ")":
+                end -= 1
+            while start < end and not text[start].isalnum():
+                start += 1
+            tail = re.search(r"(?i)[ \t]+(?:of|in|at|for|from|the|a|an|and|with|after|his|her)$", text[start:end])
+            if tail:
+                end = start + tail.start()
+            if end - start < 4 or any(a < end and start < b for a, b in taken):
+                continue
+            out.append({"kind": "near_miss", "entity": "ID", "start": start, "end": end, "score": 0.2,
+                        "sources": ["rules"]})
+            taken = taken + [(start, end)]
+    return out
+

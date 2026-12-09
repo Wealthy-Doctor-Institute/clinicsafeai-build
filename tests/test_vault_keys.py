@@ -55,8 +55,12 @@ def test_r7_3_pin_is_checked_with_argon2id_and_never_stored(store):
 def test_r7_3_five_wrong_pins_lock_for_five_minutes_even_after_a_restart(store):
     keys = VaultKeys(store)
     keys.set_pin(PIN)
-    for attempt in range(5):
+    for attempt in range(4):
         assert keys.check_pin("000000", now=NOW + timedelta(seconds=attempt)) is False
+    with pytest.raises(PinLocked):                            # the fifth wrong PIN says so at once (QA-029)
+        keys.check_pin("000000", now=NOW + timedelta(seconds=4))
+    assert keys.pin_locked_until(now=NOW + timedelta(seconds=10)) == NOW + timedelta(seconds=4) + timedelta(minutes=5)
+    assert keys.pin_locked_until(now=NOW + timedelta(minutes=6)) is None
     for later in (timedelta(seconds=10), timedelta(minutes=4, seconds=59)):
         with pytest.raises(PinLocked) as caught:
             VaultKeys(store).check_pin(PIN, now=NOW + later)  # a new object: the lock is kept in the key store
@@ -114,8 +118,10 @@ def test_m3_failed_setup_leaves_no_vault_file_and_no_key(store, path, monkeypatc
 
 def test_r7_3_locked_out_pin_does_not_open_the_vault(store, path):
     create_vault(path, store, PIN, retention_days=30)[0].close()
-    for _ in range(5):
+    for _ in range(4):
         assert open_vault(path, store, "000000", now=NOW) is None
+    with pytest.raises(PinLocked):
+        open_vault(path, store, "000000", now=NOW)
     with pytest.raises(PinLocked):
         open_vault(path, store, PIN, now=NOW + timedelta(minutes=1))
 

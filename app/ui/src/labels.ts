@@ -79,6 +79,8 @@ export function stateLabel(state: JobState, gate: GateState): string {
 export function reviewWording(h: Highlight): string {
   if (h.review_reason === "verifier") return "A second check found this in the shared version.";
   if (h.review_reason === "lowercase_name" || family(h.category) === "name") return "This looks like a person's name.";
+  // QA-009: a role, a rare event or a rare condition can point to one person without naming them.
+  if (h.category === "ID") return "This detail could show who the person is, even without a name. Hide it if it could.";
   return `This might be a ${categoryLabel(h.category).toLowerCase()}.`;
 }
 
@@ -111,7 +113,7 @@ export function reasonWording(code: string, n: number): string {
     case "detector_error":
       return `${n === 1 ? "1 part" : `${n} parts`} of this file couldn't be checked, so ${n === 1 ? "it is" : "they are"} hidden on the right and the file can't be shared. Please add the file again or contact support.`;
     case "export_rescan":
-      return "The last download was stopped because the final check found possible identifying information. Read the version to share again and replace anything still identifying.";
+      return "The last download was stopped because the final check found possible identifying information in the file as written. Read the version to share again and replace anything still identifying. If you find nothing, confirm again below and download it as Word or text.";
     case "timeout":
       return "Checking this file took too long. Please split it into smaller files and try again.";
     default:

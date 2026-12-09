@@ -171,6 +171,7 @@ try {
 
   await badge.getByText("Ready to share").waitFor();
   await approve(page);
+  await page.getByRole("button", { name: "I understand" }).click();   // QA-024: for each approved file
   await page.locator(".card", { hasText: "Share with your AI service" }).locator("select").selectOption("pdf");
   const [pdf] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download for AI" }).click()]);
   assert.match(pdf.suggestedFilename(), /^deidentified_\d{4}-\d{2}-\d{2}_\d{4}\.pdf$/);

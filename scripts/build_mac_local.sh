@@ -4,7 +4,7 @@
 #
 #   cd clinicsafeai && bash scripts/build_mac_local.sh
 #
-# Needs: macOS 12 or later, Apple silicon or Intel (the app is built for this Mac's kind only),
+# Needs: macOS 14 or later on Apple silicon (the pinned torch has no wheel for an Intel Mac or an earlier macOS),
 # Homebrew (https://brew.sh), about 15 GB free, the internet once (Python packages, the pinned
 # models, Homebrew). Takes 30 to 60 minutes. Synthetic data only: no patient file is opened.
 # Result: dist/installer/ClinicSafeAI-<version>.dmg and logs in dist/mac-build/, with a summary

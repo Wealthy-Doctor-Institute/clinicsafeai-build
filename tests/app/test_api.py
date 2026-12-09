@@ -302,7 +302,15 @@ def test_r5_4_failed_rescan_blocks_the_download_and_returns_the_job_to_review(ma
     job = client.get(f"/v1/jobs/{jid}").json()
     assert job["state"] == "NEEDS_REVIEW" and job["gate"] == "REVIEW"
     assert job["gate_reasons"] == {"export_rescan": 1}
-    problem(client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True}), 409, "not_ready")
+    # QA-013: the reviewer reads the file again and confirms again; nothing else is asked of them.
+    # The confirmation is required, and every later download is checked again as it is written.
+    problem(client.post(f"/v1/jobs/{jid}/approve", json={"attestation": False}), 409, "attestation_required")
+    assert client.get(f"/v1/jobs/{jid}").json()["gate_reasons"] == {"export_rescan": 1}
+    again = client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
+    assert again.status_code == 200 and again.json()["state"] == "APPROVED" and again.json()["gate_reasons"] == {}
+    response = client.post(f"/v1/jobs/{jid}/export", json={"format": "md"})
+    problem(response, 409, "export_blocked")
+    assert "555-0182" not in response.text and "content-disposition" not in response.headers
 
 
 def test_r5_4_a_failed_rescan_after_a_download_also_returns_the_job_to_review(make_client):

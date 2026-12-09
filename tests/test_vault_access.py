@@ -74,7 +74,11 @@ def test_spec_9_4_five_wrong_pins_lock_with_a_retry_time(vault):
     vault.lock()
     for _ in range(4):
         assert code(vault.unlock, OTHER) == "wrong_pin"
-    assert code(vault.unlock, OTHER) == "wrong_pin"       # the fifth wrong PIN starts the lock
+    assert vault.pin_wait_seconds() is None
+    with pytest.raises(VaultError) as fifth:              # the fifth wrong PIN starts the lock and says so (QA-029)
+        vault.unlock(OTHER)
+    assert fifth.value.code == "pin_locked" and 0 < fifth.value.retry_after_seconds <= 300
+    assert 0 < vault.pin_wait_seconds() <= 300            # the lock screen can show the wait before a PIN is typed
     with pytest.raises(VaultError) as err:
         vault.unlock(PIN)
     assert err.value.code == "pin_locked" and 0 < err.value.retry_after_seconds <= 300
@@ -88,15 +92,18 @@ def test_tokens_need_an_unlocked_vault_and_survive_lock_and_unlock(vault):
     assert code(vault.token_for, "PATIENT", "Maria Gonzalez", "j2") == "vault_locked"
     assert code(vault.restore, f"See {token}.") == "vault_locked"
     vault.unlock(PIN)
+    mrn = vault.token_for("MRN", "4482913", "j1")
     assert vault.token_for("PATIENT", "maria gonzalez", "j2") == token
-    assert vault.restore(f"See {token}.") == ("See Maria Gonzalez.", 1, [])
+    assert vault.restore(f"See {token}.") == ("See maria gonzalez.", 1, [])           # as the latest note wrote it (QA-021)
+    assert vault.restore(f"See {token}, {mrn}.") == ("See Maria Gonzalez, 4482913.", 1 + 1, [])
 
 
 def test_check_pin_counts_towards_the_lock(vault):
     vault.setup(PIN, 30)
     vault.check_pin(PIN)
-    for _ in range(5):
+    for _ in range(4):
         assert code(vault.check_pin, OTHER) == "wrong_pin"
+    assert code(vault.check_pin, OTHER) == "pin_locked"
     assert code(vault.check_pin, PIN) == "pin_locked"
 
 

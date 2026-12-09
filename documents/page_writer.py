@@ -29,16 +29,23 @@ from contracts import Box, CanonicalDocument, CoveredArea, DocumentResult
 
 from . import ocr, pages
 
-OUTPUT_DPI = 150
+OUTPUT_DPI = 200                  # QA-013: at 150 a code in small type was read back wrongly too often
 PREVIEW_DPI = 110
 READ_BACK_DPI = 300
 MAX_PICTURE_SIDE = 3000           # picture files: larger pictures are scaled down in downloads
 PREVIEW_SIDE = 1400
 LABEL_FILL = 0.9                  # a replacement's drawn height, as a share of its box height
 TYPED_FILL = 0.86                 # font size for a box of typed text (a PDF text layer), as a share of the line
-SHRINK = (1.0, 0.88, 0.76, 0.66)  # smaller sizes tried before a replacement gives up its code
+# A code is written only where it can be read again (QA-013, QA-014): no smaller than 0.8 of the
+# line's type and squeezed sideways to no less than 0.88, so at least 0.7 of its natural width.
+# Measured on typed pages: at that size a code is read back and restored; below it, text recognition
+# misreads it, the download re-scan takes it for a missed value, and Restore names cannot find it.
+# A replacement that does not fit so is written by its type only ("[MRN]"), which always reads back.
+SHRINK = (1.0, 0.9, 0.8)
 LIGHT_SQUEEZE = 0.92
-MIN_SQUEEZE = 0.75                # a replacement is squeezed to no less than this share of its width
+MIN_SQUEEZE = 0.88
+SHORT_SHRINK = (1.0, 0.85, 0.7, 0.6)   # the type alone may be smaller: it is a word, not a code
+SHORT_SQUEEZE = 0.75
 COVER = (217, 217, 217)           # a replaced item, with its replacement written in it
 AREA = (70, 70, 70)               # an area the reviewer covered
 BLANK = (255, 255, 255)           # the unread part of a picture
@@ -144,72 +151,120 @@ def _fill(unit) -> float:
     return TYPED_FILL if _typed(unit) else LABEL_FILL
 
 
-def _paint(picture: Image.Image, scale: float, doc: CanonicalDocument, result: DocumentResult,
-           areas: list[CoveredArea], number: int) -> None:
-    original = picture.copy()
-    draw = ImageDraw.Draw(picture)
+def _measure(font, text: str) -> float:
+    return float(font.getlength(text))
 
-    def px(box: Box, pad: float = 0.0) -> tuple[int, int, int, int]:
-        return (int((box[0] - pad) * scale), int((box[1] - pad) * scale),
-                int((box[2] + pad) * scale + 0.999), int((box[3] + pad) * scale + 0.999))
 
+def _choose(text: str, short: str, width: float, height: int, fill: float, typed: bool):
+    """What is written in a replacement's box of `width` by `height` pixels: (label, font, natural
+    width), or None when not even the type fits. The whole replacement where it stays readable
+    (see SHRINK), else its type alone."""
+    tries = ([(text, fill * k, LIGHT_SQUEEZE) for k in SHRINK] + [(text, fill * k, MIN_SQUEEZE) for k in SHRINK]
+             + [(short, fill * k, SHORT_SQUEEZE) for k in SHORT_SHRINK])
+    for label, size, squeeze in tries:
+        font = _fitted_font(label, height, size, typed)
+        natural = _measure(font, label)
+        if natural > 0 and width / natural >= squeeze:
+            return label, font, natural
+    return None
+
+
+def _item_boxes(doc: CanonicalDocument, result: DocumentResult, number: int, scale: float):
+    """(finding, unit, line index, box in page units) for every line of every item on page `number`
+    that is covered in a page download. The first line's box has grown into the blank space to its
+    right when its replacement needs more room than the original, up to the next character drawn
+    on that line. Nothing on the page moves: a covered area stays over what the reviewer saw."""
     page = next((p for p in doc.pages if p.number == number), None)
     units = [u for u in doc.units if u.locator.kind in _ON_PAGE and u.locator.page == number and u.char_boxes]
-    read = [box for u in units for box in _words(u.char_boxes)]
-    for area in page.pictures if page else ():
-        draw.rectangle(px(area), fill=BLANK)
-        for box in read:
-            if _inside(box, area):
-                spot = px(box, 1.0)
-                picture.paste(original.crop(spot), spot[:2])
     by_id = {u.unit_id: u for u in units}
     drawn = [b for u in units for b in u.char_boxes if b]
-    width = page.width if page else picture.width / scale
+    width = page.width if page else max((b[2] for b in drawn), default=0.0)
+    out = []
     for f in result.findings:
         unit = by_id.get(f.unit_id)
         if unit is None or f.status == "kept_by_user":
             continue
         for i, box in enumerate(_lines(unit.char_boxes, f.start, f.end)):
             if i == 0 and f.replacement:
-                # The replacement may need more room than the original: the box grows into the blank
-                # space to its right, up to the next character drawn on that line.
                 font = _fitted_font(f.replacement, int((box[3] - box[1]) * scale), _fill(unit), _typed(unit))
-                needed = (draw.textlength(f.replacement, font=font) + 4) / scale
+                needed = (_measure(font, f.replacement) + 4) / scale
                 if needed > box[2] - box[0]:
                     after = [b[0] for b in drawn if b[0] >= box[2] - 0.5 and b[1] < box[3] and b[3] > box[1]]
                     limit = min(after, default=width - 2) - max(1.5, (box[3] - box[1]) * 0.35)
                     box = (box[0], box[1], max(box[2], min(box[0] + needed, limit)), box[3])
-            spot = px(box, 1.0)
-            draw.rectangle(spot, fill=COVER)
-            if i == 0 and f.replacement:
-                _label(picture, spot, f.replacement, f"[{f.category}]", _fill(unit), _typed(unit))
+            out.append((f, unit, i, box))
+    return out
+
+
+def _px(box: Box, scale: float, pad: float = 0.0) -> tuple[int, int, int, int]:
+    return (int((box[0] - pad) * scale), int((box[1] - pad) * scale),
+            int((box[2] + pad) * scale + 0.999), int((box[3] + pad) * scale + 0.999))
+
+
+def _paint(picture: Image.Image, scale: float, doc: CanonicalDocument, result: DocumentResult,
+           areas: list[CoveredArea], number: int) -> None:
+    original = picture.copy()
+    draw = ImageDraw.Draw(picture)
+    page = next((p for p in doc.pages if p.number == number), None)
+    units = [u for u in doc.units if u.locator.kind in _ON_PAGE and u.locator.page == number and u.char_boxes]
+    read = [box for u in units for box in _words(u.char_boxes)]
+    for area in page.pictures if page else ():
+        draw.rectangle(_px(area, scale), fill=BLANK)
+        for box in read:
+            if _inside(box, area):
+                spot = _px(box, scale, 1.0)
+                picture.paste(original.crop(spot), spot[:2])
+    for f, unit, i, box in _item_boxes(doc, result, number, scale):
+        spot = _px(box, scale, 1.0)
+        draw.rectangle(spot, fill=COVER)
+        if i == 0 and f.replacement:
+            _label(picture, spot, f.replacement, f"[{f.category}]", _fill(unit), _typed(unit))
     for area in areas:
         if area.page == number:
-            draw.rectangle(px(area.bbox), fill=AREA)
+            draw.rectangle(_px(area.bbox, scale), fill=AREA)
 
 
 def _label(picture: Image.Image, spot: tuple[int, int, int, int], text: str, short: str,
            fill: float = LABEL_FILL, typed: bool = False) -> None:
-    """Write the replacement in its box, squeezed to the box's width when needed (down to
-    MIN_SQUEEZE) and then smaller (SHRINK), so its code stays readable for Restore names. When it
-    still does not fit, the short tag ("[MRN]") is tried; else the box stays plain."""
+    """Write the replacement in its box (see `_choose`): squeezed lightly to the box's width when
+    needed; its type alone ("[MRN]") when the whole of it would be too small to read; else the box
+    stays plain."""
     width, height = spot[2] - spot[0] - 2, spot[3] - spot[1]
-    draw = ImageDraw.Draw(picture)
-    # A smaller font reads back better than a squeezed one: a light squeeze at each size first.
-    tries = ([(text, fill * k, LIGHT_SQUEEZE) for k in SHRINK] + [(text, fill * k, MIN_SQUEEZE) for k in SHRINK]
-             + [(short, fill, MIN_SQUEEZE)])
-    for label, size, squeeze in tries:
-        font = _fitted_font(label, height, size, typed)
-        natural = draw.textlength(label, font=font)
-        if natural <= 0 or width / natural < squeeze:
-            continue
-        top, bottom = font.getbbox(label)[1::2]
-        tile = Image.new("RGB", (max(1, int(natural) + 2), height), COVER)
-        ImageDraw.Draw(tile).text((1, (height - (bottom - top)) / 2 - top), label, fill=(0, 0, 0), font=font)
-        if natural > width:
-            tile = tile.resize((max(1, width), height))
-        picture.paste(tile, (spot[0] + 1, spot[1]))
+    chosen = _choose(text, short, width, height, fill, typed)
+    if chosen is None:
         return
+    label, font, natural = chosen
+    top, bottom = font.getbbox(label)[1::2]
+    tile = Image.new("RGB", (max(1, int(natural) + 2), height), COVER)
+    ImageDraw.Draw(tile).text((1, (height - (bottom - top)) / 2 - top), label, fill=(0, 0, 0), font=font)
+    if natural > width:
+        tile = tile.resize((max(1, width), height))
+    picture.paste(tile, (spot[0] + 1, spot[1]))
+
+
+def _download_scale(doc: CanonicalDocument, page) -> float:
+    """Pixels per page unit in a download, without opening the file: a PDF page is drawn at
+    OUTPUT_DPI; a picture keeps its size up to MAX_PICTURE_SIDE."""
+    if doc.source_type == "pdf":
+        return OUTPUT_DPI / 72.0
+    return min(1.0, MAX_PICTURE_SIDE / max(page.width, page.height, 1.0))
+
+
+def codes_not_shown(doc: CanonicalDocument, result: DocumentResult) -> int:
+    """How many replaced items a page download shows by their type only ("[PATIENT]") because the
+    whole code does not fit at a readable size where the item stands. Those cannot be restored from
+    a page download; a text or Word download keeps every code (contract 0.6.0)."""
+    count = 0
+    for page in doc.pages:
+        scale = _download_scale(doc, page)
+        for f, unit, i, box in _item_boxes(doc, result, page.number, scale):
+            if i != 0 or not f.replacement or not _CODE.fullmatch(f.replacement):
+                continue
+            spot = _px(box, scale, 1.0)
+            chosen = _choose(f.replacement, f"[{f.category}]", spot[2] - spot[0] - 2, spot[3] - spot[1],
+                             _fill(unit), _typed(unit))
+            count += chosen is None or chosen[0] != f.replacement
+    return count
 
 
 def save_pages(frames: list[Image.Image], fmt: str) -> bytes:
@@ -287,6 +342,9 @@ class PageDownloadWriter:
 
     def item_boxes(self, doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str, int, Box]]:
         return item_boxes(doc, result)
+
+    def codes_not_shown(self, doc: CanonicalDocument, result: DocumentResult) -> int:
+        return codes_not_shown(doc, result)
 
     def page_image(self, source: bytes, doc: CanonicalDocument, result: DocumentResult,
                    areas: list[CoveredArea], page: int, shared: bool) -> bytes:

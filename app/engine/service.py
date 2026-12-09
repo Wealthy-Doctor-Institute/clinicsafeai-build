@@ -39,6 +39,11 @@ MEDIA_TYPES = {"md": "text/markdown", "txt": "text/plain", "csv": "text/csv", "j
 TEXT_FORMATS = ("md", "txt", "csv")
 MAX_AREAS = 500                  # areas a reviewer can cover in one file
 MAX_EVERYWHERE = 2000            # places one "mark every place" can add
+# One check reads at most this much text (QA-027): far more than a chart, and the detectors' own
+# limit for one stretch of text. More is refused when the file is added, with a message that says so.
+MAX_TEXT_CHARACTERS = 1_000_000
+# Word and Excel files that can hold macros: named when refused, so the physician knows why (QA-031).
+MACRO_EXTENSIONS = (".docm", ".dotm", ".xlsm", ".xltm", ".xlsb")
 
 # SEC-7 automatic lock: after this long without an authenticated call the engine locks the vault
 # and discards the open files, as the Lock button does. The review screen locks itself after the
@@ -57,6 +62,16 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "unsupported_type": (415, "This type of file is not supported yet. Please use a text, Word, Excel, CSV, PDF or "
                               "picture (PNG, JPEG, TIFF) file."),
     "unreadable_file": (415, "This file could not be read. Please check that it opens normally, then try again."),
+    "macro_file": (415, "Word and Excel files that can hold macros (.docm, .xlsm) are not read, so this file can't "
+                        "be shared. Save it as .docx or .xlsx, then add it again."),
+    "empty_file": (422, "This file is empty: there is no text in it to check."),
+    "nothing_read": (422, "No text could be read in this file, so it can't be checked or shared. A scanned page or "
+                          "a picture needs text that can be read; handwriting is not read."),
+    "text_too_long": (413, "This is too much text to check in one go: more than 1,000,000 characters. Please "
+                           "split it into smaller parts and check each one."),
+    "covered_text": (409, "An area you covered holds text. Covered areas are painted over in a PDF or picture "
+                          "download only, so this download would still contain that text. Choose the PDF or "
+                          "picture download, or mark the words in the text so they are replaced everywhere."),
     "job_not_found": (404, "This file is no longer open. Please add it again."),
     "finding_not_found": (404, "That item is no longer in this file. Please refresh and try again."),
     "unit_not_found": (404, "That part of the file could not be found. Please refresh and try again."),
@@ -94,8 +109,9 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "wrong_pin": (403, "That PIN was not accepted. Please try again."),
     "pin_locked": (423, "Too many wrong PINs. Please wait a few minutes, then try again."),
     "recovery_failed": (403, "That recovery passphrase did not work. Please check it and try again."),
+    "recovery_locked": (423, "Too many wrong recovery passphrases. Please wait a few minutes, then try again."),
     "invalid_pin": (422, "Please choose a PIN of 6 to 64 characters."),
-    "invalid_retention": (422, "Please enter how many days to keep records: a whole number, 1 or more."),
+    "invalid_retention": (422, "Please enter how many days to keep records: a whole number from 1 to 3650."),
     "invalid_token": (422, "Please enter a patient code, for example [PATIENT-7K3Q9F]."),
     "vault_not_available": (501, "The vault is not available in this mode."),
     "internal_error": (500, "Something went wrong while checking this file. Please try again or contact support."),
@@ -112,10 +128,12 @@ class Problem(Exception):
     """A refused request: stable code, plain-language message, optional reason counts."""
 
     def __init__(self, code: str, reasons: dict[str, int] | None = None, status: int | None = None,
-                 retry_after_seconds: int | None = None):
+                 retry_after_seconds: int | None = None, message: str | None = None):
         super().__init__(code)
         self.code = code
         self.status, self.message = PROBLEMS[code]
+        if message:                         # fixed text from an adapter: why this file is not read. No PHI.
+            self.message = message
         if status is not None:
             self.status = status
         self.reasons = reasons
@@ -199,7 +217,8 @@ class EngineService:
             self._require_unlocked()             # no codes can be issued while locked
             adapter = self.registry.adapter_for(file_name)  # the name is used for its extension only
             if adapter is None:
-                raise Problem("unsupported_type")
+                macros = isinstance(file_name, str) and file_name.lower().endswith(MACRO_EXTENSIONS)
+                raise Problem("macro_file" if macros else "unsupported_type")
             log["file_type"] = adapter.source_type
             job = self.jobs.create(adapter.source_type)
             job.kind = kind_of(file_name) or ""
@@ -212,6 +231,11 @@ class EngineService:
             self.jobs.delete(job.job_id)
             log["error_type"] = type(exc).__name__
             raise Problem("unreadable_file") from None
+        refusal = self._nothing_to_check(job.doc)
+        if refusal is not None:                 # no task: there is nothing to review or share (QA-026, QA-027, QA-031)
+            self.jobs.delete(job.job_id)
+            log["error_type"] = refusal.code
+            raise refusal
         try:
             with self._lock:
                 job.result = self.engine.process_document(job.doc)
@@ -231,6 +255,21 @@ class EngineService:
         source = "paste" if origin == "paste" and job.source_type == "txt" else job.source_type
         self.history.start(job.job_id, source, job.result, self.engine_version or "0.0.0", job.state.value)
         return self._job_json(job)
+
+    @staticmethod
+    def _nothing_to_check(doc) -> Problem | None:
+        """Why a file that was read is not opened at all, or None. A file with no text of its own
+        gives the reviewer nothing to check and nothing to share: an empty file, a damaged or
+        protected one (the adapter's own fixed explanation is shown), or a scan or picture in
+        which no text could be read. Too much text is refused before the detectors run."""
+        visible = [u for u in doc.units if not u.hidden]
+        if sum(len(u.text) for u in doc.units) > MAX_TEXT_CHARACTERS:
+            return Problem("text_too_long")
+        if visible:
+            return None
+        if doc.unsupported:
+            return Problem("unreadable_file", message=f"{doc.unsupported[0]} This file can't be checked or shared.")
+        return Problem("nothing_read" if doc.pages else "empty_file")
 
     def get_job(self, job_id: str, log: dict) -> dict:
         job = self._job(job_id)
@@ -370,6 +409,14 @@ class EngineService:
     def approve(self, job_id: str, attestation: bool, log: dict) -> dict:
         job = self._job(job_id, JobState.NEEDS_REVIEW)
         log.update(file_type=job.source_type, gate=job.result.gate)
+        if attestation is not True and set(job.result.gate_reasons) == {EXPORT_RESCAN_REASON}:
+            raise Problem("attestation_required")
+        if set(job.result.gate_reasons) == {EXPORT_RESCAN_REASON} and job.result.gate != GateState.BLOCK.value:
+            # A stopped download sent the file back with nothing left to decide. Reading it again
+            # and confirming once more is the reviewer's action (R5.4): the next download is
+            # checked again as it is written, in whatever type is chosen (QA-013).
+            job.result.gate_reasons = {}
+            job.result.gate = release_gate({}).value
         if job.result.gate != GateState.PASS.value:
             raise Problem("not_ready", dict(job.result.gate_reasons))
         if attestation is not True:
@@ -398,6 +445,8 @@ class EngineService:
             page_download = False                # D-40: a new PDF from the redacted text of a typed PDF
         if (self.registry.page_writer if page_download else self.registry.writer) is None:
             raise Problem("export_not_available")
+        if not page_download and self._covered_text(job):
+            raise Problem("covered_text")       # an area is painted over on pages only; its text would be in this file
         if page_download and not self._ocr_available():
             raise Problem("needs_ocr")           # its re-scan reads the pages with OCR
         header_text = export_header_text(date.today().isoformat(), self.engine_version) if header else None
@@ -439,6 +488,31 @@ class EngineService:
         self.jobs.transition(job, JobState.EXPORTED)
         self.history.update(job_id, job.result, job.state.value, download=fmt)
         return data, name, MEDIA_TYPES[fmt]
+
+    @staticmethod
+    def _covered_text(job: Job) -> bool:
+        """Whether an area the reviewer covered holds a character that a text download would still
+        contain: a character read on that page, not replaced, whose box centre lies in the area."""
+        if not job.areas or job.doc is None:
+            return False
+        replaced: dict[str, list[tuple[int, int]]] = {}
+        for f in job.result.findings:
+            if f.status != "kept_by_user":
+                replaced.setdefault(f.unit_id, []).append((f.start, f.end))
+        for unit in job.doc.units:
+            if unit.hidden or not unit.char_boxes or not unit.locator.page:
+                continue
+            areas = [a.bbox for a in job.areas if a.page == unit.locator.page]
+            if not areas:
+                continue
+            spans = replaced.get(unit.unit_id, ())
+            for index, box in enumerate(unit.char_boxes):
+                if box is None or unit.text[index].isspace() or any(a <= index < b for a, b in spans):
+                    continue
+                x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+                if any(a[0] <= x <= a[2] and a[1] <= y <= a[3] for a in areas):
+                    return True
+        return False
 
     @staticmethod
     def _plain_pdf(job: Job, fmt: str) -> bool:
@@ -536,7 +610,12 @@ class EngineService:
 
     def _status(self) -> dict:
         access = self._vault()
-        return {"state": access.state().value, "retention_days": access.retention_days()}
+        out = {"state": access.state().value, "retention_days": access.retention_days()}
+        wait = getattr(access, "pin_wait_seconds", None)     # contract 0.6.0: an optional ability
+        seconds = wait() if callable(wait) else None
+        if seconds:
+            out["pin_wait_seconds"] = int(seconds)
+        return out
 
     def _check_pin(self, pin) -> None:
         try:
@@ -689,11 +768,15 @@ class EngineService:
         return tuple(f for f in formats if f not in SINGLE_PAGE_FORMATS or pages == 1)
 
     def _job_json(self, job: Job) -> dict:
-        return {"job_id": job.job_id, "state": job.state.value, "gate": job.result.gate,
-                "gate_reasons": dict(job.result.gate_reasons), "source_type": job.source_type,
-                "unit_count": len(job.doc.units), "unsupported": list(job.doc.unsupported),
-                "warnings": list(job.doc.warnings), "export_formats": list(self._formats(job)),
-                "task_id": self.history.task_of(job.job_id)}
+        out = {"job_id": job.job_id, "state": job.state.value, "gate": job.result.gate,
+               "gate_reasons": dict(job.result.gate_reasons), "source_type": job.source_type,
+               "unit_count": len(job.doc.units), "unsupported": list(job.doc.unsupported),
+               "warnings": list(job.doc.warnings), "export_formats": list(self._formats(job)),
+               "task_id": self.history.task_of(job.job_id)}
+        count = getattr(self.registry.page_writer, "codes_not_shown", None)   # an optional ability (0.6.0)
+        if callable(count) and job.doc.pages:
+            out["page_codes_short"] = int(count(job.doc, job.result))
+        return out
 
 
 def _highlight(finding, start: int, end: int) -> dict:

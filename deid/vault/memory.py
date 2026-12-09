@@ -7,7 +7,7 @@ import threading
 
 from contracts import TOKENIZED_CATEGORIES
 
-from .tokens import TOKEN_RE, new_token, normalize_value
+from .tokens import new_token, normalize_value, restore_codes, tokens_in
 
 _MAX_ATTEMPTS = 100
 
@@ -19,6 +19,10 @@ class InMemoryTokenVault:
         self._by_key: dict[tuple[str, str], str] = {}       # (category, normalized value) -> token
         self._values: dict[str, str] = {}                   # token -> value as first seen
         self._documents: dict[str, set[str]] = {}           # token -> doc ids
+        # The value as each document writes it (QA-021): a note that says "Grace Liu" gets that
+        # spelling back, also when another note wrote "GRACE LIU" first.
+        self._written: dict[tuple[str, str], str] = {}      # (token, doc id) -> value as first seen there
+        self._order: dict[str, int] = {}                    # doc id -> when it was first seen
         self._lock = threading.Lock()
 
     def token_for(self, category: str, value: str, doc_id: str) -> str:
@@ -39,22 +43,26 @@ class InMemoryTokenVault:
                 self._by_key[key] = token
                 self._values[token] = value.strip()
             self._documents.setdefault(token, set()).add(doc_id)
+            self._written.setdefault((token, doc_id), value.strip())
+            self._order.setdefault(doc_id, len(self._order))
             return token
 
     def restore(self, text: str) -> tuple[str, int, list[str]]:
-        restored = 0
-        unknown: list[str] = []
+        with self._lock:
+            found = tokens_in(text)
+            # The document these codes come from: the one that holds most of them, the latest on a tie.
+            seen: dict[str, int] = {}
+            for token in found:
+                for doc_id in self._documents.get(token, ()):
+                    seen[doc_id] = seen.get(doc_id, 0) + 1
+            source = max(seen, key=lambda d: (seen[d], self._order[d])) if seen else None
 
-        def swap(match) -> str:
-            nonlocal restored
-            token = match.group(0)
-            with self._lock:
-                value = self._values.get(token)
-            if value is None:
-                if token not in unknown:
-                    unknown.append(token)
-                return token
-            restored += 1
-            return value
+            def value_of(token: str) -> str | None:
+                if token not in self._values:
+                    return None
+                if (token, source) in self._written:
+                    return self._written[(token, source)]
+                docs = sorted(self._documents.get(token, ()), key=self._order.get)
+                return self._written.get((token, docs[-1]), self._values[token]) if docs else self._values[token]
 
-        return TOKEN_RE.sub(swap, text), restored, unknown
+            return restore_codes(text, value_of)

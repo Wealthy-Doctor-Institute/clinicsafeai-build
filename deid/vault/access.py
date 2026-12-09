@@ -17,7 +17,7 @@ from contracts import VaultError, VaultState
 
 from . import retention
 from .keys import KeyStore, PinLocked, RecoveryFailed, VaultKeys, VaultLocked
-from .store import SqlCipherVault, VaultKeyError, create_vault, open_vault, recover_vault
+from .store import MAX_RETENTION_DAYS, SqlCipherVault, VaultKeyError, create_vault, open_vault, recover_vault
 from .tokens import TOKEN_RE
 
 PIN_MIN, PIN_MAX = 6, 64          # contract 0.2.0 Pin (openapi.yaml)
@@ -29,13 +29,16 @@ def _check_new_pin(pin) -> None:
 
 
 def _check_days(days) -> None:
-    if isinstance(days, bool) or not isinstance(days, int) or days < 1:
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_RETENTION_DAYS:
         raise VaultError("invalid_retention")
 
 
-def _locked(exc: PinLocked) -> VaultError:
-    seconds = (exc.until - datetime.now(timezone.utc)).total_seconds()
-    return VaultError("pin_locked", retry_after_seconds=max(1, math.ceil(seconds)))
+def _wait(until: datetime) -> int:
+    return max(1, math.ceil((until - datetime.now(timezone.utc)).total_seconds()))
+
+
+def _locked(exc: PinLocked, code: str = "pin_locked") -> VaultError:
+    return VaultError(code, retry_after_seconds=_wait(exc.until))
 
 
 class DesktopVault:
@@ -126,15 +129,32 @@ class DesktopVault:
             self.check_pin(current_pin)
             self._keys.set_pin(new_pin)
 
+    def pin_wait_seconds(self) -> int | None:
+        """How long until a PIN can be tried again, while the wait after five wrong PINs runs
+        (contract 0.6.0); None otherwise. Lets the lock screen show the wait before a PIN is typed."""
+        with self._lock:
+            until = self._keys.pin_locked_until() if self._exists() else None
+            return _wait(until) if until is not None else None
+
     def recover(self, recovery_passphrase: str, new_pin: str) -> None:
         with self._lock:
             _check_new_pin(new_pin)
             if not self._exists() or not isinstance(recovery_passphrase, str):
                 raise VaultError("recovery_failed")
             try:
+                self._keys.recovery_allowed()
+            except PinLocked as exc:
+                raise _locked(exc, "recovery_locked") from None
+            try:
                 db = recover_vault(self._path, self._store, recovery_passphrase, new_pin)
             except (RecoveryFailed, VaultKeyError):
+                # Wrong passphrases are counted like wrong PINs: the fifth in a row starts the wait.
+                try:
+                    self._keys.recovery_failed()
+                except PinLocked as exc:
+                    raise _locked(exc, "recovery_locked") from None
                 raise VaultError("recovery_failed") from None
+            self._keys.recovery_succeeded()
             self.lock()
             self._db = db
 

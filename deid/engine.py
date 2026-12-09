@@ -28,7 +28,8 @@ from . import __version__
 from .columns import SCAN, SKIP, WHOLE, ColumnPlan, plan_columns, split_csv_cells
 from .models import records as model_records
 from .release import release_gate
-from .names import NAME_TYPES, NameIndex, promotable, relative_context
+from .names import (NAME_TYPES, NameIndex, alias_context, initials_of, labelled_context, name_key, promotable,
+                    relative_context, written_like_a_name)
 from .pipeline import DeidConfig, Deidentifier, _trim, normalize_text
 from .recognizers import _STATE_ABBR
 from .taxonomy import CLINICAL_TERMS, PAYER_NAMES, RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
@@ -525,27 +526,58 @@ class ClinicPrivacyEngine:
                 start, _ = job.spans[f.finding_id]
                 if relative_context(job.units[f.unit_id].text, start):
                     f.category = "PERSON"
-        index = NameIndex()
-        for f in findings:
-            if f.status in _LINKABLE:
-                start, end = job.spans[f.finding_id]
-                index.add(f.category, job.units[f.unit_id].text[start:end])
-        if not index:
-            return False
         changed = False
+        named = []
+        for f in findings:                   # names the detectors found; linked mentions are not names of their own
+            if f.status in _LINKABLE and f.category in NAME_TYPES and "propagation" not in f.detectors:
+                start, end = job.spans[f.finding_id]
+                named.append((f, job.units[f.unit_id].text[start:end]))
+        # One person is named as the patient by a label ("Patient: ..."): any other name a model typed
+        # as a patient is another person (QA-020).
+        labelled = {name_key(value) for f, value in named if f.category == "PATIENT" and "rules" in f.detectors
+                    and len(name_key(value)) >= 2}
+        if len(labelled) == 1:
+            probe = NameIndex()
+            for f, value in named:
+                if f.category == "PATIENT" and "rules" in f.detectors:
+                    probe.add("PATIENT", value)
+            for f, value in named:
+                start, _ = job.spans[f.finding_id]
+                if f.category == "PATIENT" and probe.owner("PATIENT", value) is None \
+                        and not labelled_context(job.units[f.unit_id].text, start):
+                    f.category = "PERSON"
+                    changed = True
+        index = NameIndex()
+        for f, value in sorted(named, key=lambda item: -len(name_key(item[1]))):   # the fullest form of a name first
+            index.add(f.category, value)
+        if not index:
+            return changed
+        patients = index.patients()
+        the_patient = next(iter(patients)) if len(patients) == 1 else None
+        changed = self._join_pieces(job, findings, index) or changed
         for f in findings:
             if f.category not in NAME_TYPES:
                 continue
             start, end = job.spans[f.finding_id]
-            value = job.units[f.unit_id].text[start:end]
+            text = job.units[f.unit_id].text
+            value = text[start:end]
             weak = (f.status == "review" and f.review_reason in ("low_confidence", "verifier")
-                    and promotable(value, job.units[f.unit_id].text, start))
-            if not (weak or f.status in _LINKABLE):
+                    and promotable(value, text, start))
+            # A lower-case form of a whole name already found in this file ("grace liu", "g. liu") is the
+            # same person: replaced like the capitalised form, not asked about (QA-018).
+            lower = (f.status == "review" and f.review_reason == "lowercase_name" and written_like_a_name(value))
+            if not (weak or lower or f.status in _LINKABLE):
                 continue
             key = index.owner(f.category, value)
+            if key is None and initials_of(value):
+                key = index.owner("PERSON", value)               # "DCO" guessed as a clinician: the patient's initials
+            if key is None and the_patient and f.category != "DOCTOR" and alias_context(text, start) \
+                    and not relative_context(text, start):
+                key = the_patient                                 # "prefers to be called Majo" (QA-005)
+                weak = weak or (f.status == "review" and value[:1].isupper())
             if key is None:
                 continue
-            if weak:                         # a detector's low-confidence guess on a known name part
+            if weak or lower:                # a detector's low-confidence guess on a known name
                 f.status, f.review_reason = "auto", None
                 f.detectors = sorted(set(f.detectors) | {"propagation"})
                 changed = True
@@ -571,6 +603,41 @@ class ClinicPrivacyEngine:
                     job.canonical[f.finding_id] = canonical
                 findings.append(f)
                 taken.setdefault(unit_id, []).append((start, end))
+                changed = True
+        return changed
+
+    @staticmethod
+    def _join_pieces(job: _Job, findings: list[Finding], index: NameIndex) -> bool:
+        """Two items held for check that stand one space apart and together are a form of a name
+        already found in this file ("m." and "gonzalez" in "Signed: m. gonzalez", which the second
+        check reports as two user names) are one item: that person's name. The caller then links it
+        like any other form of the name. Pieces that match no known person stay as they are."""
+        changed = False
+        held: dict[str, list[Finding]] = {}
+        for f in findings:
+            if f.status == "review" and f.review_reason in ("verifier", "low_confidence", "lowercase_name"):
+                held.setdefault(f.unit_id, []).append(f)
+        for unit_id, items in held.items():
+            text = job.units[unit_id].text
+            index_map = job.units[unit_id].index_map
+            items.sort(key=lambda f: job.spans[f.finding_id])
+            position = 0
+            while position + 1 < len(items):
+                first, second = items[position], items[position + 1]
+                (a, b), (c, d) = job.spans[first.finding_id], job.spans[second.finding_id]
+                joined = text[a:d]
+                if text[b:c] != " " or not written_like_a_name(joined) or index.owner("PERSON", joined) is None:
+                    position += 1
+                    continue
+                job.spans[first.finding_id] = (a, d)
+                first.start, first.end = index_map[a], index_map[d - 1] + 1
+                first.category = "PERSON"
+                first.review_reason = "lowercase_name" if joined == joined.lower() else "low_confidence"
+                first.detectors = sorted(set(first.detectors) | set(second.detectors))
+                findings.remove(second)
+                job.spans.pop(second.finding_id, None)
+                job.canonical.pop(second.finding_id, None)
+                items.pop(position + 1)
                 changed = True
         return changed
 

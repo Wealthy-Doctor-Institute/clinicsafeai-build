@@ -10,6 +10,7 @@ export interface OpenFile {
   job: Job;
   fileName: string; // shown on this computer only, never sent anywhere else
   addedAt: Date;
+  pasted?: boolean; // pasted text: its label is worded where it is shown, in that screen's language (QA-033)
 }
 
 const ACCEPT = ".txt,.md,.csv,.docx,.xlsx,.json,.pdf,.png,.jpg,.jpeg,.tif,.tiff";
@@ -36,7 +37,7 @@ export function Home({ files, onOpened, onSelect }: Props) {
     setError(null);
     try {
       const job = await api.upload(file, origin);
-      onOpened({ job, fileName: label, addedAt: new Date() });
+      onOpened({ job, fileName: label, addedAt: new Date(), pasted: origin === "paste" });
       if (origin === "paste") setText("");
     } catch (e) {
       setError(e instanceof ApiError ? e.message : t("new.error"));
@@ -144,7 +145,7 @@ export function Home({ files, onOpened, onSelect }: Props) {
             {files.map((f) => (
               <li key={f.job.job_id}>
                 <button className="item" onClick={() => onSelect(f.job.job_id)}>
-                  <strong>{f.fileName}</strong>
+                  <strong>{f.pasted ? t("new.pasted") : f.fileName}</strong>
                   <span className="chip">{f.job.source_type.toUpperCase()}</span>
                   <span className="muted small when">
                     {t("new.open.opened", { time: f.addedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) })}

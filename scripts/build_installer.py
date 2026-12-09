@@ -114,7 +114,7 @@ def macos(ver: str) -> list[Path]:
     OUT.mkdir(parents=True, exist_ok=True)
     dmg = OUT / f"ClinicSafeAI-{ver}.dmg"
     dmg.unlink(missing_ok=True)
-    # LZMA (ULMO, macOS 10.15 and later; the app needs macOS 12) packs the models tighter than zlib.
+    # LZMA (ULMO, macOS 10.15 and later; the app needs macOS 14) packs the models tighter than zlib.
     subprocess.run(["hdiutil", "create", "-volname", "ClinicSafeAI", "-srcfolder", str(stage), "-fs", "HFS+",
                     "-format", "ULMO", "-ov", str(dmg)], check=True)
     shutil.rmtree(stage, ignore_errors=True)

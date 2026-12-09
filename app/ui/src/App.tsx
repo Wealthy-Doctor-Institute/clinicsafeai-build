@@ -86,10 +86,11 @@ export function App({ connected }: { connected: boolean }) {
   const [files, setFiles] = useState<OpenFile[]>([]);
   const [health, setHealth] = useState<Health | null>(null);
   const [offline, setOffline] = useState(false);
-  const [session, setSession] = useState({ reminderSeen: false, clipboardNoteSeen: false });
+  // QA-024: the reminder about the clinic's AI service is acknowledged for each approved file.
+  const [session, setSession] = useState<{ reminded: string[]; clipboardNoteSeen: boolean }>({ reminded: [], clipboardNoteSeen: false });
+  const [closedByLock, setClosedByLock] = useState(0);
   const [vault, setVault] = useState<VaultStatus | null>(null);
   const [prefs, setPrefs] = useState<Preferences | null>(null);
-  const [confirmLock, setConfirmLock] = useState(false);
   const [idleSecondsLeft, setIdleSecondsLeft] = useState<number | null>(null);
 
   useEffect(() => {
@@ -103,7 +104,6 @@ export function App({ connected }: { connected: boolean }) {
       setFiles([]);
       try { sessionStorage.removeItem(OPEN_FILES); } catch { /* nothing kept */ }
       restored.current = false;
-      setConfirmLock(false);
       setIdleSecondsLeft(null);
     });
   }, [connected]);
@@ -166,18 +166,19 @@ export function App({ connected }: { connected: boolean }) {
   // Locking closes every open file: the engine discards them (SEC-6), and the list here, which
   // holds the original file names, is cleared too. After unlocking, an empty New file screen opens.
   const lockNow = useCallback(async () => {
-    setConfirmLock(false);
     setIdleSecondsLeft(null);
     setScreen({ name: "home" });
-    setFiles([]);
+    setFiles((open) => { setClosedByLock(open.length); return []; });
+    setSession({ reminded: [], clipboardNoteSeen: false });
     try {
       setVault(await api.vault.lock());
     } catch {
       setVault((v) => (v ? { ...v, state: "locked" } : v));
     }
   }, []);
-  // Unsaved review decisions are lost with the open files, so the Lock button asks first.
-  const askLock = () => (files.length > 0 ? setConfirmLock(true) : void lockNow());
+  // QA-023 (D-44): Lock is a privacy control and acts at once, with a file open too: nothing of
+  // the original stays on screen while a question waits. The lock screen says that the open files
+  // were closed; decisions on a file not yet approved are made again after it is added again.
 
   // Automatic lock (SEC-7): after IDLE_LOCK_MS without keyboard, mouse or touch input, with a
   // warning for the last minute. While the person works, a status call at most once a minute
@@ -240,7 +241,13 @@ export function App({ connected }: { connected: boolean }) {
   }
   if (!vault) return <Gate><div className="page narrow"><p className="loading" role="status"><Spinner />Starting…</p></div></Gate>;
   if (vault.state === "not_set_up") return <Gate demo><Setup onDone={setVault} /></Gate>;
-  if (vault.state === "locked") return <Gate demo><Unlock onDone={setVault} /></Gate>;
+  if (vault.state === "locked") {
+    return (
+      <Gate demo>
+        <Unlock status={vault} closedFiles={closedByLock} onDone={(s) => { setClosedByLock(0); setVault(s); }} />
+      </Gate>
+    );
+  }
 
   const { t } = i18n;
   const open = files.find((f) => screen.name === "review" && f.job.job_id === screen.jobId);
@@ -275,20 +282,11 @@ export function App({ connected }: { connected: boolean }) {
           <div className="usercard">
             <span className="avatar" aria-hidden="true">LR</span>
             <span className="who"><strong>{t("nav.user")}</strong><span className="muted small">{t("nav.shortcuts")}</span></span>
-            <button className="lock" onClick={askLock}>{t("nav.lock")}</button>
+            <button className="lock" onClick={() => void lockNow()}>{t("nav.lock")}</button>
           </div>
         </aside>
         <main>
-          {confirmLock && (
-            <div className="banner warn" role="alert">
-              <p>{t(files.length === 1 ? "lock.confirm.one" : "lock.confirm.many", { n: files.length })}</p>
-              <div className="actions">
-                <button className="primary" onClick={() => void lockNow()}>{t("lock.now")}</button>
-                <button onClick={() => setConfirmLock(false)}>{t("lock.keep")}</button>
-              </div>
-            </div>
-          )}
-          {idleSecondsLeft !== null && !confirmLock && (
+          {idleSecondsLeft !== null && (
             <div className="banner warn" role="alert">
               <p>{t("lock.idle", { n: idleSecondsLeft })}</p>
             </div>
@@ -305,7 +303,7 @@ export function App({ connected }: { connected: boolean }) {
             <Review
               key={open.job.job_id}
               jobId={open.job.job_id}
-              fileName={open.fileName}
+              fileName={open.pasted ? "Pasted text" : open.fileName}
               session={session}
               preferredFormat={prefs?.default_formats[open.job.source_type]}
               clipboardWarning={prefs?.clipboard_warning ?? true}

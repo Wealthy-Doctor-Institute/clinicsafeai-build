@@ -11,7 +11,7 @@
   --paper: #ffffff;
   --ink: #13262a;
   --ink-2: #3a4f54;
-  --muted: #5c6f73;
+  --muted: #55686c;   /* 4.9:1 on the page background (QA-034; WCAG AA needs 4.5:1) */
   --line: #cfd9d6;
   --line-2: #edf1f0;
   --pine: #0b5f57;

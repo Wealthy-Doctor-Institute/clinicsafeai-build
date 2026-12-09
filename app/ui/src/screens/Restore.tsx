@@ -58,8 +58,15 @@ export function Restore() {
     }
   };
 
+  // QA-022: what was not restored is either a whole code this computer does not have, or a piece
+  // that looks like a code but lost a bracket or a character. The two are said apart.
+  const whole = (piece: string) => /^\[\s*[A-Za-z_]+\s*-\s*[0-9A-Za-z]{6}\s*\]$/.test(piece);
+  const unknownCodes = (result?.unknown_tokens ?? []).filter(whole);
+  const damaged = (result?.unknown_tokens ?? []).filter((piece) => !whole(piece));
+
   const clear = () => {
     setText("");
+    setPin("");                 // QA-025: Clear empties every field, the PIN included
     setFile(null);
     setSaved(null);
     setResult(null);
@@ -96,7 +103,7 @@ export function Restore() {
         <button className="primary" disabled={busy || !file || !pin} aria-busy={working === "file"} onClick={restoreFile}>
           {working === "file" ? <><Spinner />Restoring the file…</> : "Restore file"}
         </button>
-        <button disabled={busy || (!text && !file && !result && !saved && !error)} onClick={clear}>Clear</button>
+        <button disabled={busy || (!text && !pin && !file && !result && !saved && !error)} onClick={clear}>Clear</button>
       </div>
       {!busy && !pin && (text.trim() || file) && <p className="muted small">Enter your PIN to restore the names.</p>}
       {working === "file" && (
@@ -109,7 +116,7 @@ export function Restore() {
           <h3>File with real details saved</h3>
           <p>
             {saved.name}: {saved.restored === 1 ? "1 code replaced." : `${saved.restored} codes replaced.`}
-            {saved.unknown > 0 && ` ${saved.unknown === 1 ? "1 code was" : `${saved.unknown} codes were`} not found on this computer, or could not be read clearly, and stay as they are.`}
+            {saved.unknown > 0 && ` ${saved.unknown === 1 ? "1 code was" : `${saved.unknown} codes were`} not restored and ${saved.unknown === 1 ? "stays as it is" : "stay as they are"}: not made on this computer, not complete, or not read clearly.`}
           </p>
           <p className="muted small">
             This file holds real patient details. Keep it on this computer or in the clinic's records system, and do not
@@ -122,8 +129,16 @@ export function Restore() {
           <h3>Answer with real details</h3>
           <p className="muted">
             {result.restored === 1 ? "1 code replaced." : `${result.restored} codes replaced.`}
-            {result.unknown_tokens.length > 0 && ` Not found on this computer: ${result.unknown_tokens.join(", ")}.`}
           </p>
+          {unknownCodes.length > 0 && (
+            <p className="banner warn" role="status">Not found on this computer: {unknownCodes.join(", ")}.</p>
+          )}
+          {damaged.length > 0 && (
+            <p className="banner warn" role="status">
+              {damaged.length === 1 ? "This looks like a code but is incomplete, so it was" : "These look like codes but are incomplete, so they were"} left
+              as written: {damaged.join(", ")}. Check whether a bracket or a character was lost on the way.
+            </p>
+          )}
           <pre className="result" aria-live="polite">{result.text}</pre>
           <div className="actions">
             <button onClick={async () => {

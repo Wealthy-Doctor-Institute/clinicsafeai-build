@@ -67,12 +67,19 @@ def chunk_text(text: str, max_chars: int = 1000) -> Iterator[tuple[int, str]]:
 
 _MONTH = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
           r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)")
+# Month names in French, Spanish, German, Italian and Portuguese (QA-001): "14. März 2025", "14 de marzo de 2025".
+_MONTH_INTL = (r"(?:janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[uû]t|septembre|octobre|novembre|d[ée]cembre|"
+               r"enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre|"
+               r"januar|j[äa]nner|februar|m[äa]rz|maerz|juni|juli|oktober|dezember|"
+               r"gennaio|febbraio|aprile|maggio|giugno|luglio|settembre|ottobre|dicembre|"
+               r"janeiro|fevereiro|mar[çc]o|junho|julho|setembro|outubro|novembro|dezembro)")
+_DIGIT_WORD = r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)"
 _ID = r"(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]{3,19}"  # must contain a digit
 _LBL_SEP = r"(?i:\s*(?:id|no\.?|number|num|#)?\s*[:#]?\s*)"
 # A name token: capitalized word with at least one lowercase letter (excludes MRN, DOB).
 # Latin-1 and Latin Extended-A letters are included so "José Peña-Álvarez" and "Łukasz" match.
-_UP = "A-ZÀ-ÖØ-ÞĀ-ſ"
-_LO = "a-zß-öø-ÿĀ-ſ"
+_UP = "A-ZÀ-ÖØ-ÞĀ-ſΑ-ΩΆ-ΏА-ЯЁ"            # Latin, Greek and Cyrillic capitals
+_LO = "a-zß-öø-ÿĀ-ſα-ωά-ώа-яё"
 _NAME_TOK = rf"(?:[{_UP}][{_LO}][{_UP}{_LO}'-]*|[{_UP}]'[{_UP}][{_LO}]+)"
 _STATE_ABBR = (r"(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|"
                r"MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|"
@@ -160,6 +167,7 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("SSN", r"\b(?i:ssn|social security(?: number| no\.?)?)\s*[:#]?\s*(?P<v>\d{3}-?\d{2}-?\d{4})\b", 0.95),
     ("SSN", r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b", 0.85),
     ("MRN", r"\b(?i:mrn|mr#|medical record(?: number| no\.?| #)?|chart(?: number| no\.?| #))\s*[:#]?\s*(?P<v>" + _ID + r")\b", 0.95),
+    ("MRN", r"\b(?i:(?:old|prior|previous|former|new) chart|chart id)\s*[:#]\s*(?P<v>" + _ID + r")\b", 0.95),
     ("HEALTH_PLAN", r"\b(?i:member|subscriber|policy|insurance|beneficiary|medicaid|medicare|plan|group)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
     ("ACCOUNT", r"\b(?i:account|acct|billing|invoice)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
     ("LICENSE", r"\b(?i:license|lic\.?|dea|npi|certificate)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
@@ -172,6 +180,23 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("URL", r"\b(?:https?://|www\.)[^\s<>\"']+[^\s<>\"'.,;:)]", 0.95),
     ("IP", r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b", 0.9),
     (None, r"(?<![\d-])(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b(?:\s*(?:x|ext\.?)\s*\d{1,5})?", 0.9),  # PHONE / FAX
+    # A phone number read out digit by digit: "four one nine, five five five, zero one eight two" (QA-008).
+    ("PHONE", r"\b(?i:" + _DIGIT_WORD + r")(?:[ \t]*[,.-]?[ \t]+(?i:" + _DIGIT_WORD + r")){6,}\b", 0.85),
+    # Social media handles (QA-018): after a service name, or with a digit, underscore or dot inside.
+    ("USERNAME", r"\b(?i:instagram|twitter|tiktok|facebook|snapchat|telegram|whatsapp|linkedin|threads|skype|discord|"
+                 r"reddit|social media|handle|user ?name|user id|login)\b[^\n@:]{0,20}(?::[ \t]*@?|[ \t]@)"
+                 r"(?P<v>[A-Za-z0-9_][A-Za-z0-9_.-]{1,29}[A-Za-z0-9_])(?![\w@])", 0.85),
+    ("USERNAME", r"(?<![\w.@/])@(?P<v>(?=[A-Za-z0-9_.]*[\d_]|[A-Za-z0-9_]+\.[A-Za-z0-9_])[A-Za-z][A-Za-z0-9_.]{1,28}[A-Za-z0-9_])(?![\w@])", 0.8),
+    # Hardware (MAC) address of a device.
+    ("DEVICE", r"(?<![0-9A-Fa-f:-])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:-])", 0.9),
+    # Biometric template or sample identifiers (Safe Harbor P).
+    ("BIOMETRIC", r"\b(?i:fingerprint|voice ?print|retinal?(?: scan)?|iris scan|face ?id|facial recognition|palm ?print|"
+                  r"biometric)(?:[ \t]+(?i:template|scan|record|sample|hash|profile))?" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
+    # A licence number written with a letter prefix and a full stop: "RN.0912345".
+    ("LICENSE", r"\b(?i:license|licence|lic\.?)" + _LBL_SEP + r"(?P<v>[A-Z]{1,3}\.\d{5,9})\b", 0.92),
+    # National insurance and identity numbers of other countries are Social Security numbers in kind.
+    ("SSN", r"\b(?:NIR|INSEE|NINO|(?i:national insurance(?: number| no\.?)?|num[ée]ro de s[ée]curit[ée] sociale))"
+            + _LBL_SEP + r"(?P<v>\d(?:[ \t]?\d){10,16}|[A-Z]{2}[ \t]?\d{2}[ \t]?\d{2}[ \t]?\d{2}[ \t]?[A-Z])(?!\d)", 0.9),
     # Dates (years alone are permitted by Safe Harbor and are not matched)
     ("DATE", r"\b\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})\b", 0.9),
     ("DATE", r"\b(?:19|20)\d{2}-\d{1,2}-\d{1,2}\b", 0.9),
@@ -189,6 +214,15 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("DATE", r"(?<![A-Za-z])(?i:dob|d\.o\.b\.?|date of birth|birth ?date)[ \t]*[:#]?[ \t]*"
              r"(?P<v>\d{8}|\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2}))(?!\d)", 0.95),
     ("DATE", r"\b\d{1,2}\.\d{1,2}\.(?:19|20)\d{2}\b", 0.85),                   # "03.14.2026"
+    # Dates written in French, Spanish, German, Italian or Portuguese (QA-001).
+    ("DATE", r"\b\d{1,2}(?:\.|er|º|°)?[ \t]+(?:(?i:de|del|di)[ \t]+)?(?i:" + _MONTH_INTL + r")\.?(?:[ \t]+(?i:de|del))?,?[ \t]+"
+             r"(?:18|19|20)\d{2}\b", 0.9),
+    ("DATE", r"\b\d{1,2}(?:\.|er|º|°)?[ \t]+(?:(?i:de|del|di)[ \t]+)?(?i:" + _MONTH_INTL + r")\b(?!\.?(?:[ \t]+(?i:de|del))?,?[ \t]+\d{4})", 0.6),
+    ("DATE", r"\b(?i:" + _MONTH_INTL + r")[ \t]+(?:(?i:de|del)[ \t]+)?(?:18|19|20)\d{2}\b", 0.8),
+    # A year of birth after its label. A year is permitted by Safe Harbor unless it shows an age over
+    # 89; the filter and the transform decide (QA-002).
+    ("DATE", r"(?<![A-Za-z])(?i:dob|d\.o\.b\.?|date of birth|birth ?date|year of birth|birth year|born(?: in)?)"
+             r"[ \t]*[:#]?[ \t]*(?P<v>(?:18|19|20)\d{2})\b(?![/.-]\d)", 0.9),
     # Ages (the transform decides: only ages over 89 are identifiers)
     ("AGE", r"\b(?P<v>(?i:ninety|one hundred|a hundred)(?:[- ](?i:one|two|three|four|five|six|seven|eight|nine))?)"
             r"[- ](?i:years?|yrs?)[- ](?i:old)\b", 0.9),                              # "ninety-two-year-old"
@@ -202,12 +236,31 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     # in 1 week"; held-out benchmark, D-36). The comma is required, so a new sentence is not a city.
     ("CITY", _STREET + r",[ \t]+(?P<v>[" + _UP + "][" + _LO + "]+(?:[ \t][" + _UP + "][" + _LO + r"]+){0,2})\b(?![ \t]*,?[ \t]*" + _STATE_ABBR + r"\b)", 0.8),
     ("STREET", r"\b(?i:p\.?\s?o\.?\s+box)\s+\d+\b", 0.9),
+    # Places smaller than a state: a county, a precinct, a census tract (QA-003, QA-006).
+    ("LOCATION", r"\b(?:[A-Z][a-z]+[ \t]){1,3}(?:County|Parish|Borough|Township|Twp)\b", 0.85),
+    ("LOCATION", r"\b(?i:precinct|census tract|block group|voting district|school district|electoral ward)[ \t]+"
+                 r"(?:(?i:no\.?|number)[ \t]*|#[ \t]*)?\d{1,5}[A-Za-z]?\b", 0.85),
+    # GPS coordinates: latitude and longitude with at least four decimals, or after a label.
+    ("LOCATION", r"(?<![\d.])[-+]?\d{1,2}\.\d{4,8}°?[ \t]*[NS]?,[ \t]*[-+]?\d{1,3}\.\d{4,8}°?[ \t]*[EW]?(?![\d.])", 0.9),
+    ("LOCATION", r"\b(?i:gps|coordinates?|lat(?:itude)?(?:[ \t]*/[ \t]*long?(?:itude)?)?)\b[^\n\d+-]{0,25}"
+                 r"(?P<v>[-+]?\d{1,2}\.\d{2,8}°?[ \t]*[NS]?,[ \t]*[-+]?\d{1,3}\.\d{2,8}°?[ \t]*[EW]?)(?![\d.])", 0.9),
     ("ZIP", r"\b" + _STATE_ABBR + r",? (?P<v>\d{5}(?:-\d{4})?)\b", 0.9),
     ("ZIP", r"\b(?i:zip(?: code)?|postal code)\s*:?\s*(?P<v>\d{5}(?:-\d{4})?)\b", 0.95),
     ("HOSPITAL", r"\b(?:St\.? )?(?:(?!(?:MD|DO|NP|RN|PA|PhD|FACR)\b)[A-Z][a-zA-Z'&-]+ ){1,4}(?:Hospital|Medical Center|Medical Group|Clinic|Health System|Healthcare|Health|Infirmary|Rheumatology|Associates|Specialists|Physicians)\b", 0.7),
     # Names introduced by titles or field labels
     (None, r"\b(?P<t>Dr|Mr|Mrs|Ms|Miss|Mx)\.? (?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)?(?: " + _NAME_TOK + r"){0,2})", 0.85),
     ("PATIENT", r"\b(?i:patient(?: name)?|pt(?: name)?|name|caller|guardian|proxy)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK + r"(?:,? (?:" + _NAME_TOK + r"|[A-Z]\.)){1,3})", 0.9),
+    # A name in capitals after the label, on a header line: "PATIENT: MARIA GONZALEZ    MRN 4482913".
+    ("PATIENT", r"\b(?i:patient(?: name)?|pt(?: name)?)[ \t]*:[ \t]*(?P<v>(?!(?:" + r"|".join((
+        "EDUCATION", "INSTRUCTIONS?", "HISTORY", "INFORMATION", "NAME", "COPY", "STATUS", "PORTAL", "VISIT", "CARE",
+        "PLAN", "SUMMARY", "NOTES?", "CONSENT", "IDENTIFICATION", "DEMOGRAPHICS", "PROVIDED", "GIVEN", "NEW",
+        "ESTABLISHED", "DECLINED", "REFUSED", "UNKNOWN", "SEE", "NONE", "N/A", "SELF", "STABLE", "ALERT", "SEEN",
+        "REPORTS?", "DENIES", "STATES", "PRESENTS", "COMPLAINS?", "IS", "WAS", "HAS", "WILL", "AND", "OR", "THE", "NOT",
+        "ID", "MRN", "DOB", "AGE", "SEX")) + r")\b)[A-Z][A-Z'-]+(?:,?[ \t](?!(?:MRN|DOB|AGE|SEX|ID)\b)[A-Z][A-Z'-]+){1,3})"
+                r"(?=[ \t]{2,}|[ \t]*(?:\n|$|\(|#|,[ \t]*(?i:mrn|dob|age)))", 0.85),
+    # The same label in Spanish, French, German, Italian and Portuguese.
+    ("PATIENT", r"\b(?i:paciente|patiente?|patientin|paziente|nombre|nom|nome)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK
+                + r"(?:,? (?:(?:de la|de los|de las|del|de|la|van der|van|von|di|da|dos|das|do) )?(?:" + _NAME_TOK + r"|[A-Z]\.)){1,4})", 0.9),
     ("DOCTOR", r"\b(?i:attending|provider|physician|pcp|referring(?: physician| provider)?|signed by|electronically signed by|cc)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK + r"(?:,? (?:" + _NAME_TOK + r"|[A-Z]\.)){1,3})", 0.9),
     ("DOCTOR", r"\b(?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)? " + _NAME_TOK + r"),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
     # "Gallagher, Richard MD": surname first, then the credential (held-out benchmark, D-36).
@@ -215,6 +268,17 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     # "Cardiology (Weaver)": a consultant's surname in brackets after a specialty or service.
     ("DOCTOR", r"\b(?i:" + _SERVICE + r")\s*\((?:Dr\.?\s+)?(?P<v>(?!" + _EPONYM_WORDS + r"\))" + _NAME_TOK
                + r"(?: " + _NAME_TOK + r")?)\)", 0.85),
+    # Another name the patient goes by: prefers to be called "Majo" (QA-005). The engine links it to the patient.
+    ("PERSON", r"\b(?i:prefers? to be called|likes? to be called|goes by|nick-?named?|nick-?name(?: used by \w+)?)"
+               r"[ \t]*:?[ \t]*[\"“'‘]?(?P<v>" + _NAME_TOK + r")", 0.85),
+    ("PERSON", r"\b(?i:known as|a\.?k\.?a\.?|call(?:s|ed)? (?:her|him|them))[ \t]*:?[ \t]*[\"“'‘](?P<v>" + _NAME_TOK + r")[\"”'’]", 0.85),
+    # The person a visit note is about, when no label says "Patient" (QA-020).
+    ("PATIENT", r"\b(?:Met|Spoke|Talked|Visit|Phone call|Telephone call|Follow-up) with (?:(?:Mr|Mrs|Ms|Miss|Mx)\.? )?(?P<v>"
+                + _NAME_TOK + r"(?: [A-Z]\.)? " + _NAME_TOK + r")(?=[^.\n]{0,60}\b(?:his|her|their) (?:labs?|results?|"
+                r"medications?|symptoms?|treatment|care|diagnosis|imaging|condition)\b)", 0.85),
+    ("PATIENT", r"\b(?:Mr|Mrs|Ms|Miss|Mx)\.? (?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)?(?: " + _NAME_TOK + r"){0,2})(?= (?:reports|"
+                r"denies|complains|presents|presented|states|arrived|returns|returned|was seen|is seen|is here|"
+                r"tolerated|endorses)\b)", 0.85),
     # "LEWIS, TAYLOR  #HX9114867": a patient header in capitals, surname first, at the start of a
     # line and followed by an identifier cue, so headings such as "ASSESSMENT, PLAN" do not match.
     ("PATIENT", r"(?m)^[ \t]*(?P<v>[A-Z][A-Z'-]+, [A-Z][A-Z'-]+(?: [A-Z]\.?)?)(?=[ \t]*(?:#|\(|\d|(?i:mrn|dob|d\.o\.b|"
@@ -276,6 +340,56 @@ _FACILITY_SUFFIX = re.compile(r"(?:Hospital|Medical Center|Medical Group|Clinic|
 _DOCTOR_TRAIL = re.compile(r",?\s+(?:MD|DO|NP|PA-C|RN|PhD|FACR)\b.*$")
 
 
+# A pasted table: a first line made of column labels, then rows with the same number of cells. The
+# label says what an identifier column holds, as it does for a CSV file (QA-004, QA-016).
+_TABLE_COLUMNS = [
+    (re.compile(r"(?i)^(?:patient[ _]?)?(?:mrn|mr#|medical record(?: (?:number|no\.?))?|chart(?: (?:number|no\.?))?)$"), "MRN"),
+    (re.compile(r"(?i)^(?:ssn|social security(?: (?:number|no\.?))?)$"), "SSN"),
+    (re.compile(r"(?i)^(?:member|subscriber|policy|insurance|beneficiary)[ _]?(?:id|number|no\.?|#)?$"), "HEALTH_PLAN"),
+    (re.compile(r"(?i)^(?:account|acct)[ _]?(?:id|number|no\.?|#)?$"), "ACCOUNT"),
+    (re.compile(r"(?i)^(?:patient[ _]?id|pt[ _]?id|encounter(?:[ _]?id)?|visit[ _]?id|claim(?:[ _]?(?:id|number))?)$"), "ID"),
+]
+_TABLE_CELL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ./-]{2,24}")
+
+
+def table_hits(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, entity) for the cells of identifier columns in a table pasted as text."""
+    lines, pos, out = text.split("\n"), 0, []
+    starts = []
+    for line in lines:
+        starts.append(pos)
+        pos += len(line) + 1
+    i = 0
+    while i < len(lines):
+        header = lines[i]
+        sep = next((d for d in ("\t", "|", ",", ";") if header.count(d) >= 1), None)
+        cells = [c.strip().strip('"') for c in header.split(sep)] if sep else []
+        kinds = [next((ent for rx, ent in _TABLE_COLUMNS if rx.match(c)), None) for c in cells]
+        if not sep or len(cells) < 2 or not any(kinds) or any(ch.isdigit() for ch in header):
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and lines[j].strip():
+            row, offset, fields, quoted, begin = lines[j], 0, [], False, 0
+            for offset, ch in enumerate(row + sep):                 # split on the separator outside quotes
+                if ch == '"':
+                    quoted = not quoted
+                elif ch == sep and not quoted:
+                    fields.append((begin, offset))
+                    begin = offset + 1
+            if len(fields) != len(cells):
+                break
+            for (a, b), kind in zip(fields, kinds):
+                raw = row[a:b]
+                lead = len(raw) - len(raw.lstrip(' "'))
+                value = raw.strip(' "')
+                if kind and any(ch.isdigit() for ch in value) and _TABLE_CELL.fullmatch(value):
+                    out.append((starts[j] + a + lead, starts[j] + a + lead + len(value), kind))
+            j += 1
+        i = j
+    return out
+
+
 class ClinicalRegexRecognizer(EntityRecognizer):
     """Deterministic recognizers for structured PHI found in clinical text."""
 
@@ -289,6 +403,13 @@ class ClinicalRegexRecognizer(EntityRecognizer):
 
     def analyze(self, text, entities, nlp_artifacts=None):
         out: list[RecognizerResult] = []
+        for start, end, ent in table_hits(text):
+            if not entities or ent in entities:
+                out.append(RecognizerResult(
+                    entity_type=ent, start=start, end=end, score=0.95,
+                    analysis_explanation=AnalysisExplanation(recognizer=self.name, original_score=0.95,
+                                                             pattern_name=ent, pattern="table column"),
+                    recognition_metadata={"recognizer_name": self.name, "engine": "rules"}))
         for entity, rx, score in self._compiled:
             for m in rx.finditer(text):
                 if "v" in rx.groupindex and m.group("v") is not None:

@@ -41,7 +41,7 @@ MAX_PARTS = 5000
 MAX_PART_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
 READ_DPI = 300                         # pages of a PDF are read, painted and saved at this resolution
-OUTPUT_DPI = 150
+OUTPUT_DPI = 200                       # as a page download (documents/page_writer.py)
 READ_UPSCALE_BELOW = 2600              # pixels on the long side
 
 TOKEN = re.compile(TOKEN_PATTERN)
@@ -54,7 +54,23 @@ _SPLIT_TOKEN = re.compile(
 _TAGS = re.compile(r"<[^<>]*>")
 _PAGE_CODE = re.compile(r"[\[(|{]?\s*([A-Za-z_]{2,24})\s*[-\u2010-\u2015~]\s*([0-9A-Za-z]{6,7})\s*[\])|}\\]?[A-Za-z]?[.,;:)]*")
 _EDGE = "Il1i|!jJ"                      # a bracket OCR read as a letter
-_CONFUSED = str.maketrans({"O": "0", "I": "1", "L": "1", "U": "V"})
+# A word on a page that has the shape of a code but was not read as one: a square bracket (or what
+# OCR writes for one) at one end and a dash inside. It is counted as a code that could not be read,
+# so the physician is told (QA-014). Round brackets alone are ordinary text: "(non-smoker)".
+_UNREAD_CODE = re.compile(r"(?:[\[{|][A-Za-z_]{2,24}[-\u2010-\u2015~][0-9A-Za-z]{3,9}[\])}|\\]?"
+                          r"|[(]?[A-Za-z_]{2,24}[-\u2010-\u2015~][0-9A-Za-z]{3,9}[\]}|\\])[.,;:)]*")
+_CODE_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+# What text recognition writes for a character of a code in small type, measured on page downloads
+# (QA-014): mostly the small letter for a capital (taken care of by reading in capitals), and these
+# look-alikes. Read character -> the code characters it may also stand for.
+_READS_AS = {
+    "o": "0Q", "O": "0Q", "Q": "0", "0": "QD", "D": "0", "a": "Q4", "A": "4", "4": "A",
+    "u": "JV", "U": "VJ", "i": "1J", "l": "1", "I": "1", "L": "1", "|": "1", "j": "J", "J": "1",
+    "g": "96", "G": "6", "6": "G", "9": "G", "q": "9Q", "s": "583", "S": "58", "5": "S", "3": "S", "8": "SB",
+    "B": "8", "b": "6", "z": "2", "Z": "2", "2": "Z", "c": "G", "C": "G", "e": "6", "\u00e9": "6",
+    "y": "V", "Y": "V", "v": "Y", "V": "Y", "t": "7", "T": "7", "7": "T",
+}
+MAX_CODE_VARIANTS = 150                 # codes tried for one word: keeps a chance match on another code remote
 
 
 class _Lookup:
@@ -250,8 +266,12 @@ def _restore_picture(picture: Image.Image, found: _Lookup, upscale: bool = True)
                 group = line[i:i + span]
                 if len(group) < span:
                     break
-                match = _PAGE_CODE.fullmatch("".join(w.text for w in group))
+                joined = "".join(w.text for w in group)
+                match = _PAGE_CODE.fullmatch(joined)
                 if not match:
+                    if span == 1 and _UNREAD_CODE.fullmatch(joined):
+                        found.value(joined)             # the shape of a code, not read as one: reported
+                        break
                     continue
                 token, value = _page_token(match, found)
                 if value is None:
@@ -268,20 +288,24 @@ def _restore_picture(picture: Image.Image, found: _Lookup, upscale: bool = True)
 
 def _page_token(match: re.Match, found: _Lookup) -> tuple[str | None, str | None]:
     """The code a word read from a page stands for, trying the ways OCR misreads a bracket and
-    look-alike letters: (token, stored detail), or (code as read, None) when no stored code
-    matches exactly. A code is never matched loosely: a wrong match would put another patient's
-    details in the file."""
-    names, read = [match.group(1)], match.group(2).upper().translate(_CONFUSED)
+    look-alike characters: (token, stored detail), or (code as read, None) when no stored code
+    matches exactly. A code is never matched loosely: every code tried must be one this computer
+    holds, character for character, and only a bounded number is tried (MAX_CODE_VARIANTS), so a
+    wrong match, which would put another patient's details in the file, stays remote."""
+    names, read = [match.group(1)], match.group(2)
     if names[0][0] in _EDGE and len(names[0]) > 2:
         names.append(names[0][1:])
     if len(read) == 6:
-        candidates = _look_alikes(read)
+        candidates = _look_alikes(read, 2)
     else:
-        # OCR added a character (a bracket, or a letter between two): each one left out, exactly.
-        candidates = list(dict.fromkeys(read[:k] + read[k + 1:] for k in range(len(read))))
+        # OCR added a character (a bracket, or a letter between two): each one left out in turn.
+        candidates = []
+        for k in range(len(read)):
+            candidates += _look_alikes(read[:k] + read[k + 1:], 1)
+        candidates = list(dict.fromkeys(candidates))
     first = None
     for name in names:
-        for variant in candidates:
+        for variant in candidates[:MAX_CODE_VARIANTS]:
             token = f"[{name.upper()}-{variant}]"
             if not TOKEN.fullmatch(token):
                 continue
@@ -294,18 +318,36 @@ def _page_token(match: re.Match, found: _Lookup) -> tuple[str | None, str | None
     return first or f"[{match.group(1).upper()}-{match.group(2).upper()}]", None
 
 
-# Characters OCR mixes up in a code. Only one is swapped at a time, so few codes are tried and an
-# exact match on a code issued to another patient stays very unlikely (D-33).
-_ALIKE = {"0": "Q", "Q": "0", "5": "S", "S": "58", "8": "SB", "B": "8", "2": "Z", "Z": "2", "6": "G", "G": "6",
-          "A": "4", "4": "A", "V": "Y", "Y": "V"}
+def _look_alikes(read: str, swaps: int) -> list[str]:
+    """Codes a word as read may stand for, the likeliest first: each character as its capital, then
+    with one, then two, characters taken for a look-alike. A character the codes never use ("u",
+    "O") must be one of its look-alikes."""
+    choices = []
+    for ch in read:
+        plain = ch.upper() if ch.upper() in _CODE_CHARS else None
+        others = [c for c in _READS_AS.get(ch, "") if c != plain]
+        choices.append((plain, others))
+    forced = [k for k, (plain, _) in enumerate(choices) if plain is None]
+    if any(not choices[k][1] for k in forced) or len(forced) > swaps + 2:
+        return []
+    out: list[str] = []
 
+    def build(position: int, text: str, left: int) -> None:
+        if len(out) >= MAX_CODE_VARIANTS * 4:
+            return
+        if position == len(choices):
+            out.append(text)
+            return
+        plain, others = choices[position]
+        if plain is not None:
+            build(position + 1, text + plain, left)
+        if plain is None or left > 0:
+            for other in others:
+                build(position + 1, text + other, left if plain is None else left - 1)
 
-def _look_alikes(code: str) -> list[str]:
-    """The code as read, then with one look-alike character swapped."""
-    variants = [code]
-    for k, ch in enumerate(code):
-        variants += [code[:k] + other + code[k + 1:] for other in _ALIKE.get(ch, "")]
-    return list(dict.fromkeys(variants))
+    for allowed in range(swaps + 1):                    # none swapped first, then one, then two
+        build(0, "", allowed)
+    return list(dict.fromkeys(out))
 
 
 def _restore_pages(data: bytes, kind: str, found: _Lookup) -> bytes:

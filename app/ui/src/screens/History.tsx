@@ -4,9 +4,12 @@ import { Spinner } from "../components/Spinner.tsx";
 import { api, ApiError, saveFile } from "../api.ts";
 import { categoryName, useT, type Key } from "../i18n.ts";
 import { stateKey } from "../labels.ts";
-import type { HistoryRecord, HistoryState } from "../types.ts";
+import type { HistoryRecord } from "../types.ts";
 
-const STATES: HistoryState[] = ["NEEDS_REVIEW", "APPROVED", "EXPORTED", "BLOCKED", "DISCARDED"];
+// The filter lists the states as the State column shows them (QA-032): a file with nothing left to
+// check reads "Ready to share", and one left unfinished when the app closed has its own wording.
+const SHOWN_STATES: Key[] = ["state.NEEDS_REVIEW", "state.READY", "state.APPROVED", "state.EXPORTED", "state.BLOCKED",
+  "state.DISCARDED", "history.state.closed"];
 
 interface Props {
   openTask: (taskId: string) => boolean; // true when the task's file is still open in this session
@@ -20,7 +23,7 @@ const UNFINISHED = new Set(["NEEDS_REVIEW", "APPROVED", "BLOCKED"]);
 /** Task history (contract 0.4.0, D-35): metadata only. Search matches the task code or the type. */
 export function History({ openTask, isOpen, onNewFile }: Props) {
   const { t, language } = useT();
-  const [items, setItems] = useState<HistoryRecord[]>([]);
+  const [all, setAll] = useState<HistoryRecord[]>([]);
   const [retention, setRetention] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [state, setState] = useState("");
@@ -32,21 +35,26 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
 
   const load = useCallback(async () => {
     try {
-      const answer = await api.history.list(state || undefined, query.trim().slice(0, 40) || undefined);
-      setItems(answer.items);
+      const answer = await api.history.list();
+      setAll(answer.items);
       setRetention(answer.retention_days);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       setLoaded(true);
     }
-  }, [state, query]);
+  }, []);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 150);
-    return () => window.clearTimeout(timer);
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
+  const closed = (r: HistoryRecord) => !isOpen(r.task_id) && UNFINISHED.has(r.state);
+  const shownState = (r: HistoryRecord): Key => (closed(r) ? "history.state.closed" : stateKey(r.state, r.gate));
+  // Search and filter work on what the table shows: the task code, the type as worded in the Type
+  // column, and the state as worded in the State column.
+  const wanted = query.trim().toLowerCase();
+  const items = all.filter((r) => (!state || shownState(r) === state)
+    && (!wanted || r.task_id.toLowerCase().includes(wanted) || r.source.includes(wanted)
+      || t(`source.${r.source}` as Key).toLowerCase().includes(wanted)));
   const current = items.find((r) => r.task_id === selected) ?? items[0] ?? null;
   const when = useMemo(() => new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }), [language]);
 
@@ -75,8 +83,7 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
   const open = (task: HistoryRecord) => {
     if (!openTask(task.task_id)) setNotice(t("history.open.gone"));
   };
-  const closed = (r: HistoryRecord) => !isOpen(r.task_id) && UNFINISHED.has(r.state);
-  const stateLabel = (r: HistoryRecord) => (closed(r) ? t("history.state.closed") : t(stateKey(r.state, r.gate)));
+  const stateLabel = (r: HistoryRecord) => t(shownState(r));
   const stateBadge = (r: HistoryRecord) => (closed(r) ? "quiet" : badge(r));
 
   return (
@@ -86,7 +93,7 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
           <h1>{t("history.title")}</h1>
           <p className="muted">{t("history.lede")}</p>
         </div>
-        {items.length > 0 && <button className="danger-outline" onClick={() => setConfirm(true)}>{t("history.clear")}</button>}
+        {all.length > 0 && <button className="danger-outline" onClick={() => setConfirm(true)}>{t("history.clear")}</button>}
       </div>
       {error && <div className="banner stop" role="alert">{error}</div>}
       {notice && <div className="banner ok" role="status">{notice}</div>}
@@ -105,7 +112,7 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
           maxLength={40} onChange={(e) => setQuery(e.target.value)} />
         <select value={state} onChange={(e) => setState(e.target.value)} aria-label={t("history.col.state")}>
           <option value="">{t("history.all")}</option>
-          {STATES.map((s) => <option key={s} value={s}>{t(`state.${s}` as Key)}</option>)}
+          {SHOWN_STATES.map((s) => <option key={s} value={s}>{t(s)}</option>)}
         </select>
       </div>
 

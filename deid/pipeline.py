@@ -26,6 +26,7 @@ import re
 import time
 import unicodedata
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from functools import lru_cache
 
 from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
@@ -34,10 +35,12 @@ from spacy.lang.en.stop_words import STOP_WORDS
 
 from .models import verify_spacy
 from .names import COMMON_WORDS, NameIndex, promotable, relative_context
-from .precision import clinical_ranges, inside, second_look, trim_name
+from .precision import (clinical_ranges, everyday_word, identifying_details, inside, second_look, trim_name,
+                        weak_common_word)
 from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer
 from .release import release_gate
-from .taxonomy import CLINICAL_TERMS, SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, to_canonical
+from .taxonomy import (CLINICAL_TERMS, COUNTRIES, COUNTRY_CODES, SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, US_STATES,
+                       drug_like, to_canonical)
 from .transform import Replacement, Transformer
 
 log = logging.getLogger(__name__)
@@ -60,14 +63,34 @@ _NAME_STOPWORDS = {
     "sister", "brother", "wife", "husband", "son", "daughter", "family", "attending", "md",
     "rheumatology", "clinic", "hospital", "plan", "assessment", "history", "hpi", "ros",
     "exam", "labs", "impression", "subjective", "objective", "medications", "allergies",
+    # people in general and pronouns: never a name (QA-017)
+    "woman", "man", "male", "female", "lady", "gentleman", "boy", "girl", "child", "adult", "person", "people",
+    "neighbor", "neighbour", "friend", "caregiver", "carer", "partner", "spouse", "he", "she", "they", "him",
+    "her", "his", "them", "who", "we", "i", "you", "it", "staff", "team", "interpreter", "caller", "driver",
 }
-_MONTH_WORD = re.compile(r"(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b")
+_MONTH_WORD = re.compile(r"(?i)\b(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|janvier|f[ée]vrier|avril|"
+                         r"mai|juin|juillet|ao[uû]t|d[ée]cembre|enero|abril|mayo|agosto|diciembre|j[äa]nner|m[äa]rz|"
+                         r"oktober|dezember|gennaio|maggio|giugno|luglio|settembre|ottobre|dicembre|fevereiro|"
+                         r"mar[çc]o|setembro|outubro|dezembro)\b")
 _DURATION = re.compile(r"(?i)^\s*(\d+|a|one|two|three|four|five|six|several|few)\s*"
                        r"(-|\s)?(day|week|month|year|hour|minute|wk|mo|yr)s?\b")
-_PURE_YEAR = re.compile(r"^\s*(?:19|20)\d{2}\s*$")
+_PURE_YEAR = re.compile(r"^\s*(?:18|19|20)\d{2}\s*$")
+# Identifier types that are numbers or codes: a hit with no digit in it is a label or a device word
+# ("MRN#", "Pacemaker", "Account number"), unless it is a number read out in words.
+_NEEDS_DIGIT = {"SSN", "MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE", "DEVICE", "VEHICLE", "ID", "PHONE", "FAX",
+                "ZIP", "IP", "BIOMETRIC"}
+_DIGIT_WORDS = re.compile(r"(?i)\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b")
+# Text made only of field-label words ("mrn,dob", "Account number", "MRN#"): never an identifier.
+_LABEL_ONLY = re.compile(
+    r"(?i)^(?:(?:patient|pt|mrn|mr|medical|record|chart|dob|date|of|birth|member|subscriber|policy|group|account|"
+    r"acct|ssn|social|security|phone|tel|cell|mobile|fax|e-?mail|npi|dea|license|licence|lic|plan|claim|encounter|"
+    r"visit|accession|specimen|serial|device|vin|plate|ip|id|number|no|num|name|address|zip|code|sex|age)"
+    r"(?![a-z0-9])[\s_\-/#.:(),]*)+$")
+_US_ZIP = re.compile(r"\d{5}(?:-\d{4})?")
+_NUMERIC_DATE = re.compile(r"(\d{1,2})[./-](\d{1,2})[./-](?:18|19|20)\d{2}")
 _TAG = re.compile(r"\[[A-Z_]+\]")
 _STRUCTURED = {"SSN", "MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE", "DEVICE", "VEHICLE", "ID",
-               "EMAIL", "URL", "IP", "PHONE", "FAX", "ZIP", "DATE", "AGE"}
+               "EMAIL", "URL", "IP", "PHONE", "FAX", "ZIP", "DATE", "AGE", "BIOMETRIC"}
 _NAME_TYPES = {"PATIENT", "DOCTOR", "PERSON"}
 # Types whose miss is a direct identifier leak: near misses of these go to review.
 HIGH_RISK = {"PATIENT", "DOCTOR", "PERSON", "SSN", "MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE",
@@ -256,22 +279,62 @@ def _relative_first_name(text: str, start: int, end: int, entity: str) -> bool:
 _SPELLED_OLD_AGE = re.compile(r"(?i)(?:ninety|one hundred|a hundred|hundred)\b")
 
 
+def _caseless(value: str) -> bool:
+    """Written in a script without capital letters (Chinese, Arabic, Korean, Hindi...)."""
+    letters = [c for c in value if c.isalpha()]
+    return bool(letters) and not any(c.isupper() or c.islower() for c in letters)
+
+
+def retype(entity: str, value: str) -> str:
+    """Correct a type the value itself contradicts (QA-003, QA-004, QA-016): a "ZIP code" that is not
+    five digits is another number, a "state" that is not a US state is a smaller place, a "phone
+    number" written as a date is a date, and "US" is a country."""
+    v = value.strip()
+    if entity == "ZIP" and not _US_ZIP.fullmatch(v):
+        return "LOCATION" if any(c.isalpha() for c in v) else "ID"
+    if entity == "STATE" and v.casefold().strip(". ") not in US_STATES:
+        if v.casefold().strip(". ") in COUNTRY_CODES or " ".join(v.casefold().strip(". ").split()) in COUNTRIES:
+            return "COUNTRY"
+        # A country ("France") is larger than a state and kept, as a state is. A town that shares a
+        # country's name is not affected: only what a detector called a state is looked up here.
+        # A written-out place ("Lucas County") is smaller than a state. Two or three capitals that are
+        # not a state stay as they are: a credential ("NP") or a province code, never a small place.
+        return "LOCATION" if sum(c.isalpha() for c in v) >= 4 and not v.isupper() else entity
+    if entity in ("ORGANIZATION", "LOCATION", "CITY") and v.casefold().strip(". ") in COUNTRY_CODES:
+        return "COUNTRY"
+    if entity in ("PHONE", "FAX") and (m := _NUMERIC_DATE.fullmatch(v)):
+        a, b = int(m.group(1)), int(m.group(2))
+        if 1 <= a <= 31 and 1 <= b <= 31 and (a <= 12 or b <= 12):
+            return "DATE"
+    return entity
+
+
 def _plausible(entity: str, value: str, allow_lower: bool = False) -> bool:
     v = value.strip()
     if not v or not any(c.isalnum() for c in v):
         return False
+    if _LABEL_ONLY.match(v):
+        return False                           # "MRN#", "Account number", "mrn,dob": labels, not values
     if entity == "DATE":
-        if _DURATION.match(v) or _PURE_YEAR.match(v):
-            return False                       # durations and bare years are not PHI
+        if _DURATION.match(v):
+            return False                       # durations are not PHI
+        if _PURE_YEAR.match(v):
+            return int(v) < date.today().year - 89     # a bare year is PHI only when it shows an age over 89
         return bool(_MONTH_WORD.search(v) or re.search(r"\d{1,4}[/.-]\d{1,2}", v) or re.fullmatch(r"\d{8}", v))
     if entity == "AGE":
         return bool(re.search(r"\d", v) or _SPELLED_OLD_AGE.match(v))
+    if entity in _NEEDS_DIGIT and not re.search(r"\d", v):
+        return len(_DIGIT_WORDS.findall(v)) >= 7
+    if entity in {"PATIENT", "DOCTOR", "PERSON", "USERNAME", "ORGANIZATION", "LOCATION", "CITY"} \
+            and " " not in v and drug_like(v):
+        return False                           # "palovarotene", "adalimumab": a medicine
     if entity in {"PATIENT", "DOCTOR", "PERSON"}:
         words = [w.strip(".,").lower() for w in v.split()]
         if all(w in _NAME_STOPWORDS for w in words):
             return False
-        # Lower-case names are accepted only as review candidates (never auto-transformed).
-        return allow_lower or any(c.isupper() for c in v)
+        # Lower-case names are accepted only as review candidates (never auto-transformed). Scripts
+        # without capital letters cannot carry that signal: such a name is judged by its score.
+        return allow_lower or any(c.isupper() for c in v) or _caseless(v)
     return True
 
 
@@ -362,6 +425,19 @@ def join_name_parts(spans: list[Span], text: str) -> list[Span]:
     return out
 
 
+_REPEATED = re.compile(r"(?s)(\S.{1,38}?\S)(?:[ \t\n,;]+\1){2,}")
+
+
+def _split_repeats(text: str, span: Span) -> list[Span]:
+    """One model span over the same name written many times in a row ("Grace Liu Grace Liu ...") is
+    that name each time, not one long name."""
+    if span.entity not in _NAME_TYPES or not (m := _REPEATED.fullmatch(text, span.start, span.end)):
+        return [span]
+    unit = m.group(1)
+    return [Span(i.start() + span.start, i.end() + span.start, span.entity, span.score, set(span.sources), dict(span.evidence))
+            for i in re.finditer(re.escape(unit), text[span.start:span.end])]
+
+
 _CLINICAL_LOWER = frozenset(t.lower() for t in CLINICAL_TERMS)
 _STOP_WORDS = frozenset(STOP_WORDS)
 
@@ -392,13 +468,40 @@ def _invisible(ch: str) -> bool:
     return unicodedata.category(ch) == "Cf" or ord(ch) in _VARIATION
 
 
+def _plain(ch: str) -> str:
+    """Full-width and mathematical letters and digits read as the plain ones ("４４８" -> "448",
+    "𝐌𝐚𝐫𝐢𝐚" -> "Maria"), one character for one, so every offset still points at the same place."""
+    code = ord(ch)
+    if 0xFF01 <= code <= 0xFF5E or 0x1D400 <= code <= 0x1D7FF:
+        plain = unicodedata.normalize("NFKC", ch)
+        if len(plain) == 1 and plain.isascii():
+            return plain
+    return ch
+
+
+# Cyrillic and Greek letters that look like Latin ones. Inside a word that also has Latin letters they
+# are a typing or copying accident ("Mаria" with a Cyrillic а), so the word is read as Latin.
+_LOOKALIKE = str.maketrans("аеорсухіјѕһАВЕКМНОРСТХІЈЅοανρτικυΑΒΕΖΗΙΚΜΝΟΡΤΥΧ",
+                           "aeopcyxijshABEKMHOPCTXIJSoavptikuABEZHIKMNOPTYX")
+_MIXED_WORD = re.compile(r"[^\W\d_]+")
+
+
+def _latin_lookalikes(text: str) -> str:
+    def fix(m):
+        word = m.group(0)
+        if any("a" <= c.lower() <= "z" for c in word) and any("\u0370" <= c <= "\u04ff" for c in word):
+            return word.translate(_LOOKALIKE)
+        return word
+    return _MIXED_WORD.sub(fix, text)
+
+
 def normalize_text(text: str) -> tuple[str, int, list[int]]:
     """Strip invisible format characters (Unicode category Cf: zero-width spaces and joiners,
     soft hyphens, invisible operators, direction marks; plus variation selectors), then apply
     NFC when that does not change the length. Returns (text, removed_count, index_map) where
     index_map[i] is the original offset of normalized character i (index_map[len] = len(text))."""
     keep = [i for i, ch in enumerate(text) if not _invisible(ch)]
-    cleaned = "".join(text[i] for i in keep)
+    cleaned = _latin_lookalikes("".join(_plain(text[i]) for i in keep))
     nfc = unicodedata.normalize("NFC", cleaned)
     if len(nfc) == len(cleaned):
         cleaned = nfc
@@ -449,6 +552,7 @@ class Deidentifier:
                 s, e = trim_name(text, s, e)      # "Iris coloboma" -> "Iris"
             if e <= s or inside(clinical, s, e, text):
                 continue
+            ent = retype(ent, text[s:e])
             span = Span(s, e, ent, float(r.score), {eng}, {eng: float(r.score)})
             if _plausible(ent, text[s:e]) or _relative_first_name(text, s, e, ent):
                 out.append(span)
@@ -459,8 +563,17 @@ class Deidentifier:
     def detect_with_review(self, text: str) -> tuple[list[Span], list[dict]]:
         c = self.config
         cands, lower, errors = self._candidates(self.analyzer, text, min(c.review_floor, c.threshold))
-        spans = extend_name_affixes(join_name_parts(merge_spans([x for x in cands if x.score >= c.threshold]), text),
-                                    text)
+        strong = [x for x in cands if x.score >= c.threshold]
+        # "Okafor, Daniel C.": a surname a model was unsure of, right before a comma and a given name
+        # it was sure of, is the same person's surname (QA-018).
+        for x in cands:
+            if x.score < c.threshold and x.entity in _NAME_TYPES and " " not in text[x.start:x.end] \
+                    and text[x.start:x.start + 1].isupper():
+                after = next((y for y in strong if y.entity in _NAME_TYPES and text[x.end:y.start] == ", "), None)
+                if after is not None and _surname_first(text, x, after, ", "):
+                    strong.append(Span(x.start, x.end, after.entity, after.score, set(x.sources), dict(x.evidence)))
+        spans = extend_name_affixes(join_name_parts(merge_spans(strong), text), text)
+        spans = [part for sp in spans for part in _split_repeats(text, sp)]
         covered = bytearray(len(text) + 1)
         for sp in spans:
             covered[sp.start:sp.end] = b"\x01" * (sp.end - sp.start)
@@ -472,11 +585,16 @@ class Deidentifier:
         # partly overlaps an accepted one, or that hides inside a lower-risk span, still counts.
         weak = [x for x in cands if x.score < c.threshold and x.entity in HIGH_RISK and uncovered(x)]
         weak += [x for x in lower if uncovered(x)]
+        # A weak guess on an ordinary word with nothing that marks a person ("will return", "Mark tender
+        # joints") is not asked about (QA-017).
+        weak = [x for x in weak if not (x.entity in _NAME_TYPES and weak_common_word(text, x.start, x.end))]
         review = [{"kind": "lowercase_name" if x.entity in _NAME_TYPES and not any(ch.isupper() for ch in text[x.start:x.end])
                    else "near_miss", "entity": x.entity, "start": x.start, "end": x.end,
                    "score": round(x.score, 3), "sources": sorted(x.sources)}
                   for x in merge_spans(weak)]
         spans, review = second_look(text, spans, review)   # names that are ordinary words (D-43)
+        taken = [(sp.start, sp.end) for sp in spans] + [(r["start"], r["end"]) for r in review]
+        review += identifying_details(text, taken)          # details that identify without a name (QA-009)
         return spans, review + errors
 
     def detect(self, text: str) -> list[Span]:
@@ -517,10 +635,13 @@ class Deidentifier:
             if inside(clinical, *_trim(output, r.start, r.end), output):
                 continue                          # "5/5 strength" left as written is not a finding (D-43)
             ent = to_canonical(r.entity_type)
-            if ent is None or ent in _KEEP_TYPES:
+            if ent is None:
                 continue
             s, e = _trim(output, r.start, r.end)
             if e <= s:
+                continue
+            ent = retype(ent, output[s:e])       # the same type corrections as detection
+            if ent in _KEEP_TYPES:
                 continue
             # Keep only the parts of the finding that are not inserted replacements.
             outside = "".join(ch if not any(ps <= i < pe for ps, pe in protected) else " "
@@ -533,6 +654,9 @@ class Deidentifier:
                 continue                  # the same allow list as detection (clinical abbreviations)
             if not _plausible(ent, outside.strip(), allow_lower=ent in _NAME_TYPES):
                 continue
+            if everyday_word(output, s, e, ent) or (ent in _NAME_TYPES and r.score < self.config.threshold
+                                                    and weak_common_word(output, s, e)):
+                continue                  # "insurance", a pet's name: the same second look as detection
             if ent == "AGE" and (m := re.search(r"\d+", frag)) and int(m.group()) <= 89:
                 continue
             if self.config.mode in ("safe_harbor", "tokenize") and ent == "ZIP" and frag.endswith("**"):
