@@ -189,7 +189,7 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
           )}
         </aside>
       </div>
-      {retention !== null && <p className="muted small">{t("history.retention", { n: retention })}</p>}
+      {retention !== null && <p className="muted small">{t(retention === 1 ? "history.retention.one" : "history.retention", { n: retention })}</p>}
     </div>
   );
 }

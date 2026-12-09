@@ -3,6 +3,7 @@ import { PinField } from "../components/PinField.tsx";
 import { Spinner, Working } from "../components/Spinner.tsx";
 
 import { api, ApiError } from "../api.ts";
+import { daysKept } from "../labels.ts";
 import type { VaultStatus } from "../types.ts";
 
 // R7.3, R7.5, spec 9.4: first-run setup, unlock with the PIN, recovery with the passphrase.
@@ -353,7 +354,7 @@ export function Settings({ status, onChange, before, title = "Settings" }: {
           if (n === null) throw new ApiError(DAYS_HELP, "invalid_retention", 422);
           const s = await api.vault.retention(n);
           onChange(s);
-          return `Records are now kept for ${s.retention_days} days.`;
+          return daysKept(s.retention_days ?? n);
         })}>Save</button>
         {result("days")}
       </section>

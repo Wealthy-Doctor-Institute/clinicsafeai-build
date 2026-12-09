@@ -96,6 +96,11 @@ export const STATUS_WORDING: Record<string, string> = {
 export const HIDE = "Keep it hidden";
 export const SHOW = "Show it as written";
 
+/** What Settings says after the days to keep records were saved. */
+export function daysKept(n: number): string {
+  return `Records are now kept for ${n === 1 ? "1 day" : `${n} days`}.`;
+}
+
 /** Why a file can't be shared yet, or what still needs a check (gate reasons). */
 export function reasonWording(code: string, n: number): string {
   const items = n === 1 ? "1 item" : `${n} items`;
