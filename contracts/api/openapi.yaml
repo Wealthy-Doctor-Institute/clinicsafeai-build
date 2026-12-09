@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.5.0
+  version: 0.6.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -39,6 +39,13 @@ components:
           description: "Download formats for this file, the same type as the upload first (D-33); always among contracts.EXPORT_FORMATS[source_type]"
           items: {type: string, enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff]}
         task_id: {type: [string, "null"], description: "History task code of this job (D-35); random, never the job id"}
+        page_codes_short:
+          type: integer
+          description: >
+            Contract 0.6.0: replaced items that a page download (pdf, png, jpg, tiff) shows by their type only,
+            for example [PATIENT], because the whole code does not fit at a readable size where the item
+            stands on the page. Those items cannot be restored from a page download; a text, Markdown or
+            Word download keeps every code. Absent for a file without pages.
     Highlight:
       type: object
       required: [finding_id, start, end, category, status]
@@ -94,8 +101,11 @@ components:
       properties:
         state: {$ref: "#/components/schemas/VaultState"}
         retention_days: {type: [integer, "null"], description: "Null unless the vault is unlocked"}
+        pin_wait_seconds:
+          type: integer
+          description: "Contract 0.6.0: present while the wait after five wrong PINs runs: how long until a PIN can be tried again"
     Pin: {type: string, minLength: 6, maxLength: 64, description: "App PIN (desktop mode); never logged"}
-    RetentionDays: {type: integer, minimum: 1, description: "Chosen by the clinic at setup; there is no default (D-8)"}
+    RetentionDays: {type: integer, minimum: 1, maximum: 3650, description: "Chosen by the clinic at setup; there is no default (D-8). At most ten years (contract 0.6.0)"}
     Problem:
       type: object
       required: [code, message]
@@ -104,10 +114,10 @@ components:
           type: string
           description: "Stable error code, safe to log"
           x-vault-codes: [vault_not_set_up, vault_exists, vault_locked, wrong_pin, pin_locked,
-                          recovery_failed, invalid_pin, invalid_retention, invalid_token]
+                          recovery_failed, recovery_locked, invalid_pin, invalid_retention, invalid_token]
         message: {type: string, description: "Plain-language text for the physician; no PHI"}
         reasons: {type: object, additionalProperties: {type: integer}}
-        retry_after_seconds: {type: integer, description: "With pin_locked: how long until the PIN can be tried again"}
+        retry_after_seconds: {type: integer, description: "With pin_locked or recovery_locked: how long until the next try"}
     HistoryRecord:
       type: object
       description: >

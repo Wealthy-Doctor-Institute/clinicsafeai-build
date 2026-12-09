@@ -23,6 +23,7 @@ VAULT_ERROR_STATUS: dict[str, int] = {
     "wrong_pin": 403,
     "pin_locked": 423,           # five wrong PINs: wait `retry_after_seconds` (spec 9.4)
     "recovery_failed": 403,      # the recovery passphrase did not open this vault
+    "recovery_locked": 423,      # five wrong recovery passphrases: wait `retry_after_seconds` (0.6.0)
     "invalid_pin": 422,          # a new PIN does not meet the format rule
     "invalid_retention": 422,    # the retention period is missing or out of range (no default, D-8)
     "invalid_token": 422,        # per-patient deletion needs a patient token

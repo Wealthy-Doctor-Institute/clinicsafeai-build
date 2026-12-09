@@ -171,7 +171,8 @@ def test_r7_vault_states_errors_and_protocol():
     with pytest.raises(ValueError):
         VaultError("something_else")
     assert VAULT_ERROR_CODES == {"vault_not_set_up", "vault_exists", "vault_locked", "wrong_pin", "pin_locked",
-                                 "recovery_failed", "invalid_pin", "invalid_retention", "invalid_token"}
+                                 "recovery_failed", "recovery_locked", "invalid_pin", "invalid_retention",
+                                 "invalid_token"}
     assert not isinstance(object(), VaultAccess)
     names = {"state", "setup", "unlock", "lock", "check_pin", "change_pin", "recover", "retention_days",
              "set_retention_days", "delete_patient", "purge_if_due"}
@@ -215,7 +216,7 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.5.0"   # 0.5.0: the two lines joined (D-40)
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.6.0"   # 0.6.0: changes from the test plan (D-44)
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
@@ -318,3 +319,16 @@ def test_preferences_are_validated_and_completed():
                 {"history_retention_days": True}, {"clipboard_warning": "no"}, {"theme": "dark"}):
         with pytest.raises(ValueError):
             contracts.validate_preferences(bad)
+
+
+def test_contract_0_6_0_changes():
+    """D-44: the wait after five wrong PINs on the status, the count of codes a page download
+    cannot show, the recovery wait, and an upper limit for the retention period."""
+    assert _api()["components"]["schemas"]["RetentionDays"]["maximum"] == 3650
+    schemas = _api()["components"]["schemas"]
+    assert schemas["VaultStatus"]["properties"]["pin_wait_seconds"]["type"] == "integer"
+    assert "pin_wait_seconds" not in schemas["VaultStatus"]["required"]
+    assert schemas["Job"]["properties"]["page_codes_short"]["type"] == "integer"
+    assert "page_codes_short" not in schemas["Job"]["required"]
+    from contracts import VAULT_ERROR_STATUS
+    assert VAULT_ERROR_STATUS["recovery_locked"] == 423
