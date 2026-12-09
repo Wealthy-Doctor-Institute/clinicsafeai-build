@@ -33,6 +33,8 @@ class Job:
     # pictures are drawn from them (contract 0.3.0). Dropped with the job, as the text is.
     source: bytes = b""
     areas: list[CoveredArea] = field(default_factory=list)   # covered by the reviewer, in page downloads
+    # (state of the findings, codes a page download shows by type only): counted again only after a decision
+    page_codes: tuple[int, int] | None = None
 
 
 class JobStore:

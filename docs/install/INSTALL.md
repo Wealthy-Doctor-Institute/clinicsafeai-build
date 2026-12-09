@@ -113,7 +113,9 @@ shows the app. Nothing is sent over the internet: everything runs on this comput
 A PDF or picture download is made of pictures of the pages. Where a code such as [PATIENT-7K3Q9F]
 does not fit in the place of a short name at a size that can be read, only its type is shown, for
 example [PATIENT], and the screen tells you how many. For those items the name cannot be put back
-later; the text and Word downloads keep every code.
+later; the text and Word downloads keep every code. When you give a PDF or picture to **Restore
+names**, the codes are read from the page pictures; now and then one is not read, and the screen
+then lists it. For a file that must come back complete, use the text or Word download.
 
 **History** lists the files you checked (no names or text, only what happened), and **Test lab**
 checks the app on invented notes. Closing the ClinicSafeAI window stops the app and locks it.

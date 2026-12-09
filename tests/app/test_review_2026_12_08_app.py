@@ -160,6 +160,23 @@ def test_qa013_the_job_says_how_many_codes_a_page_download_shows_by_type_only(cl
     assert "page_codes_short" not in upload(client).json()  # a file without pages
 
 
+def test_qa013_the_count_is_worked_out_again_only_after_a_decision(client, monkeypatch):
+    from documents import PageDownloadWriter
+    calls, real = [], PageDownloadWriter.codes_not_shown
+    monkeypatch.setattr(PageDownloadWriter, "codes_not_shown", lambda self, doc, result: calls.append(1) or real(self, doc, result))
+    short = generate.PdfBuilder()
+    short.page(generate.text_stream(["Patient: Grace Liu  MRN: 4482913  DOB: 03/14/1961"]))
+    jid = send(client, "short.pdf", short.build()).json()["job_id"]
+    for _ in range(3):
+        assert client.get(f"/v1/jobs/{jid}").json()["page_codes_short"] == 2
+    assert len(calls) == 1                                  # 0.3 s for a 100-page file: not for every answer
+    view = client.get(f"/v1/jobs/{jid}/view").json()
+    name = next(h for unit in view["units"] for h in unit["highlights_original"] if h["category"] == "PATIENT")
+    kept = client.post(f"/v1/jobs/{jid}/findings/{name['finding_id']}", json={"action": "keep"})
+    assert kept.status_code == 200 and kept.json()["page_codes_short"] == 1 and len(calls) == 2
+    assert client.get(f"/v1/jobs/{jid}").json()["page_codes_short"] == 1 and len(calls) == 2
+
+
 # -- QA-029, QA-028, QA-033: the vault through the service ---------------------------------------------
 @pytest.fixture()
 def api(tmp_path):

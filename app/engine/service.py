@@ -775,7 +775,10 @@ class EngineService:
                "task_id": self.history.task_of(job.job_id)}
         count = getattr(self.registry.page_writer, "codes_not_shown", None)   # an optional ability (0.6.0)
         if callable(count) and job.doc.pages:
-            out["page_codes_short"] = int(count(job.doc, job.result))
+            state = hash(tuple((f.finding_id, f.status, f.replacement) for f in job.result.findings))
+            if job.page_codes is None or job.page_codes[0] != state:        # 0.3 s for 100 pages: not for every answer
+                job.page_codes = (state, int(count(job.doc, job.result)))
+            out["page_codes_short"] = job.page_codes[1]
         return out
 
 
