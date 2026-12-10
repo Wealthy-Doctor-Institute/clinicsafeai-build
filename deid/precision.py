@@ -28,6 +28,8 @@ from __future__ import annotations
 import re
 from dataclasses import replace as _replace
 
+from contracts.tables import CLINICAL_HEADERS, normalize_header
+
 from .names import COMMON_WORDS, NAME_TYPES
 
 # -- clinical text that is not an identifier ---------------------------------------------------------
@@ -344,6 +346,20 @@ def everyday_word(text: str, start: int, end: int, entity: str) -> bool:
         return (not context.search(text[max(0, start - 60):start])
                 and all(w.lower() in WORD_NAMES or w.lower() in _EVERYDAY for w in _tokens(value)))
     return False
+
+
+def table_label(text: str, start: int, end: int, entity: str) -> bool:
+    """What a model reported is a column or row name of a clinical table, or a letterhead monogram,
+    not an identifier (D-45). Column names: the whole report is one such name ("Dose", "Temp",
+    "BP", "Result"; contracts.tables.CLINICAL_HEADERS). Monogram: two or three capital letters that
+    are the whole text of their block ("LR" in a logo), reported as a name; initials inside a
+    sentence are still asked about."""
+    value = text[start:end].strip()
+    if not value:
+        return False
+    if normalize_header(value) in CLINICAL_HEADERS and not any(ch.isdigit() for ch in value) and len(value.split()) <= 3:
+        return True
+    return entity in NAME_TYPES and bool(re.fullmatch(r"[A-Z]{2,3}", value)) and text.strip() == value
 
 
 def weak_common_word(text: str, start: int, end: int) -> bool:

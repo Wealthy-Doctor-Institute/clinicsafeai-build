@@ -3,7 +3,9 @@
 A page can hold text (a text layer), pictures (a scan, a photo, a stamp), shapes, or all of them:
 
 - text layer: one visible unit per text block, with the page number, the block position and one
-  box per character (`ContentUnit.char_boxes`, for the page download);
+  box per character (`ContentUnit.char_boxes`, for the page download). Blocks that line up in rows
+  and columns are the cells of a table: they carry `table`, `row` and `col`, so the engine reads
+  them by column (contract 0.7.0, D-45);
 - pictures, and shapes that are not plain lines or rectangles (text drawn as outlines, a drawn
   signature): their areas are read with OCR (documents/ocr.py, decision D-32). Each block of words
   read becomes a visible "picture" unit with its boxes. A word the text layer already has at the
@@ -14,7 +16,10 @@ A page can hold text (a text layer), pictures (a scan, a photo, a stamp), shapes
 - text that comes out as character codes (fonts without a character map): unsupported.
 
 Every page is listed in `CanonicalDocument.pages` with its picture areas: in a page download only
-the words read from them stay visible (documents/page_writer.py).
+the words read from them stay visible (documents/page_writer.py). Areas drawn as shapes (a logo,
+text drawn as outlines) are listed apart, as `Page.drawings` (contract 0.7.0): they are read the
+same way, but a shape holds nothing OCR does not read, so an empty one is neither warned about nor
+painted over.
 
 Values typed into form fields are visible units. Notes, link targets, properties, bookmarks, XMP
 metadata, signatures and form field names are hidden units. Attached files, scripts, XFA forms
@@ -149,15 +154,22 @@ class _Reader:
                 blocks.append((char_boxes_top(char_boxes), box.x0, text, char_boxes, self.position(box.bbox, height)))
                 if _CID.search(text):
                     self.inv.block(unreadable_text(number))
-        pictures = [self.position(i.bbox, height) for i in images] + _clusters(drawings)
-        if not blocks and not pictures and shapes >= MIN_SHAPES_FOR_OUTLINED_TEXT:
+        pictures = [self.position(i.bbox, height) for i in images]
+        shapes_drawn = _clusters(drawings)
+        if not blocks and not pictures and not shapes_drawn and shapes >= MIN_SHAPES_FOR_OUTLINED_TEXT:
             pictures = [(0.0, 0.0, width, height)]  # lines and boxes only: read the whole page
-        readings = self.read_pictures(number, pictures, blocks, bool(blocks), width, height, images, area)
-        for top, left, text, char_boxes, bbox, kind in sorted(
-                [(*b, "page_block") for b in blocks] + [(*r, "picture") for r in readings], key=lambda e: (e[0], e[1])):
-            self.inv.add(text, Locator(kind, page=number, bbox=bbox), char_boxes=tuple(char_boxes))
+        if not blocks and shapes_drawn and not pictures:
+            pictures, shapes_drawn = pictures + shapes_drawn, []   # no text layer: the drawing is the page
+        readings = self.read_pictures(number, pictures + shapes_drawn, blocks, bool(blocks), width, height, images,
+                                      area, len(pictures))
+        cells = _table_cells(blocks)
+        entries = [(*b, "page_block", cells.get(i)) for i, b in enumerate(blocks)] + [(*r, "picture", None) for r in readings]
+        for top, left, text, char_boxes, bbox, kind, cell in sorted(entries, key=lambda e: (e[0], e[1])):
+            table, row, col = cell if cell else (None, None, None)
+            self.inv.add(text, Locator(kind, page=number, bbox=bbox, table=table, row=row, col=col),
+                         char_boxes=tuple(char_boxes))
         self.annotations(number, annotations, height)
-        self.page_list.append(Page(number, round(width, 2), round(height, 2), tuple(pictures)))
+        self.page_list.append(Page(number, round(width, 2), round(height, 2), tuple(pictures), tuple(shapes_drawn)))
 
     def characters(self, box, height: float) -> tuple[str, list]:
         """The text of a block and one box per character (None between lines and words)."""
@@ -177,14 +189,19 @@ class _Reader:
         return text[start:end], char_boxes[start:end]
 
     def read_pictures(self, number: int, pictures: list, blocks: list, has_text: bool, width: float,
-                      height: float, images: list, area: float) -> list:
-        """OCR of the picture areas of one page (the whole page when it has no text layer).
+                      height: float, images: list, area: float, real: int | None = None) -> list:
+        """OCR of the picture areas of one page (the whole page when it has no text layer). The
+        first `real` areas are pictures, the rest shapes: only an empty picture is reported.
         Returns (top, left, text, char boxes, bbox) for each block of words read."""
-        readable = [p for p in pictures if p[2] - p[0] >= MIN_READABLE_POINTS and p[3] - p[1] >= MIN_READABLE_POINTS]
+        real = len(pictures) if real is None else real
+        readable = [(p, i < real) for i, p in enumerate(pictures)
+                    if p[2] - p[0] >= MIN_READABLE_POINTS and p[3] - p[1] >= MIN_READABLE_POINTS]
         if not has_text and pictures:
-            readable = [(0.0, 0.0, width, height)]   # a scan: read the page as it looks
+            readable = [((0.0, 0.0, width, height), True)]   # a scan: read the page as it looks
         if not readable:
             return []
+        if not any(is_picture for _, is_picture in readable) and not ocr.available():
+            return []                                          # shapes only, and nothing to read them with
         if not ocr.available():
             if not has_text:
                 self.inv.block(scanned_page(number))
@@ -205,7 +222,7 @@ class _Reader:
         scale = OCR_DPI / 72.0
         layer = _layer_words(blocks)
         found, dropped, empty = [], 0, False
-        for left, top, right, bottom in readable:
+        for (left, top, right, bottom), is_picture in readable:
             crop = picture.crop((int(left * scale), int(top * scale), int(right * scale) + 1, int(bottom * scale) + 1))
             try:
                 words = ocr.read_words(crop)
@@ -219,7 +236,7 @@ class _Reader:
             words = [w for w in words if not _typed_already(w, 1 / scale, offset, layer)]
             readings, left_out = ocr.blocks(words, 1 / scale, offset)
             dropped += left_out
-            empty = empty or not readings
+            empty = empty or (is_picture and not readings)
             found += [(r.box[1], r.box[0], r.text, r.char_boxes, r.box) for r in readings]
         if dropped:
             self.unclear_pages.append(number)
@@ -477,3 +494,66 @@ def _typed_already(word: ocr.Word, scale: float, offset: tuple[float, float], la
         if other == text and left - pad <= cx <= right + pad and top - pad <= cy <= bottom + pad:
             return True
     return False
+
+
+ROW_SLACK = 2.5                         # points: blocks this close in height are on one row
+MAX_ROW_GAP = 3.0                       # rows of one table: at most this many line heights apart
+
+
+def _table_cells(blocks: list) -> dict[int, tuple[int, int, int]]:
+    """Blocks that line up in rows and columns: block index -> (table, row, col), tables numbered
+    from 0 on the page. A table has two or more rows of two or more one-line blocks each, and every
+    block of a row starts within a column the first row started (D-45)."""
+    single = [i for i, b in enumerate(blocks) if "\n" not in b[2] and b[2].strip()]
+    single.sort(key=lambda i: (blocks[i][4][1], blocks[i][4][0]))
+    rows: list[list[int]] = []
+    for i in single:
+        top = blocks[i][4][1]
+        if rows and abs(blocks[rows[-1][0]][4][1] - top) <= ROW_SLACK:
+            rows[-1].append(i)
+        else:
+            rows.append([i])
+    rows = [sorted(r, key=lambda i: blocks[i][4][0]) for r in rows if len(r) >= 2]
+    found: dict[int, tuple[int, int, int]] = {}
+    table, run = 0, []
+
+    def close(run: list[list[int]]) -> None:
+        nonlocal table
+        if len(run) >= 2:
+            for r, row in enumerate(run):
+                for i, c in row:
+                    found[i] = (table, r, c)
+            table += 1
+
+    starts: list[float] = []
+    for row in rows:
+        mapped = _columns(row, blocks, starts) if run else None
+        line = max(blocks[i][4][3] - blocks[i][4][1] for i in row)
+        previous_bottom = max(blocks[i][4][3] for i, _ in run[-1]) if run else None
+        near = previous_bottom is not None and blocks[row[0]][4][1] - previous_bottom <= MAX_ROW_GAP * line
+        if run and mapped is not None and near:
+            run.append(mapped)
+            continue
+        close(run)
+        starts = [blocks[i][4][0] for i in row]
+        run = [[(i, c) for c, i in enumerate(row)]]
+    close(run)
+    return found
+
+
+def _columns(row: list[int], blocks: list, starts: list[float]) -> list[tuple[int, int]] | None:
+    """The column of each block of a row, from the left edges of the table's first row; None when
+    a block starts outside every column or two blocks fall in one column."""
+    out, used = [], set()
+    for i in row:
+        left = blocks[i][4][0]
+        col = max((c for c, x in enumerate(starts) if x - 6 <= left), default=None)
+        if col is None or col in used:
+            return None
+        nxt = starts[col + 1] if col + 1 < len(starts) else None
+        if nxt is not None and left >= nxt - 1:
+            return None
+        used.add(col)
+        out.append((i, col))
+    return out
+

@@ -22,16 +22,26 @@ import time
 from dataclasses import dataclass, field
 from datetime import date
 
-from contracts import CATEGORIES, CanonicalDocument, DocumentResult, Finding
+from contracts import CATEGORIES, CanonicalDocument, ContentUnit, DocumentResult, Finding
+from contracts.tables import find_header_row, known_header, label_like, measure_like
 
 from . import __version__
-from .columns import SCAN, SKIP, WHOLE, ColumnPlan, plan_columns, split_csv_cells
+from .columns import CLINICAL, SCAN, SKIP, WHOLE, ColumnPlan, header_plan, plan_columns, split_csv_cells
 from .models import records as model_records
-from .release import release_gate
-from .names import (NAME_TYPES, NameIndex, alias_context, initials_of, labelled_context, name_key, promotable,
-                    relative_context, written_like_a_name)
+from .names import (
+    NAME_TYPES,
+    NameIndex,
+    alias_context,
+    initials_of,
+    labelled_context,
+    name_key,
+    promotable,
+    relative_context,
+    written_like_a_name,
+)
 from .pipeline import DeidConfig, Deidentifier, _trim, normalize_text
 from .recognizers import _STATE_ABBR
+from .release import release_gate
 from .taxonomy import CLINICAL_TERMS, PAYER_NAMES, RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
 from .vault import InMemoryTokenVault
 
@@ -70,11 +80,6 @@ def _label_text(text: str) -> bool:
 
 
 _TABLE_CELLS = ("csv_cell", "xlsx_cell")      # a CSV file, or a sheet of a workbook (contract 0.3.0)
-
-
-def _column_label(unit) -> bool:
-    loc = unit.locator
-    return loc.kind in _TABLE_CELLS and loc.row == 0 and _label_text(unit.text)
 
 
 def _column(loc) -> tuple[int, int] | None:
@@ -149,6 +154,14 @@ class _Job:
     plans: dict[tuple[int, int], ColumnPlan] = field(default_factory=dict)  # (sheet, column) -> plan (deid/columns.py)
     header: dict[int, list[str]] = field(default_factory=dict)  # sheet -> header row; a CSV file is sheet 0
     table_source: bool = False                                  # a CSV file or a workbook
+    header_row: dict[int, int] = field(default_factory=dict)    # sheet -> row of its header (a title may be above)
+    # Tables in Word files and on PDF pages (D-45): the plan of each value cell, and the column and
+    # row names that are left as written.
+    cell_plans: dict[str, ColumnPlan] = field(default_factory=dict)   # unit_id -> plan
+    labels: set[str] = field(default_factory=set)               # unit ids of known column or row names
+    # Text left as written by a table plan: known column names and measurements in clinical
+    # columns. Permitted where it appears whole in the download re-scan (D-45).
+    left: set[str] = field(default_factory=set)
     skipped: set[str] = field(default_factory=set)              # units in skipped columns: not detected or verified
     # Second-check results of the current pass by (rendered text, protected ranges).
     verified: dict[tuple, list[dict]] = field(default_factory=dict)
@@ -213,6 +226,7 @@ class ClinicPrivacyEngine:
             job.table_source = True
             self._plan_columns(job, doc)
             detected = self._confirm_skips(job)
+        self._plan_cell_tables(job, doc)
         for unit in doc.units:
             u = job.units[unit.unit_id]
             if deadline is not None and time.monotonic() >= deadline:
@@ -232,8 +246,14 @@ class ClinicPrivacyEngine:
             if plan is not None and plan.action == SKIP:
                 job.skipped.add(unit.unit_id)
                 continue
-            if _column_label(unit):
+            if plan is not None and plan.action == CLINICAL and plan.allows(u.text):
+                job.skipped.add(unit.unit_id)       # a measurement in a clinical column (D-45)
+                job.left.add(u.text.strip())
+                continue
+            if self._column_label(job, unit):
                 job.skipped.add(unit.unit_id)       # a column name: neither detected nor checked again
+                if known_header(u.text):
+                    job.left.add(u.text.strip())
                 continue
             try:
                 if u.text not in detected:
@@ -259,26 +279,88 @@ class ClinicPrivacyEngine:
 
     @staticmethod
     def _plan_columns(job: _Job, doc: CanonicalDocument) -> None:
-        """One plan per column of each table: the CSV file, or each sheet of a workbook."""
-        header: dict[int, dict[int, str]] = {}
-        columns: dict[int, dict[int, list[str]]] = {}
-        schema: dict[int, dict[int, str | None]] = {}
+        """One plan per column of each table: the CSV file, or each sheet of a workbook. The header
+        is the first row that reads as one (`contracts.tables.find_header_row`); a sheet often has
+        a title row above it (D-45). Without such a row the first row is taken, as before."""
+        cells: dict[int, dict[int, dict[int, ContentUnit]]] = {}
         for unit in doc.units:
             key = _column(unit.locator)
             if key is None or unit.hidden:
                 continue
             table, col = key
-            if unit.locator.row == 0:
-                header.setdefault(table, {})[col] = unit.text
-                continue
-            columns.setdefault(table, {}).setdefault(col, []).append(unit.text)
-            if unit.column_category:
-                schema.setdefault(table, {})[col] = unit.column_category
-        for table in sorted(set(header) | set(columns)):
-            names, values = header.get(table, {}), columns.get(table, {})
+            cells.setdefault(table, {}).setdefault(unit.locator.row or 0, {})[col] = unit
+        for table, rows in sorted(cells.items()):
+            texts = {r: {c: u.text for c, u in row.items()} for r, row in rows.items()}
+            found = find_header_row(texts)
+            first = found if found is not None else min(rows)
+            job.header_row[table] = first
+            names = texts.get(first, {})
+            values: dict[int, list[str]] = {}
+            schema: dict[int, str | None] = {}
+            for r, row in rows.items():
+                if r <= first:
+                    continue
+                for c, unit in row.items():
+                    values.setdefault(c, []).append(unit.text)
+                    if unit.column_category:
+                        schema[c] = unit.column_category
             job.header[table] = [names.get(c, "") for c in range(max([*names, *values], default=-1) + 1)]
-            for col, plan in plan_columns(job.header[table], values, schema.get(table, {})).items():
+            for col, plan in plan_columns(job.header[table], values, schema).items():
                 job.plans[(table, col)] = plan
+
+    @staticmethod
+    def _plan_cell_tables(job: _Job, doc: CanonicalDocument) -> None:
+        """Tables in Word files and tables found on PDF pages (D-45). A table with a header row
+        gets one plan per column, as a sheet does. A table without one whose first column holds
+        labels ("MRN", "Weight") is read row by row: each label plans the cells to its right."""
+        tables: dict[tuple, dict[int, dict[int, ContentUnit]]] = {}
+        for unit in doc.units:
+            loc = unit.locator
+            if unit.hidden or loc.kind not in ("docx_part", "page_block") or None in (loc.table, loc.row, loc.col):
+                continue
+            key = (loc.kind, loc.part, loc.page, loc.table)
+            tables.setdefault(key, {}).setdefault(loc.row, {})[loc.col] = unit
+        for rows in tables.values():
+            texts = {r: {c: u.text for c, u in row.items()} for r, row in rows.items()}
+            header = find_header_row(texts)
+            if header is not None:
+                names = texts[header]
+                width = max([c for row in rows.values() for c in row], default=-1) + 1
+                values = {c: [t for r, row in texts.items() if r > header for cc, t in row.items() if cc == c]
+                          for c in range(width)}
+                plans = plan_columns([names.get(c, "") for c in range(width)], values, {})
+                for r, row in rows.items():
+                    for c, unit in row.items():
+                        if r == header:
+                            if known_header(unit.text) or _label_text(unit.text):
+                                job.labels.add(unit.unit_id)
+                        elif r > header and plans.get(c) is not None and plans[c].action != SCAN:
+                            job.cell_plans[unit.unit_id] = plans[c]
+                continue
+            for row in rows.values():                # label | value rows
+                if len(row) < 2:
+                    continue
+                first = min(row)
+                label = row[first].text
+                if not (label_like(label) and (known_header(label) or _label_text(label))):
+                    continue
+                job.labels.add(row[first].unit_id)
+                others = [u for c, u in row.items() if c != first]
+                plan = header_plan(label, [u.text for u in others])
+                for unit in others if plan is not None else []:
+                    job.cell_plans[unit.unit_id] = plan
+
+    def _column_label(self, job: _Job, unit) -> bool:
+        """A column or row name that is left as written: a cell of the header row of a CSV file or
+        sheet that reads as a label, or a known label in a Word or PDF table."""
+        if unit.unit_id in job.labels:
+            return True
+        loc = unit.locator
+        if loc.kind not in _TABLE_CELLS:
+            return False
+        key = _column(loc)
+        first = job.header_row.get(key[0], 0) if key else 0
+        return loc.row == first and (_label_text(unit.text) or (label_like(unit.text) and known_header(unit.text)))
 
     def _confirm_skips(self, job: _Job) -> dict[str, tuple]:
         """An operational column (status, payer, bucket) is skipped only while every one of its
@@ -311,10 +393,18 @@ class ClinicPrivacyEngine:
 
     @staticmethod
     def _plan(job: _Job, unit) -> ColumnPlan | None:
+        if unit.unit_id in job.cell_plans:
+            return job.cell_plans[unit.unit_id]
         key = _column(unit.locator)
-        if not job.plans or key is None or not unit.locator.row or unit.hidden:
+        if not job.plans or key is None or unit.hidden or (unit.locator.row or 0) <= job.header_row.get(key[0], 0):
             return None
         return job.plans.get(key)
+
+    def left_as_written(self, job_id: str) -> list[str]:
+        """Column names and clinical measurements a table plan left as written (D-45), longest
+        first. The download re-scan permits them where they appear whole. In memory only."""
+        job = self._jobs.get(job_id)
+        return sorted(job.left, key=len, reverse=True) if job is not None else []
 
     def column_plans(self, job_id: str) -> list[dict]:
         """The decision for each column, for the report and the decision log (no cell values). A
@@ -416,7 +506,8 @@ class ClinicPrivacyEngine:
             raise ValueError("export is not valid UTF-8") from exc
         text, _, index_map = normalize_text(text)
         protected = [m.span() for m in _PLACEHOLDER.finditer(text)]
-        for value in self._kept_values(result):
+        left = self.left_as_written(job_id) if job_id else []
+        for value in self._kept_values(result) + [v for v in left if measure_like(v) or known_header(v)]:
             pattern = re.compile(r"(?<![\w])" + re.escape(value) + r"(?![\w])")
             protected.extend(m.span() for m in pattern.finditer(text))
         protected.sort()
@@ -463,7 +554,8 @@ class ClinicPrivacyEngine:
         true/false, one of the column's values); any other cell, and every cell of a scanned column,
         is checked as before. Identical cells are checked once. Offsets are those of the text."""
         rows = split_csv_cells(text)
-        header = [text[a:b] for a, b in rows[0]] if rows else []
+        first = job.header_row.get(table, 0)
+        header = [text[a:b] for a, b in rows[first]] if len(rows) > first else []
         planned = job.header.get(table, [])
         # Rows keep their own width, so the header may be shorter than the widest row; the columns
         # it leaves out have no name in the source either.
@@ -474,10 +566,10 @@ class ClinicPrivacyEngine:
         for r, row in enumerate(rows):
             for c, (start, end) in enumerate(row):
                 cell = text[start:end]
-                plan = job.plans.get((table, c)) if r else None
-                if plan is not None and plan.action == SKIP and plan.allows(cell):
+                plan = job.plans.get((table, c)) if r > first else None
+                if plan is not None and plan.action in (SKIP, CLINICAL) and plan.allows(cell):
                     continue
-                if r == 0 and _label_text(cell):
+                if r == first and (_label_text(cell) or (label_like(cell) and known_header(cell))):
                     continue                        # a column name, as in the source header
 
                 inside = [(a - start, b - start) for a, b in protected if start <= a and b <= end]

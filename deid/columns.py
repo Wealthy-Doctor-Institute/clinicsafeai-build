@@ -16,6 +16,10 @@ addresses, an aging bucket "120+" as an age over 89, which then hid every date i
   The engine checks each distinct operational value once before it trusts the column
   (`ClinicPrivacyEngine._confirm_skips`). Every skipped value must keep that shape in the
   download, or the download re-scan checks it like any other text.
+- ``clinical``: the header names clinical values (vital signs, lab results, doses; D-45). A cell
+  with the shape of a measurement ("128/82", "7.4", "15 mg weekly") is left as written and is not
+  sent to the models, which read such numbers as ZIP codes and record numbers when they see a cell
+  alone; any other cell of the column is detected as free text.
 - ``scan``: everything else, detected as before. Identical cells are detected once.
 
 Columns that the adapter already classified from the header (`ContentUnit.column_category`)
@@ -27,7 +31,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-SCAN, SKIP, WHOLE = "scan", "skip", "whole"
+from contracts.tables import AMBIGUOUS_NAME_HEADERS, clinical_header, header_category, looks_like_names, measure_like
+
+SCAN, SKIP, WHOLE, CLINICAL = "scan", "skip", "whole", "clinical"
 
 _BOOLEAN = frozenset({"true", "false", "yes", "no", "y", "n", "t", "f"})
 _NUMBER = re.compile(r"[-+]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?|[-+]?\$?\.\d+")
@@ -74,6 +80,8 @@ class ColumnPlan:
             return bool(_NUMBER.fullmatch(text))
         if self.shape == "values":
             return text in self.values
+        if self.shape == "measure":
+            return measure_like(text)
         return False
 
 
@@ -127,14 +135,35 @@ def _is_measure(key: str, filled: list[str]) -> bool:
 
 def plan_columns(header: list[str], columns: dict[int, list[str]],
                  schema: dict[int, str | None]) -> dict[int, ColumnPlan]:
-    """Plans for every column. A column with a header rule (`schema[col]` is a category) keeps it."""
+    """Plans for every column. A column with a header rule (`schema[col]` is a category) keeps it;
+    so does a column whose header the shared vocabulary names (`contracts.tables`, D-45)."""
     plans: dict[int, ColumnPlan] = {}
     for col, values in columns.items():
         if schema.get(col):
             plans[col] = ColumnPlan(WHOLE, "header", category=schema[col])
             continue
-        plans[col] = plan_column(header[col] if col < len(header) else "", values)
+        name = header[col] if col < len(header) else ""
+        named = header_plan(name, values)
+        if named is not None and named.action == WHOLE:
+            plans[col] = named                  # an identifier column: never weakened
+            continue
+        plan = plan_column(name, values)
+        plans[col] = named if named is not None and plan.action == SCAN else plan
     return plans
+
+
+def header_plan(name: str, values: list[str]) -> ColumnPlan | None:
+    """The plan a column header gives on its own: an identifier column replaced whole, or a
+    clinical column whose measurements are kept (D-45). None when the header says neither.
+    "Name" alone is a person only when the values look like people's names: in a medication or
+    test table it is the drug or the test."""
+    category = header_category(name)
+    key = normalize_header(name)
+    if category and (key not in AMBIGUOUS_NAME_HEADERS or looks_like_names(values)):
+        return ColumnPlan(WHOLE, "header", category=category)
+    if clinical_header(name):
+        return ColumnPlan(CLINICAL, "clinical_values", shape="measure")
+    return None
 
 
 def split_csv_cells(text: str) -> list[list[tuple[int, int]]]:

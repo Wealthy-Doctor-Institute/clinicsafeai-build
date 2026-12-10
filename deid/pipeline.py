@@ -35,7 +35,7 @@ from spacy.lang.en.stop_words import STOP_WORDS
 
 from .models import verify_spacy
 from .names import COMMON_WORDS, NameIndex, promotable, relative_context
-from .precision import (clinical_ranges, everyday_word, identifying_details, inside, second_look, trim_name,
+from .precision import (clinical_ranges, everyday_word, identifying_details, inside, second_look, table_label, trim_name,
                         weak_common_word)
 from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer
 from .release import release_gate
@@ -552,6 +552,8 @@ class Deidentifier:
                 s, e = trim_name(text, s, e)      # "Iris coloboma" -> "Iris"
             if e <= s or inside(clinical, s, e, text):
                 continue
+            if eng != "rules" and table_label(text, s, e, ent):
+                continue                  # "Dose", "Temp", a logo monogram (D-45)
             ent = retype(ent, text[s:e])
             span = Span(s, e, ent, float(r.score), {eng}, {eng: float(r.score)})
             if _plausible(ent, text[s:e]) or _relative_first_name(text, s, e, ent):
@@ -654,7 +656,7 @@ class Deidentifier:
                 continue                  # the same allow list as detection (clinical abbreviations)
             if not _plausible(ent, outside.strip(), allow_lower=ent in _NAME_TYPES):
                 continue
-            if everyday_word(output, s, e, ent) or (ent in _NAME_TYPES and r.score < self.config.threshold
+            if everyday_word(output, s, e, ent) or table_label(output, s, e, ent) or (ent in _NAME_TYPES and r.score < self.config.threshold
                                                     and weak_common_word(output, s, e)):
                 continue                  # "insurance", a pet's name: the same second look as detection
             if ent == "AGE" and (m := re.search(r"\d+", frag)) and int(m.group()) <= 89:
