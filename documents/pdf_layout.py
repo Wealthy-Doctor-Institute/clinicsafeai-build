@@ -363,11 +363,12 @@ class _Item:
     line, with the box it had in the source. `picture`: read from a picture, so its pixels are on
     the page and it is written invisibly while it keeps its place."""
 
-    __slots__ = ("box", "runs", "code", "style", "picture")
+    __slots__ = ("box", "runs", "code", "style", "picture", "band")
 
     def __init__(self, box, runs: list | None = None, code: str = "", style: tuple | None = None,
-                 picture: bool = False) -> None:
+                 picture: bool = False, band: bool = True) -> None:
         self.box, self.runs, self.code, self.style, self.picture = box, runs or [], code, style, picture
+        self.band = band
 
 
 class _Plan:
@@ -424,17 +425,18 @@ class _Plan:
                     else:
                         items.append(_Item(box, runs=self.runs(boxes, style, text, start, i, j)))
                 continue
-            _, text, start, end, _ = piece
+            _, text, start, end, finding = piece
             lines = _line_boxes(boxes, start, max(end, start + 1))
             if not text or not lines or _covered(lines[0], self.areas):
                 continue
             if picture:
-                items.append(_Item(lines[0], code=drawable(text), style=self.read_style(lines[0]), picture=True))
+                items.append(_Item(lines[0], code=drawable(text), style=self.read_style(lines[0]), picture=True,
+                                   band=banded(finding)))
                 continue
             first = next(k for k in range(start, len(boxes)) if boxes[k] is not None)
             if not style[first][4]:
                 raise LayoutError("rotated text")
-            items.append(_Item(lines[0], code=drawable(text), style=style[first]))
+            items.append(_Item(lines[0], code=drawable(text), style=style[first], band=banded(finding)))
         if picture:
             self.pool.extend(items)          # text recognition cuts a line into blocks: laid out by row (`finish`)
             return
@@ -517,8 +519,10 @@ class _Plan:
                 s = item.style
                 font = standard_font(s[0])
                 line = (item.box[3] - item.box[1]) * self.factor
-                self.ops.append(("rect", x - 0.6, s[3][1] - 0.24 * line, width + 1.2, line * 1.02, COVER))
-                self.ops.append(("text", item.code, font, size, x, s[3][1], width / measure(item.code, font, size), (0, 0, 0), True))
+                if item.band:
+                    self.ops.append(("rect", x - 0.6, s[3][1] - 0.24 * line, width + 1.2, line * 1.02, COVER))
+                color = (0, 0, 0) if item.band else s[2]
+                self.ops.append(("text", item.code, font, size, x, s[3][1], width / measure(item.code, font, size), color, True))
                 self.ops.append(("text", " ", font, size, x + width, s[3][1], 1.0, (0, 0, 0), False))
                 continue
             shift = x - item.box[0] * self.factor
@@ -559,6 +563,22 @@ class _Plan:
             else:
                 delta += max(0.0, x + width + space - (following.box[0] * self.factor + delta))
         return out, end
+
+
+_CODE_SHAPE = re.compile(r"\[[A-Z_]+(?:-[0-9A-Z]{6})?\]")
+
+
+def banded(finding) -> bool:
+    """Whether a replacement is drawn on a grey band: a code, a shortened date or ZIP code, an
+    age over 89. A detail Safe Harbor lets stay (a state, an age under 90) and the reviewer's own
+    wording are drawn as text of the page."""
+    replacement = getattr(finding, "replacement", "") or ""
+    category = getattr(finding, "category", "")
+    if category == "WORDING":
+        return False
+    if _CODE_SHAPE.fullmatch(replacement) or category in ("DATE", "ZIP"):
+        return True
+    return category == "AGE" and "+" in replacement
 
 
 def measure(text: str, font: str, size: float) -> float:
