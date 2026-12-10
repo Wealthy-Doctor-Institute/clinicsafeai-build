@@ -147,8 +147,19 @@ class _Reader:
                     shapes += 1
                     if not isinstance(item, (LTLine, LTRect)):
                         drawings.append(self.position(item.bbox, height))
-        blocks = []                                  # (top, left, text, char boxes, bbox)
+        level, turned = [], []
         for box in boxes:
+            chars = [c for line in box for c in (line if hasattr(line, "__iter__") else [line]) if isinstance(c, LTChar)]
+            if chars and 2 * sum(_is_turned(c) for c in chars) > len(chars):
+                turned += chars                      # read again in lines along its own direction
+            else:
+                level.append(box)
+        blocks = []                                  # (top, left, text, char boxes, bbox)
+        for text, char_boxes, bbox in _turned_blocks(turned, lambda b: self.position(b, height)):
+            blocks.append((char_boxes_top(char_boxes), bbox[0], text, char_boxes, bbox))
+            if _CID.search(text):
+                self.inv.block(unreadable_text(number))
+        for box in level:
             text, char_boxes = self.characters(box, height)
             if text:
                 blocks.append((char_boxes_top(char_boxes), box.x0, text, char_boxes, self.position(box.bbox, height)))
@@ -447,6 +458,89 @@ class PdfAdapter:
         if reader.unclear_pages:
             inv.warn(pictures_not_read_clearly(reader.unclear_pages))
         inv.pages = reader.page_list
+
+
+TURNED = 0.985                         # cos 10 degrees: a character turned further than this is not level
+
+
+def _direction(ch) -> tuple[float, float]:
+    a, b = float(ch.matrix[0]), float(ch.matrix[1])
+    norm = (a * a + b * b) ** 0.5 or 1.0
+    return a / norm, b / norm
+
+
+def _is_turned(ch) -> bool:
+    """A character not written left to right on a level line: on a page shown turned, in a block
+    turned by its own matrix, or upside down."""
+    return _direction(ch)[0] < TURNED
+
+
+def _turned_blocks(chars: list, position) -> list[tuple[str, list, tuple]]:
+    """Characters of turned text in blocks of lines along their own direction (pdfminer.six lays
+    turned text out one character per line). Returns (text, one box per character, bbox) per
+    block, boxes from `position(pdf bbox)`; None for a space or line break added between words or
+    lines. Lines follow each other up the glyphs' own "up"; a gap of more than two lines starts a
+    new block."""
+    groups: dict[int, list] = {}
+    for ch in chars:
+        u = _direction(ch)
+        angle = round(_degrees(u) / 5.0) * 5 % 360
+        groups.setdefault(angle, []).append(ch)
+    out = []
+    for group in groups.values():
+        u = _direction(group[0])
+        up = (-u[1], u[0])
+
+        def across(ch) -> float:                 # the type's size: the box's extent across the line
+            x0, y0, x1, y1 = ch.bbox
+            return abs(up[0]) * (x1 - x0) + abs(up[1]) * (y1 - y0)
+
+        def along(ch) -> float:                  # its advance: the box's extent along the line
+            x0, y0, x1, y1 = ch.bbox
+            return abs(u[0]) * (x1 - x0) + abs(u[1]) * (y1 - y0)
+
+        placed = sorted(((ch.matrix[4] * up[0] + ch.matrix[5] * up[1], ch.matrix[4] * u[0] + ch.matrix[5] * u[1], ch)
+                         for ch in group), key=lambda t: (-t[0], t[1]))
+        lines: list[list] = []
+        for level, pos, ch in placed:
+            if lines and lines[-1][0][0] - level <= 0.5 * across(ch):
+                lines[-1].append((level, pos, ch))
+            else:
+                lines.append([(level, pos, ch)])
+        blocks: list[list[list]] = []
+        for line in lines:
+            line.sort(key=lambda t: t[1])
+            size = max(across(t[2]) for t in line)
+            if blocks and blocks[-1][-1][0][0] - line[0][0] <= 2.0 * size:
+                blocks[-1].append(line)
+            else:
+                blocks.append([line])
+        for block in blocks:
+            text, boxes = "", []
+            for n, line in enumerate(block):
+                if n:
+                    text, boxes = text + "\n", boxes + [None]
+                end = None
+                for _, pos, ch in line:
+                    if end is not None and pos - end > 0.25 * across(ch):
+                        text, boxes = text + " ", boxes + [None]
+                    piece = ch.get_text()
+                    text += piece
+                    boxes += [position(ch.bbox)] * len(piece)
+                    end = pos + along(ch)
+            start, stop = len(text) - len(text.lstrip()), len(text.rstrip())
+            text, boxes = text[start:stop], boxes[start:stop]
+            drawn = [b for b in boxes if b]
+            if text and drawn:
+                bbox = (min(b[0] for b in drawn), min(b[1] for b in drawn), max(b[2] for b in drawn), max(b[3] for b in drawn))
+                out.append((text, boxes, bbox))
+    return out
+
+
+def _degrees(u: tuple[float, float]) -> float:
+    import math
+
+    return math.degrees(math.atan2(u[1], u[0]))
 
 
 def char_boxes_top(char_boxes: list) -> float:

@@ -22,9 +22,10 @@ attached file or script. Its text is the redacted text and nothing else, so the 
 and Restore names read the codes exactly (`text_layer`, documents/restore.py). A few signs the
 built-in fonts lack are written in their usual plain form (PLAIN_SIGNS: "≥" as ">=").
 
-Text the built-in fonts cannot show, rotated text or pages, a page whose text cannot all be removed
-or that mixes visible and invisible text in one block raise LayoutError; the page writer then makes
-the picture download (D-32).
+A page shown turned (/Rotate) is written as it is shown. Text the built-in fonts cannot show, text
+turned on the page as it is shown, a page whose text cannot all be removed or a block that mixes
+visible and invisible text raise LayoutError; the page writer then makes the picture download
+(D-32).
 """
 
 from __future__ import annotations
@@ -238,19 +239,19 @@ def _strip(page_raw, form=None, invisible: list | None = None) -> None:
 
 
 def textless(source: bytes, number: int, dpi: float = OUTPUT_DPI, strict: bool = True):
-    """(picture of page `number` without any of its text at `dpi`, page width and height in points,
-    boxes of the page's invisible text from the top-left corner). With `strict`, raises LayoutError
-    for a rotated page or text left after removal (checked by reading the page's text)."""
+    """(picture of page `number` as it is shown, without any of its text, at `dpi`; its width and
+    height in points as shown; boxes of the page's invisible text from the top-left corner). With
+    `strict`, raises LayoutError for text left after removal (checked by reading the page's text)."""
     import pypdfium2 as pdfium
 
     with pages._PDFIUM:
         pdf = pdfium.PdfDocument(source)
         try:
             page = pdf[number - 1]
-            if strict and page.get_rotation() % 360:
-                raise LayoutError("a rotated page")
+            turn = page.get_rotation() % 360
             page.set_cropbox(*page.get_mediabox())
-            width, height = page.get_size()
+            x0, y0, x1, y1 = page.get_mediabox()
+            width, height = (y1 - y0, x1 - x0) if turn in (90, 270) else (x1 - x0, y1 - y0)
             if width * height * (dpi / 72.0) ** 2 > pages.MAX_PIXELS:
                 raise pages.PictureTooLarge
             invisible: list = []
@@ -269,11 +270,28 @@ def textless(source: bytes, number: int, dpi: float = OUTPUT_DPI, strict: bool =
                 if left.strip():
                     raise LayoutError("text is left on the page")
             bitmap = page.render(scale=dpi / 72.0, draw_annots=False, may_draw_forms=False)
-            x0, _, _, y1 = page.get_mediabox()
-            boxes = [(left - x0, y1 - top, right - x0, y1 - bottom) for left, bottom, right, top in invisible]
+            boxes = [_shown((x0, y0, x1, y1), turn, box) for box in invisible]
             return bitmap.to_pil().convert("RGB"), float(width), float(height), boxes
         finally:
             pdf.close()
+
+
+def _shown(media, turn: int, box) -> tuple[float, float, float, float]:
+    """A box in the page's own space (left, bottom, right, top) as it is shown, from the top-left
+    corner, on a page turned `turn` degrees clockwise, as pdfminer.six places the text."""
+    x0, y0, x1, y1 = media
+
+    def point(x: float, y: float) -> tuple[float, float]:
+        if turn == 90:
+            return y - y0, x - x0
+        if turn == 180:
+            return x1 - x, y - y0
+        if turn == 270:
+            return y1 - y, x1 - x
+        return x - x0, y1 - y
+
+    corners = [point(box[0], box[1]), point(box[2], box[3])]
+    return (min(c[0] for c in corners), min(c[1] for c in corners), max(c[0] for c in corners), max(c[1] for c in corners))
 
 
 # -- placing --------------------------------------------------------------------------------------------
