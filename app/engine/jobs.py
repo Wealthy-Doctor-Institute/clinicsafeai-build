@@ -35,6 +35,9 @@ class Job:
     areas: list[CoveredArea] = field(default_factory=list)   # covered by the reviewer, in page downloads
     # (state of the findings, codes a page download shows by type only): counted again only after a decision
     page_codes: tuple[int, int] | None = None
+    # Contract 0.8.0 (D-46): (done, total) while checked in the background; set to stop the check.
+    progress: tuple[int, int] | None = None
+    cancelled: bool = False
 
 
 class JobStore:

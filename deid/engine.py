@@ -19,10 +19,11 @@ import bisect
 import copy
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 
-from contracts import CATEGORIES, CanonicalDocument, ContentUnit, DocumentResult, Finding
+from contracts import CATEGORIES, CanonicalDocument, Cancelled, ContentUnit, DocumentResult, Finding, WordingRefused
 from contracts.tables import find_header_row, known_header, label_like, measure_like
 
 from . import __version__
@@ -165,6 +166,13 @@ class _Job:
     skipped: set[str] = field(default_factory=set)              # units in skipped columns: not detected or verified
     # Second-check results of the current pass by (rendered text, protected ranges).
     verified: dict[tuple, list[dict]] = field(default_factory=dict)
+    # Contract 0.8.0 (D-46): the type and state the check gave each item (for "reopen"), the
+    # reviewer's own wording by item, and the progress callback of a running check.
+    first: dict[str, tuple[str, str]] = field(default_factory=dict)
+    wording: dict[str, str] = field(default_factory=dict)
+    progress: Callable[[int, int], bool] | None = None
+    done: int = 0
+    total: int = 0
 
 
 def _unprotected_text(text: str, protected: list[tuple[int, int]]) -> bool:
@@ -192,6 +200,10 @@ def _subtract(span: tuple[int, int], taken: list[tuple[int, int]]) -> list[tuple
     return parts
 
 
+class EditCutsItem(ValueError):
+    """Typed wording that would cut through an item (contract 0.8.0, D-46)."""
+
+
 class ClinicPrivacyEngine:
     """Detection, transformation, verification and gate for one CanonicalDocument per job."""
 
@@ -209,12 +221,37 @@ class ClinicPrivacyEngine:
         self._jobs: dict[str, _Job] = {}
 
     # -- contracts.PrivacyEngine -------------------------------------------------------------
-    def process_document(self, doc: CanonicalDocument) -> DocumentResult:
+    def process_document(self, doc: CanonicalDocument,
+                         progress: Callable[[int, int], bool] | None = None) -> DocumentResult:
+        """Contract 0.8.0: `progress(done, total)` after each unit is detected and each is checked
+        again; when it returns False the check stops, nothing of it is kept, and Cancelled is
+        raised (D-46)."""
+        try:
+            return self._process(doc, progress)
+        except Cancelled:
+            self._jobs.pop(doc.job_id, None)
+            raise
+        finally:
+            job = self._jobs.get(doc.job_id)
+            if job is not None:
+                job.progress = None
+
+    def _tick(self, job: _Job) -> None:
+        if job.progress is None:
+            return
+        job.done = min(job.total, job.done + 1)
+        if job.progress(job.done, job.total) is False:
+            raise Cancelled()
+
+    def _process(self, doc: CanonicalDocument, progress) -> DocumentResult:
         job = _Job({})
         for unit in doc.units:
             text, _, index_map = normalize_text(unit.text)
             job.units[unit.unit_id] = _Unit(text, index_map)
+        job.progress, job.total = progress, 2 * len(doc.units)
         self._jobs[doc.job_id] = job
+        if progress is not None and progress(0, job.total) is False:
+            raise Cancelled()
         unreadable = len(doc.unsupported) + len(doc.validate())
         if unreadable:
             job.blocks["unsupported_content"] = unreadable
@@ -227,7 +264,9 @@ class ClinicPrivacyEngine:
             self._plan_columns(job, doc)
             detected = self._confirm_skips(job)
         self._plan_cell_tables(job, doc)
-        for unit in doc.units:
+        for n, unit in enumerate(doc.units):
+            if n:
+                self._tick(job)                     # the unit before this one is done
             u = job.units[unit.unit_id]
             if deadline is not None and time.monotonic() >= deadline:
                 job.blocks["timeout"] = 1
@@ -272,9 +311,15 @@ class ClinicPrivacyEngine:
                 findings.append(self._finding(job, unit.unit_id, item["start"], item["end"], item["entity"],
                                               item["score"], list(item["sources"]), "review",
                                               _REVIEW_REASON.get(item["kind"], "low_confidence")))
+        if doc.units:
+            self._tick(job)
+        job.done = len(doc.units)                  # the second half: each unit checked again
         self._link_names(job, findings)
         redacted: dict[str, str] = {}
         self._refresh(job, doc.job_id, findings, list(job.units), redacted)
+        if job.progress is not None:
+            job.done = job.total
+            job.progress(job.done, job.total)
         return self._result(job, doc.job_id, findings, redacted)
 
     @staticmethod
@@ -420,14 +465,16 @@ class ClinicPrivacyEngine:
 
     def apply_decision(self, result: DocumentResult, finding_id: str, action: str) -> DocumentResult:
         job = self._job(result.job_id)
-        if action not in ("remove", "keep", "undo"):
-            raise ValueError("action must be 'remove', 'keep' or 'undo'")
+        if action not in ("remove", "keep", "undo", "reopen"):
+            raise ValueError("action must be 'remove', 'keep', 'undo' or 'reopen'")
         findings = copy.deepcopy(result.findings)
         finding = next((f for f in findings if f.finding_id == finding_id), None)
         if finding is None or finding_id not in job.spans:
             raise ValueError(f"unknown finding {finding_id!r}")
         if action == "undo":
             return self._undo(job, result, findings, finding)
+        if action == "reopen":
+            return self._reopen(job, result, findings, finding)
         if finding.status not in _DECIDABLE:
             raise ValueError("only replaced words and review items can be hidden or shown")
         finding.status = "removed_by_user" if action == "remove" else "kept_by_user"
@@ -438,6 +485,98 @@ class ClinicPrivacyEngine:
         self._refresh(job, result.job_id, findings, changed, redacted)
         return self._result(job, result.job_id, findings, redacted)
 
+    def _reopen(self, job: _Job, result: DocumentResult, findings: list[Finding], finding: Finding) -> DocumentResult:
+        """Return a decided item to the type and state the check gave it (contract 0.8.0, D-46)."""
+        category, status = job.first.get(finding.finding_id, (finding.category, finding.status))
+        if status == "added_by_user" or finding.category == "WORDING":
+            raise ValueError("an item the reviewer added is taken back with undo")
+        old = finding.category
+        finding.category, finding.status = category, status
+        finding.safe_harbor_ref = CATEGORIES[category]
+        return self._changed(job, result, findings, finding, old)
+
+    def _changed(self, job: _Job, result: DocumentResult, findings: list[Finding], finding: Finding,
+                 old_category: str) -> DocumentResult:
+        """Work the file out again after an item's type or state changed."""
+        if old_category != finding.category:
+            job.canonical.pop(finding.finding_id, None)     # a full name belongs to a name type
+        redacted = dict(result.redacted_units)
+        names = old_category in NAME_TYPES or finding.category in NAME_TYPES
+        ages = "AGE" in (old_category, finding.category)
+        changed = [finding.unit_id]
+        if (names and self._link_names(job, findings)) or ages:
+            changed = list(job.units)
+        self._refresh(job, result.job_id, findings, changed, redacted)
+        return self._result(job, result.job_id, findings, redacted)
+
+    def retype_finding(self, result: DocumentResult, finding_id: str, category: str) -> DocumentResult:
+        """Give an item another type (contract 0.8.0, D-46): it gets the code of that type and is
+        replaced; it counts as decided by the reviewer."""
+        job = self._job(result.job_id)
+        if category not in CATEGORIES or category == "WORDING":
+            raise ValueError(f"unknown category {category!r}")
+        findings = copy.deepcopy(result.findings)
+        finding = next((f for f in findings if f.finding_id == finding_id), None)
+        if finding is None or finding_id not in job.spans or finding.category == "WORDING":
+            raise ValueError(f"unknown finding {finding_id!r}")
+        old = finding.category
+        finding.category, finding.safe_harbor_ref = category, CATEGORIES[category]
+        if finding.status != "added_by_user":
+            finding.status = "removed_by_user"
+        return self._changed(job, result, findings, finding, old)
+
+    def reword(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str, start: int, end: int,
+               text: str) -> DocumentResult:
+        """The reviewer's own wording in place of characters start..end of a unit (contract 0.8.0,
+        D-46). The span holds items whole or none; review items inside it are decided by the
+        wording. The typed text is checked first: WordingRefused names what it contains."""
+        job = self._job(result.job_id)
+        u = job.units.get(unit_id)
+        if u is None or u.failed:
+            raise ValueError(f"unknown unit {unit_id!r}")
+        if not 0 <= start < end <= u.index_map[-1] or len(text) > 2000:
+            raise ValueError("selection is outside the unit text")
+        kept = u.index_map[:-1]
+        ns, ne = bisect.bisect_left(kept, start), bisect.bisect_left(kept, end)
+        if ne <= ns:
+            raise ValueError("selection contains no text")
+        findings = copy.deepcopy(result.findings)
+        inside = []
+        for f in findings:
+            if f.unit_id != unit_id:
+                continue
+            a, b = job.spans[f.finding_id]
+            if a < ne and ns < b:
+                if not (ns <= a and b <= ne) or f.category == "WORDING":
+                    raise EditCutsItem("the wording cuts through an item")
+                inside.append(f)
+        found = self._identifier_in(text)
+        if found is not None:
+            raise WordingRefused(found)
+        for f in inside:
+            if f.status == "review":
+                f.status = "removed_by_user"        # the reviewer's words take its place
+        edit = self._finding(job, unit_id, ns, ne, "WORDING", 1.0, ["reviewer"], "added_by_user")
+        job.wording[edit.finding_id] = text
+        findings.append(edit)
+        redacted = dict(result.redacted_units)
+        self._refresh(job, result.job_id, findings, [unit_id], redacted)
+        return self._result(job, result.job_id, findings, redacted)
+
+    def _identifier_in(self, text: str) -> str | None:
+        """The type of the first identifier in text the reviewer typed, or None."""
+        if not any(ch.isalnum() for ch in text):
+            return None
+        spans, review = self._deid.detect_with_review(text)
+        hits = [s.entity for s in spans] + [r["entity"] for r in review if r.get("kind") != "detector_error"]
+        hits += [h["entity"] for h in self._deid.residual(text, [])]
+        if any(r.get("kind") == "detector_error" for r in review):
+            return "ID"                             # fail closed: typed text that cannot be checked is refused
+        for entity in hits:
+            if entity in CATEGORIES and entity not in SAFE_HARBOR_PERMITTED and entity != "AGE":
+                return entity
+        return None
+
     def _undo(self, job: _Job, result: DocumentResult, findings: list[Finding], finding: Finding) -> DocumentResult:
         """Take back an item the reviewer added (contract 0.3.0). For a name, the other mentions
         that only that name found ("propagation") go with it; the rest of the file is worked out
@@ -445,6 +584,7 @@ class ClinicPrivacyEngine:
         if finding.status != "added_by_user":
             raise ValueError("only items the reviewer added can be taken back")
         findings.remove(finding)
+        job.wording.pop(finding.finding_id, None)
         if finding.category in NAME_TYPES:
             index = NameIndex()
             for f in findings:
@@ -604,6 +744,7 @@ class ClinicPrivacyEngine:
         finding_id = f"{unit_id}-f{job.counter:03d}"
         job.counter += 1
         job.spans[finding_id] = (start, end)
+        job.first[finding_id] = (category, status)
         index_map = job.units[unit_id].index_map
         return Finding(finding_id, unit_id, index_map[start], index_map[end - 1] + 1, category,
                        round(float(score), 3), detectors, status, "", review_reason=reason)
@@ -751,6 +892,8 @@ class ClinicPrivacyEngine:
         by_unit = self._by_unit(findings)
         for unit_id in unit_ids:
             redacted[unit_id] = self._refresh_unit(job, job_id, unit_id, findings, age, by_unit)
+            self._tick(job)
+        job.progress = None                              # the last passes are short: no more progress
         if self._link_names(job, findings):              # the second check found a known name part
             by_unit = self._by_unit(findings)
             for unit_id in job.units:
@@ -791,7 +934,8 @@ class ClinicPrivacyEngine:
         u = job.units[unit_id]
         if u.failed:
             return "", [], []
-        items = sorted((f for f in findings if f.unit_id == unit_id), key=lambda f: job.spans[f.finding_id])
+        items = sorted((f for f in findings if f.unit_id == unit_id),      # the reviewer's wording first (D-46)
+                       key=lambda f: (job.spans[f.finding_id][0], f.category != "WORDING", job.spans[f.finding_id][1]))
         out, segments, protected = [], [], []
         cursor = pos = 0
         for f in items:
@@ -803,7 +947,11 @@ class ClinicPrivacyEngine:
             out.append(u.text[cursor:start])
             pos += start - cursor
             value = u.text[start:end]
-            if f.status == "kept_by_user":
+            if f.category == "WORDING":
+                # Checked when it was typed; the download re-scan reads it like any other text.
+                new, shield = job.wording.get(f.finding_id, ""), True
+                f.replacement = new
+            elif f.status == "kept_by_user":
                 # The reviewer's Keep is final (D-25): the kept text is shown as it is and is not
                 # scanned again, so the second check never sends it back to review.
                 new, shield, f.replacement = value, True, ""

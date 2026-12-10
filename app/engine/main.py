@@ -50,7 +50,7 @@ ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024          # provisional until the spec sets a limit
 _FORM_OVERHEAD = 64 * 1024                    # multipart boundaries and part headers
 _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_status", "delete_job": "job_deleted",
-           "get_view": "view", "resolve_finding": "decision", "add_finding": "finding_added",
+           "get_view": "view", "resolve_finding": "decision", "add_finding": "finding_added", "add_edit": "wording_edited",
            "get_page": "page_view", "add_area": "area_added", "remove_area": "area_removed",
            "approve": "approve", "export": "download", "report": "report", "report_pdf": "report",
            "restore": "restore", "restore_file": "restore",
@@ -209,9 +209,12 @@ async def create_job(request: Request) -> Response:
     origin = values["origin"] or "file"
     if origin not in ("file", "paste"):          # paste: text the physician pasted, sent as a .txt file (D-35)
         raise Problem("invalid_request")
+    wait = request.query_params.get("wait", "true")
+    if wait not in ("true", "false"):
+        raise Problem("invalid_request")
     service = request.app.state.service
-    job = await run_in_threadpool(service.create_job, name, data, request.state.audit, origin)
-    return JSONResponse(job, status_code=201)
+    job = await run_in_threadpool(service.create_job, name, data, request.state.audit, origin, wait == "true")
+    return JSONResponse(job, status_code=201 if wait == "true" else 202)
 
 
 async def get_job(request: Request) -> Response:
@@ -229,7 +232,7 @@ async def get_view(request: Request) -> Response:
 
 async def get_page(request: Request) -> Response:
     version = request.query_params.get("version", "shared")
-    if version not in ("original", "shared"):
+    if version not in ("original", "shared", "download"):
         raise Problem("invalid_request")
     try:
         page = int(request.path_params["page"])
@@ -251,19 +254,36 @@ async def remove_area(request: Request) -> Response:
 
 
 async def resolve_finding(request: Request) -> Response:
-    body = await _json(request, action=(("remove", "keep", "undo"), _MISSING))
+    body = await _json(request, action=(("remove", "keep", "undo", "reopen", "retype"), _MISSING),
+                       category=(str, None))
+    if body["action"] == "retype" and body["category"] is None:
+        raise Problem("invalid_request")
     params = request.path_params
-    return JSONResponse(await _call(request, request.app.state.service.resolve_finding, params["job_id"],
-                                    params["finding_id"], body["action"]))
+    service = request.app.state.service
+    return JSONResponse(await run_in_threadpool(service.resolve_finding, params["job_id"], params["finding_id"],
+                                                body["action"], request.state.audit, body["category"]))
 
 
 async def add_finding(request: Request) -> Response:
-    body = await _json(request, unit_id=(str, _MISSING), start=(int, _MISSING), end=(int, _MISSING),
-                       category=(str, _MISSING), everywhere=(bool, False))
+    body = await _json(request, unit_id=(str, None), start=(int, None), end=(int, None), page=(int, None),
+                       box=(list, None), category=(str, _MISSING), everywhere=(bool, False))
     service = request.app.state.service
-    return JSONResponse(await run_in_threadpool(service.add_finding, request.path_params["job_id"], body["unit_id"],
-                                                body["start"], body["end"], body["category"], request.state.audit,
-                                                body["everywhere"]))
+    jid = request.path_params["job_id"]
+    if body["page"] is not None and body["box"] is not None and body["unit_id"] is None:   # a box on a page (0.8.0)
+        return JSONResponse(await run_in_threadpool(service.add_finding_on_page, jid, body["page"], body["box"],
+                                                    body["category"], request.state.audit, body["everywhere"]))
+    if body["unit_id"] is None or body["start"] is None or body["end"] is None:
+        raise Problem("invalid_request")
+    return JSONResponse(await run_in_threadpool(service.add_finding, jid, body["unit_id"], body["start"], body["end"],
+                                                body["category"], request.state.audit, body["everywhere"]))
+
+
+async def add_edit(request: Request) -> Response:
+    body = await _json(request, unit_id=(str, _MISSING), start=(int, _MISSING), end=(int, _MISSING),
+                       text=(str, _MISSING))
+    service = request.app.state.service
+    return JSONResponse(await run_in_threadpool(service.add_edit, request.path_params["job_id"], body["unit_id"],
+                                                body["start"], body["end"], body["text"], request.state.audit))
 
 
 async def approve(request: Request) -> Response:
@@ -434,6 +454,7 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
         Route(f"{job}/view", get_view, methods=["GET"]),
         Route(f"{job}/findings/{{finding_id}}", resolve_finding, methods=["POST"]),
         Route(f"{job}/findings", add_finding, methods=["POST"]),
+        Route(f"{job}/edits", add_edit, methods=["POST"]),
         Route(f"{job}/pages/{{page}}", get_page, methods=["GET"]),
         Route(f"{job}/areas", add_area, methods=["POST"]),
         Route(f"{job}/areas/{{area_id}}", remove_area, methods=["DELETE"]),

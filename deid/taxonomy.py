@@ -44,9 +44,10 @@ SAFE_HARBOR_CATEGORY: dict[str, str | None] = {
     "STATE": None,         # a state is permitted under Safe Harbor
     "COUNTRY": None,
     "PROFESSION": None,
+    "WORDING": None,       # the reviewer's own wording (contract 0.8.0, D-46): never detected
 }
 
-CANONICAL = tuple(SAFE_HARBOR_CATEGORY)
+CANONICAL = tuple(c for c in SAFE_HARBOR_CATEGORY if c != "WORDING")
 
 # Entities kept by default in Safe Harbor mode because the rule permits them.
 SAFE_HARBOR_PERMITTED = {"STATE", "COUNTRY", "PROFESSION"}

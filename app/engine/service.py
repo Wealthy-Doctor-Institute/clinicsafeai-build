@@ -7,6 +7,7 @@ Every method takes `log`, a dict of PHI-free fields for the audit event of the c
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import threading
@@ -21,6 +22,8 @@ from contracts import (
     export_header_text,
 )
 from deid import audit
+from contracts import Cancelled, WordingRefused
+from documents import pages as page_pictures
 from documents.ocr import OcrUnavailable
 from deid.release import release_gate
 from deid.report import build_report, load_benchmark
@@ -89,6 +92,13 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "restore_unreadable": (422, "This file could not be read to restore names. Please check that it opens "
                                 "normally, or paste the text instead."),
     "unknown_category": (422, "Please choose a type for the selected text from the list."),
+    # editing (contract 0.8.0, D-46)
+    "wording_has_identifier": (422, "Your wording contains a detail that identifies a person (a name, number, date "
+                                    "or place). Please write it without that detail."),
+    "edit_cuts_item": (422, "Your selection cuts through a replaced item. Please select the whole item, or text "
+                            "beside it."),
+    "nothing_there": (422, "There is no text in the box you drew. Please draw it around the words to mark."),
+    "cancelled": (409, "This file was stopped before its check finished. Please add it again."),
     "invalid_selection": (422, "That selection could not be used. Please select the text again."),
     "not_ready": (409, "Some items still need your check. Please review them, then approve."),
     "attestation_required": (409, "Please tick the confirmation box before you approve."),
@@ -122,6 +132,9 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "testlab_not_found": (404, "That test result is no longer available. Please run the test again."),
     "testlab_not_available": (501, "The test lab is not available in this mode."),
 }
+
+
+PREVIEW_DPI = 110                      # the download preview, as the page pictures of the review screen
 
 
 class Problem(Exception):
@@ -179,6 +192,13 @@ class EngineService:
         # still being read or checked when the vault locks is discarded when it finishes.
         self._admission = threading.Lock()
         self._vault_session = 0
+        # Files checked in the background (contract 0.8.0, D-46): one at a time, in the order
+        # they came; a refusal is kept until it has been asked for once.
+        self._queue: list[tuple] = []
+        self._queue_ready = threading.Condition()
+        self._worker: threading.Thread | None = None
+        self._refused: dict[str, Problem] = {}
+        self._downloads: dict[str, tuple[int, bytes]] = {}       # job -> (state, PDF download) for previews
         self.idle_lock_seconds = idle_lock_seconds
         self._last_activity = time.monotonic()
 
@@ -212,7 +232,10 @@ class EngineService:
         return bool(check()) if callable(check) else False
 
     # -- jobs --------------------------------------------------------------------------------
-    def create_job(self, file_name: str | None, data: bytes, log: dict, origin: str = "file") -> dict:
+    def create_job(self, file_name: str | None, data: bytes, log: dict, origin: str = "file",
+                   wait: bool = True) -> dict:
+        """Read and check an uploaded file. With `wait` False (contract 0.8.0, D-46) the job is
+        answered at once in state PROCESSING and checked in the background, one file at a time."""
         with self._admission:
             self._require_unlocked()             # no codes can be issued while locked
             adapter = self.registry.adapter_for(file_name)  # the name is used for its extension only
@@ -223,6 +246,70 @@ class EngineService:
             job = self.jobs.create(adapter.source_type)
             job.kind = kind_of(file_name) or ""
             session = self._vault_session
+            if not wait:
+                self.jobs.transition(job, JobState.PROCESSING)
+                job.progress = (0, 0)
+                job.source = data
+                with self._queue_ready:
+                    self._queue.append((job.job_id, adapter, data, origin, session))
+                    self._queue_ready.notify()
+                    if self._worker is None or not self._worker.is_alive():
+                        self._worker = threading.Thread(target=self._work, name="checks", daemon=True)
+                        self._worker.start()
+                return self._job_json(job)
+        return self._check(job, adapter, data, log, origin, session)
+
+    def _work(self) -> None:
+        """The background checks: one file at a time, in the order they came."""
+        while True:
+            with self._queue_ready:
+                while not self._queue:
+                    if not self._queue_ready.wait(timeout=60):
+                        if not self._queue:
+                            self._worker = None
+                            return
+                job_id, adapter, data, origin, session = self._queue.pop(0)
+            job = self.jobs.get(job_id)
+            if job is None or job.cancelled:
+                continue
+            log: dict = {"file_type": adapter.source_type}
+            outcome = "ok"
+            try:
+                self._check(job, adapter, data, log, origin, session, background=True)
+            except Cancelled:
+                outcome = "refused"
+                log["reason"] = "cancelled"
+            except Problem as problem:
+                outcome = "refused"
+                log["reason"] = problem.code
+                if not job.cancelled:
+                    self._refused[job_id] = problem
+            except Exception as exc:             # never let an error message reach a log
+                outcome = "error"
+                log["error_type"] = type(exc).__name__
+                self._refused[job_id] = Problem("internal_error")
+                self._discard(job_id)
+            try:
+                audit.event("job_checked", outcome=outcome, user_id="local", request_id=audit.new_id(), **log)
+            except Exception:
+                pass
+
+    def _progress(self, job: Job) -> Callable[[int, int], bool]:
+        def report(done: int, total: int) -> bool:
+            job.progress = (done, total)
+            if job.cancelled or self.jobs.get(job.job_id) is not job:   # stopped, or the vault locked
+                return False
+            # Let a review call on another file in between: the engine works one call at a time.
+            self._lock.release()
+            try:
+                time.sleep(0)
+            finally:
+                self._lock.acquire()
+            return not job.cancelled and self.jobs.get(job.job_id) is job
+        return report
+
+    def _check(self, job: Job, adapter, data: bytes, log: dict, origin: str, session: int,
+               background: bool = False) -> dict:
         job.processed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         job.source = data
         try:
@@ -236,9 +323,17 @@ class EngineService:
             self.jobs.delete(job.job_id)
             log["error_type"] = refusal.code
             raise refusal
+        if job.cancelled:
+            raise Cancelled()
         try:
             with self._lock:
-                job.result = self.engine.process_document(job.doc)
+                if background:
+                    job.result = self.engine.process_document(job.doc, progress=self._progress(job))
+                else:
+                    job.result = self.engine.process_document(job.doc)
+        except Cancelled:
+            self.jobs.delete(job.job_id)
+            raise
         except Exception as exc:                # fail closed: the job exists but can never be released
             log["error_type"] = type(exc).__name__
             blocks = {"detector_error": 1}
@@ -248,6 +343,12 @@ class EngineService:
             if session != self._vault_session:  # the vault locked while this file was read or checked
                 self._discard(job.job_id)
                 raise Problem("vault_locked")
+            if job.cancelled or self.jobs.get(job.job_id) is not job:
+                forget = getattr(self.engine, "forget", None)
+                if callable(forget):
+                    forget(job.job_id)
+                raise Cancelled()
+            job.progress = None
             self.jobs.transition(job, JobState.DETECTED)
             blocked = job.result.gate == GateState.BLOCK.value
             self.jobs.transition(job, JobState.BLOCKED if blocked else JobState.NEEDS_REVIEW)
@@ -272,16 +373,27 @@ class EngineService:
         return Problem("nothing_read" if doc.pages else "empty_file")
 
     def get_job(self, job_id: str, log: dict) -> dict:
-        job = self._job(job_id)
-        log.update(file_type=job.source_type, gate=job.result.gate)
+        refused = self._refused.pop(job_id, None)
+        if refused is not None:                  # refused in the background: said once, with its reason
+            raise refused
+        job = self._job(job_id, processing_ok=True)
+        log.update(file_type=job.source_type, gate=job.result.gate if job.result else None)
         return self._job_json(job)
 
     def delete_job(self, job_id: str, log: dict) -> None:
-        job = self._job(job_id, allow_locked=True)   # removing patient data is allowed while locked
-        self._discard(job_id)
+        self._refused.pop(job_id, None)
+        job = self._job(job_id, allow_locked=True, processing_ok=True)   # removing patient data is allowed while locked
         log["file_type"] = job.source_type
+        if job.state is JobState.PROCESSING:
+            job.cancelled = True                 # the check stops at its next unit; nothing of it is kept
+            with self._queue_ready:
+                self._queue = [q for q in self._queue if q[0] != job_id]
+            self.jobs.delete(job_id)
+            return
+        self._discard(job_id)
 
     def _discard(self, job_id: str) -> None:
+        self._downloads.pop(job_id, None)
         job = self.jobs.get(job_id)
         self.jobs.delete(job_id)
         self.history.discard(job_id, job.state.value if job is not None else "DRAFT")
@@ -319,7 +431,27 @@ class EngineService:
         writer = self.registry.page_writer
         if writer is None or not any(p.number == page for p in job.doc.pages):
             raise Problem("page_not_found")
+        if version == "download":
+            return self._download_page(job, page)
         return writer.page_image(job.source, job.doc, job.result, list(job.areas), page, version == "shared")
+
+    def _download_page(self, job: Job, page: int) -> bytes:
+        """The page of the PDF download as it will be written (contract 0.8.0, D-45, D-46). The
+        file is written once for each state of the review and kept in memory with the job."""
+        if "pdf" not in self._formats(job):
+            raise Problem("page_not_found")
+        state = hash((tuple((f.finding_id, f.status, f.category, f.replacement) for f in job.result.findings),
+                      tuple(job.areas)))
+        cached = self._downloads.get(job.job_id)
+        if cached is None or cached[0] != state:
+            with self._lock:
+                data = self.registry.page_writer.write(job.source, job.doc, job.result, list(job.areas), "pdf")
+            cached = (state, data)
+            self._downloads[job.job_id] = cached
+        picture = page_pictures.render_pdf_page(cached[1], page, PREVIEW_DPI)
+        buffer = io.BytesIO()
+        picture.save(buffer, format="PNG")
+        return buffer.getvalue()
 
     def add_area(self, job_id: str, page: int, box: list, log: dict) -> dict:
         """Cover an area of a page by hand; it is painted over in every page download."""
@@ -350,13 +482,20 @@ class EngineService:
         return self._job_json(job)
 
     # -- review ------------------------------------------------------------------------------
-    def resolve_finding(self, job_id: str, finding_id: str, action: str, log: dict) -> dict:
+    def resolve_finding(self, job_id: str, finding_id: str, action: str, log: dict,
+                        category: str | None = None) -> dict:
+        """remove, keep, undo, reopen; retype with a category (contract 0.8.0, D-46)."""
         job = self._job(job_id, JobState.NEEDS_REVIEW)
         if not any(f.finding_id == finding_id for f in job.result.findings):
             raise Problem("finding_not_found")
+        if action == "retype" and (category not in CATEGORIES or category == "WORDING"):
+            raise Problem("unknown_category")
         try:
             with self._lock:
-                job.result = self.engine.apply_decision(job.result, finding_id, action)
+                if action == "retype":
+                    job.result = self.engine.retype_finding(job.result, finding_id, category)
+                else:
+                    job.result = self.engine.apply_decision(job.result, finding_id, action)
         except ValueError:
             raise Problem("not_a_review_item") from None
         self.jobs.transition(job, JobState.NEEDS_REVIEW)
@@ -385,6 +524,70 @@ class EngineService:
         self.jobs.transition(job, JobState.NEEDS_REVIEW)
         self.history.update(job_id, job.result, job.state.value)
         log.update(file_type=job.source_type, gate=job.result.gate)
+        return self._job_json(job)
+
+    def add_finding_on_page(self, job_id: str, page: int, box: list, category: str, log: dict,
+                            everywhere: bool = False) -> dict:
+        """Mark the words whose middle is inside a box drawn on a page (contract 0.8.0, D-46): one
+        item per run of such words in a unit."""
+        job = self._job(job_id, JobState.NEEDS_REVIEW)
+        if category not in CATEGORIES or category == "WORDING":
+            raise Problem("unknown_category")
+        if not any(p.number == page for p in job.doc.pages):
+            raise Problem("page_not_found")
+        if len(box) != 4 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in box):
+            raise Problem("invalid_area")
+        left, top, right, bottom = min(box[0], box[2]), min(box[1], box[3]), max(box[0], box[2]), max(box[1], box[3])
+        runs = []
+        for unit in job.doc.units:
+            if unit.hidden or unit.locator.page != page or not unit.char_boxes:
+                continue
+            inside = [i for i, b in enumerate(unit.char_boxes)
+                      if b and left <= (b[0] + b[2]) / 2 <= right and top <= (b[1] + b[3]) / 2 <= bottom
+                      and not unit.text[i].isspace()]
+            run: list[int] = []
+            for i in inside:
+                if run and any(unit.char_boxes[k] and not unit.text[k].isspace() for k in range(run[-1] + 1, i)):
+                    runs.append((unit, run[0], run[-1] + 1))
+                    run = []
+                run.append(i)
+            if run:
+                runs.append((unit, run[0], run[-1] + 1))
+        if not runs:
+            raise Problem("nothing_there")
+        try:
+            with self._lock:
+                for unit, start, end in runs:
+                    job.result = self.engine.add_finding(job.doc, job.result, unit.unit_id, start, end, category)
+                    if everywhere:
+                        for other, a, b in self._same_words(job, unit.text[start:end]):
+                            job.result = self.engine.add_finding(job.doc, job.result, other, a, b, category)
+        except ValueError:
+            raise Problem("invalid_selection") from None
+        self.jobs.transition(job, JobState.NEEDS_REVIEW)
+        self.history.update(job_id, job.result, job.state.value)
+        log.update(file_type=job.source_type, gate=job.result.gate)
+        return self._job_json(job)
+
+    def add_edit(self, job_id: str, unit_id: str, start: int, end: int, text: str, log: dict) -> dict:
+        """Type over the shared wording (contract 0.8.0, D-46). Patient data in the request."""
+        job = self._job(job_id, JobState.NEEDS_REVIEW)
+        log["file_type"] = job.source_type
+        if not any(u.unit_id == unit_id for u in job.doc.units):
+            raise Problem("unit_not_found")
+        if len(text) > 2000:
+            raise Problem("invalid_request")
+        try:
+            with self._lock:
+                job.result = self.engine.reword(job.doc, job.result, unit_id, start, end, text)
+        except WordingRefused as refused:
+            raise Problem("wording_has_identifier", reasons={refused.category: 1}) from None
+        except ValueError as exc:
+            code = "edit_cuts_item" if type(exc).__name__ == "EditCutsItem" else "invalid_selection"
+            raise Problem(code) from None
+        self.jobs.transition(job, JobState.NEEDS_REVIEW)
+        self.history.update(job_id, job.result, job.state.value)
+        log["gate"] = job.result.gate
         return self._job_json(job)
 
     @staticmethod
@@ -648,6 +851,8 @@ class EngineService:
         with self._admission:
             self._vault_session += 1
             discarded = self.jobs.clear()
+            self._downloads.clear()
+            self._refused.clear()
             forget = getattr(self.engine, "forget", None)
             if callable(forget):
                 for job_id in discarded:
@@ -748,7 +953,8 @@ class EngineService:
         if state is not VaultState.UNLOCKED:
             raise Problem("vault_not_set_up" if state is VaultState.NOT_SET_UP else "vault_locked", status=423)
 
-    def _job(self, job_id: str, state: JobState | None = None, allow_locked: bool = False) -> Job:
+    def _job(self, job_id: str, state: JobState | None = None, allow_locked: bool = False,
+             processing_ok: bool = False) -> Job:
         if not allow_locked:
             self._require_unlocked()
         job = self.jobs.get(job_id)
@@ -756,6 +962,8 @@ class EngineService:
             raise Problem("job_not_found")
         if state is not None and job.state is not state:
             raise Problem("wrong_state")
+        if job.result is None and not processing_ok:
+            raise Problem("wrong_state")         # still being checked (contract 0.8.0)
         return job
 
     @staticmethod
@@ -768,6 +976,14 @@ class EngineService:
         return tuple(f for f in formats if f not in SINGLE_PAGE_FORMATS or pages == 1)
 
     def _job_json(self, job: Job) -> dict:
+        if job.result is None:                   # still being checked (contract 0.8.0, D-46)
+            done, total = job.progress or (0, 0)
+            with self._queue_ready:
+                ahead = next((n for n, q in enumerate(self._queue) if q[0] == job.job_id), None)
+            return {"job_id": job.job_id, "state": job.state.value, "gate": GateState.REVIEW.value, "gate_reasons": {},
+                    "source_type": job.source_type, "unit_count": len(job.doc.units) if job.doc else 0,
+                    "unsupported": [], "warnings": [], "export_formats": [], "task_id": None,
+                    "progress": {"done": done, "total": total, "queued": 0 if ahead is None else ahead + 1}}
         out = {"job_id": job.job_id, "state": job.state.value, "gate": job.result.gate,
                "gate_reasons": dict(job.result.gate_reasons), "source_type": job.source_type,
                "unit_count": len(job.doc.units), "unsupported": list(job.doc.unsupported),
