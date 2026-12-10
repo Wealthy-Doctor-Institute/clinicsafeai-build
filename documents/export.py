@@ -125,16 +125,72 @@ def spreadsheet_literal(value: str) -> str:
     return value
 
 
-class CsvWriter:
-    """CSV with the same rows and columns as the source table; formula-like text is literal."""
+def csv_dialect(source: bytes | None) -> tuple[str, str, bool, bool]:
+    """How the uploaded CSV file was written (D-45): (delimiter, line ending, every field quoted,
+    byte order mark). Read from the layout of the file only; comma, LF, minimal quoting and no
+    mark when there is no source. A file that was not UTF-8 is written as UTF-8 with the mark, so
+    spreadsheets read its accented letters right."""
+    if not source:
+        return ",", "\n", False, False
+    from ._text import decode
+    from .csv_adapter import _delimiter
 
-    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str = "csv") -> bytes:
+    text, warnings = decode(source)
+    if text is None:
+        return ",", "\n", False, False
+    delimiter = _delimiter(text)
+    ending = "\r\n" if "\r\n" in text[:65536] else "\n"
+    lines = [line for line in text[:65536].splitlines() if line.strip()][:20]
+    quoted = bool(lines) and all(all(f.startswith('"') and f.endswith('"') and len(f) >= 2
+                                     for f in _split_plain(line, delimiter)) for line in lines)
+    mark = source.startswith(b"\xef\xbb\xbf") or bool(warnings)
+    return delimiter, ending, quoted, mark
+
+
+def _split_plain(line: str, delimiter: str) -> list[str]:
+    """Fields of one line as written, quotes kept (for the quoting style only)."""
+    fields, current, inside = [], "", False
+    for ch in line:
+        if ch == '"':
+            inside = not inside
+        if ch == delimiter and not inside:
+            fields.append(current)
+            current = ""
+        else:
+            current += ch
+    fields.append(current)
+    return fields
+
+
+class CsvWriter:
+    """CSV with the same rows and columns as the source table; formula-like text is literal. Written
+    in the source's delimiter, line ending, quoting and byte order mark (D-45)."""
+
+    def write(self, doc: CanonicalDocument, result: DocumentResult, fmt: str = "csv", source: bytes | None = None) -> bytes:
+        delimiter, ending, quoted, mark = csv_dialect(source)
         out = io.StringIO(newline="")
-        writer = csv.writer(out)
+        writer = csv.writer(out, delimiter=delimiter, lineterminator=ending,
+                            quoting=csv.QUOTE_ALL if quoted else csv.QUOTE_MINIMAL)
         for kind, content in _blocks(doc, result):
             for row in (content if kind == "table" else [[content]]):
                 writer.writerow([spreadsheet_literal(cell) for cell in row])
-        return out.getvalue().encode("utf-8")
+        return (b"\xef\xbb\xbf" if mark else b"") + out.getvalue().encode("utf-8")
+
+
+def read_back_csv(data: bytes) -> bytes:
+    """A written CSV download as comma-separated UTF-8 text, so the re-scan reads its cells under
+    the column plans whatever delimiter it was written with (R5.4, D-45)."""
+    from ._text import decode
+    from .csv_adapter import _delimiter
+
+    text, _ = decode(data)
+    if text is None:
+        raise ValueError("the written CSV file could not be read back")
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\n")
+    for row in csv.reader(io.StringIO(text, newline=""), delimiter=_delimiter(text)):
+        writer.writerow(row)
+    return buffer.getvalue().encode("utf-8")
 
 
 _MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -265,13 +321,22 @@ class DocumentWriter:
               source: bytes | None = None) -> bytes:
         """`header` (R5.5) is the caller's first line, from contracts.export_header_text(): an HTML
         comment in Markdown, plain text in .txt, never in a file that keeps the source's shape.
-        `source` is the uploaded file; only the JSON writer uses it, for the structure."""
+        `source` is the uploaded file: the JSON writer takes its structure, and the Word and workbook
+        writers its layout through an allow-list (D-45); none takes any text from it."""
         if fmt not in self._writers:
             raise ValueError("format must be md, txt, csv, xlsx, docx, json or pdf")
         if (fmt == "csv") != (doc.source_type == "csv") or self._ONLY_FOR.get(fmt, doc.source_type) != doc.source_type:
             raise ValueError("this format is not available for this kind of file")
-        if fmt == "json":
+        if fmt in ("json", "csv"):
             body = self._writers[fmt].write(doc, result, fmt, source=source)
+        elif fmt in ("docx", "xlsx") and source is not None:
+            from . import docx_layout, xlsx_layout
+
+            module = docx_layout if fmt == "docx" else xlsx_layout
+            try:
+                body = (module.write_docx_layout if fmt == "docx" else module.write_xlsx_layout)(source, doc, result)
+            except module.LayoutError:
+                body = self._writers[fmt].write(doc, result, fmt)   # the plain file (D-33)
         else:
             body = self._writers[fmt].write(doc, result, fmt)
         if header is None:
@@ -300,6 +365,8 @@ class DocumentWriter:
             from .pdf_text_writer import read_back_pdf_text
 
             return read_back_pdf_text(data)
-        if fmt not in ("md", "txt", "csv"):
+        if fmt == "csv":
+            return [(None, read_back_csv(data))]
+        if fmt not in ("md", "txt"):
             raise ValueError("format must be md, txt, csv, xlsx, docx, json or pdf")
         return [(None, data)]
