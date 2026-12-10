@@ -216,7 +216,7 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.7.0"   # 0.6.0: changes from the test plan (D-44)
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.8.0"   # 0.6.0: changes from the test plan (D-44)
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
@@ -348,3 +348,23 @@ def test_contract_0_7_0_changes():
     assert doc.validate() == []
     again = CanonicalDocument.from_dict(doc.to_dict())
     assert again.pages[0].drawings == ((10, 10, 40, 40),) and again.units[0].locator.table == 0
+
+
+def test_contract_0_8_0_changes():
+    """D-46: editing in the document's own layout, and files checked in the background."""
+    from contracts import CATEGORIES, TOKENIZED_CATEGORIES, Cancelled, JobState, WordingRefused, can_transition
+    assert CATEGORIES["WORDING"] is None and "WORDING" not in TOKENIZED_CATEGORIES
+    assert can_transition(JobState.DRAFT, JobState.PROCESSING) and can_transition(JobState.PROCESSING, JobState.DETECTED)
+    assert not can_transition(JobState.PROCESSING, JobState.APPROVED)
+    assert WordingRefused("PATIENT").category == "PATIENT" and issubclass(Cancelled, Exception)
+    api = _api()
+    schemas, paths = api["components"]["schemas"], api["paths"]
+    assert "PROCESSING" in schemas["JobState"]["enum"] and "progress" in schemas["Job"]["properties"]
+    actions = paths["/jobs/{job_id}/findings/{finding_id}"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert {"reopen", "retype"} <= set(actions["properties"]["action"]["enum"])
+    add = paths["/jobs/{job_id}/findings"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert add["required"] == ["category"] and {"page", "box"} <= set(add["properties"])
+    assert "/jobs/{job_id}/edits" in paths
+    versions = [p for p in paths["/jobs/{job_id}/pages/{page}"]["parameters"] if p["name"] == "version"][0]
+    assert "download" in versions["schema"]["enum"]
+    assert any(p["name"] == "wait" for p in paths["/jobs"]["post"]["parameters"])

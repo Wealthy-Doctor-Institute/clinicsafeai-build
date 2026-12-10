@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.7.0
+  version: 0.8.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -21,7 +21,7 @@ components:
     bearerAuth: {type: http, scheme: bearer}
   schemas:
     GateState: {type: string, enum: [PASS, REVIEW, BLOCK]}
-    JobState: {type: string, enum: [DRAFT, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED]}
+    JobState: {type: string, enum: [DRAFT, PROCESSING, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED]}
     Job:
       type: object
       required: [job_id, state, gate, source_type, unit_count, unsupported, warnings, export_formats]
@@ -39,6 +39,14 @@ components:
           description: "Download formats for this file, the same type as the upload first (D-33); always among contracts.EXPORT_FORMATS[source_type]"
           items: {type: string, enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff]}
         task_id: {type: [string, "null"], description: "History task code of this job (D-35); random, never the job id"}
+        progress:
+          type: object
+          description: "Contract 0.8.0: while the state is PROCESSING, how far the check is (D-46)"
+          required: [done, total]
+          properties:
+            done: {type: integer, minimum: 0}
+            total: {type: integer, minimum: 0}
+            queued: {type: integer, minimum: 0, description: "Files ahead of this one in the queue"}
         page_codes_short:
           type: integer
           description: >
@@ -214,6 +222,15 @@ paths:
   /jobs:
     post:
       summary: Upload a file and start processing (R2.2)
+      parameters:
+        - name: wait
+          in: query
+          required: false
+          schema: {type: boolean, default: true}
+          description: >
+            Contract 0.8.0 (D-46): false answers at once with 202 and a job in state PROCESSING, read and
+            checked in the background, one file at a time in the order they came; GET /jobs/{job_id} shows
+            its progress and DELETE stops it.
       requestBody:
         required: true
         content:
@@ -226,6 +243,7 @@ paths:
                 origin: {type: string, enum: [file, paste], default: file, description: "paste: text the physician pasted, sent as a .txt file (0.4.0); recorded in history as the source"}
       responses:
         "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "202": {description: "Accepted: checked in the background (wait=false)", content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "415": {description: Unsupported file type, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "423": {description: "The vault is not set up or not unlocked, so no codes can be issued (vault_not_set_up, vault_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /jobs/{job_id}:
@@ -236,7 +254,7 @@ paths:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
     delete:
-      summary: Discard the job and its in-memory data
+      summary: Discard the job and its in-memory data; a job still PROCESSING is stopped (contract 0.8.0)
       responses:
         "204": {description: Deleted}
   /jobs/{job_id}/view:
@@ -262,9 +280,11 @@ paths:
     parameters:
       - {name: job_id, in: path, required: true, schema: {type: string}}
       - {name: page, in: path, required: true, schema: {type: integer, minimum: 1}}
-      - {name: version, in: query, required: false, schema: {type: string, enum: [original, shared], default: shared}}
+      - {name: version, in: query, required: false, schema: {type: string, enum: [original, shared, download], default: shared}}
     get:
-      summary: "One page as a PNG: as uploaded, or as it will be shared (contract 0.3.0)"
+      summary: >
+        One page as a PNG: as uploaded, or as it will be shared (contract 0.3.0); "download" (contract
+        0.8.0) is the page of the PDF download exactly as it will be written (D-45, D-46)
       x-contains-phi: true
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
@@ -303,7 +323,10 @@ paths:
       - {name: job_id, in: path, required: true, schema: {type: string}}
       - {name: finding_id, in: path, required: true, schema: {type: string}}
     post:
-      summary: Resolve a finding (R2.6), or take back an item the reviewer added (undo, contract 0.3.0)
+      summary: >
+        Resolve a finding (R2.6), take back an item the reviewer added (undo, contract 0.3.0), return a decided
+        item to the state the check gave it (reopen), or give it another type (retype, with category;
+        contract 0.8.0, D-46)
       requestBody:
         required: true
         content:
@@ -312,25 +335,30 @@ paths:
               type: object
               required: [action]
               properties:
-                action: {type: string, enum: [remove, keep, undo]}
+                action: {type: string, enum: [remove, keep, undo, reopen, retype]}
+                category: {type: string, description: "With retype: the new type, a key of contracts.CATEGORIES other than WORDING"}
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
   /jobs/{job_id}/findings:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
     post:
-      summary: Add a missed identifier (R2.7)
+      summary: >
+        Add a missed identifier (R2.7): by characters of a unit, or (contract 0.8.0, D-46) by a box drawn on a
+        page, which marks the words whose middle is inside it
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [unit_id, start, end, category]
+              required: [category]
               properties:
                 unit_id: {type: string}
                 start: {type: integer}
                 end: {type: integer}
+                page: {type: integer, minimum: 1, description: "Contract 0.8.0: with box, in place of unit_id, start and end"}
+                box: {$ref: "#/components/schemas/Box"}
                 category: {type: string}
                 everywhere:
                   type: boolean
@@ -339,6 +367,31 @@ paths:
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+  /jobs/{job_id}/edits:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: >
+        Contract 0.8.0 (D-46): type over the shared wording. The reviewer's own text takes the place of
+        characters start..end of a unit in every download (an empty text deletes them); the span holds items
+        whole or none. The text is checked first and refused when it contains an identifier. Taken back with
+        the item's undo, like an item the reviewer added.
+      x-contains-phi: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [unit_id, start, end, text]
+              properties:
+                unit_id: {type: string}
+                start: {type: integer, minimum: 0}
+                end: {type: integer, minimum: 1}
+                text: {type: string, maxLength: 2000}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # wording_has_identifier (reasons: {category: 1}), edit_cuts_item, invalid_selection
   /jobs/{job_id}/approve:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
     post:

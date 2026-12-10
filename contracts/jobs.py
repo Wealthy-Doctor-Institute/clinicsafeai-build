@@ -17,6 +17,7 @@ class GateState(str, Enum):
 
 class JobState(str, Enum):
     DRAFT = "DRAFT"
+    PROCESSING = "PROCESSING"   # contract 0.8.0: read and checked in the background, with progress (D-46)
     DETECTED = "DETECTED"
     NEEDS_REVIEW = "NEEDS_REVIEW"
     APPROVED = "APPROVED"
@@ -25,7 +26,8 @@ class JobState(str, Enum):
 
 
 ALLOWED_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
-    JobState.DRAFT: frozenset({JobState.DETECTED, JobState.BLOCKED}),
+    JobState.DRAFT: frozenset({JobState.PROCESSING, JobState.DETECTED, JobState.BLOCKED}),
+    JobState.PROCESSING: frozenset({JobState.DETECTED, JobState.BLOCKED}),
     JobState.DETECTED: frozenset({JobState.NEEDS_REVIEW, JobState.BLOCKED}),
     # A reviewer may resolve items (stay), approve, or hit a blocking condition.
     JobState.NEEDS_REVIEW: frozenset({JobState.NEEDS_REVIEW, JobState.APPROVED, JobState.BLOCKED}),

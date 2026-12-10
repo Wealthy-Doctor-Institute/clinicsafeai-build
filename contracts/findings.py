@@ -41,6 +41,9 @@ CATEGORIES: dict[str, str | None] = {
     "ACCOUNT": "J", "LICENSE": "K", "VEHICLE": "L", "DEVICE": "M", "URL": "N", "IP": "O",
     "BIOMETRIC": "P", "ID": "R", "USERNAME": "R",
     "ORGANIZATION": None, "STATE": None, "COUNTRY": None, "PROFESSION": None,
+    # Contract 0.8.0 (D-46): the reviewer's own wording over a span ("Type over the shared
+    # wording"); not an identifier, never tokenized, checked for identifiers when it is typed.
+    "WORDING": None,
 }
 
 # Categories replaced by vault tokens (spec 9.1). DATE, AGE and ZIP are generalized, never tokenized.

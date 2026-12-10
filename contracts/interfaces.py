@@ -34,6 +34,18 @@ class DocumentAdapter(Protocol):
         ...
 
 
+class Cancelled(Exception):
+    """Contract 0.8.0: the work was stopped through its `progress` callback (D-46)."""
+
+
+class WordingRefused(ValueError):
+    """Contract 0.8.0: wording the reviewer typed contains an identifier of `category` (D-46)."""
+
+    def __init__(self, category: str) -> None:
+        super().__init__(category)
+        self.category = category
+
+
 class ExportNotPossible(ValueError):
     """Raised by ExportWriter.write when this document cannot be written in the requested format
     (for example characters the PDF font cannot show). Nothing is released and the job does not
@@ -133,16 +145,34 @@ class PageWriter(Protocol):
 class PrivacyEngine(Protocol):
     """Detection, transformation, verification and gate over canonical units (R4)."""
 
-    def process_document(self, doc: CanonicalDocument) -> DocumentResult: ...
+    def process_document(self, doc: CanonicalDocument,
+                         progress: Callable[[int, int], bool] | None = None) -> DocumentResult:
+        """Contract 0.8.0: `progress(done, total)` is called as units are checked; when it returns
+        False the work stops and `Cancelled` is raised (D-46)."""
+        ...
 
     def apply_decision(self, result: DocumentResult, finding_id: str, action: str) -> DocumentResult:
         """action is "remove" or "keep" for a review item, or "undo" for an item the reviewer added
-        (contract 0.3.0), which takes it out again; re-runs replacement and verification for that
-        unit. A kept item stays kept: the second check does not send it back to review (D-25)."""
+        (contract 0.3.0), which takes it out again; "reopen" (contract 0.8.0) returns a decided item
+        to the state the check gave it, so a decision can be undone and done again. Re-runs
+        replacement and verification. A kept item stays kept while it is kept: the second check
+        does not send it back to review (D-25)."""
         ...
 
     def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
                     start: int, end: int, category: str) -> DocumentResult: ...
+
+    def retype_finding(self, result: DocumentResult, finding_id: str, category: str) -> DocumentResult:
+        """Contract 0.8.0: give an item another type (a PERSON that is the PATIENT); it gets the
+        code of its new type and counts as decided by the reviewer (D-46)."""
+        ...
+
+    def reword(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str, start: int, end: int,
+               text: str) -> DocumentResult:
+        """Contract 0.8.0: the reviewer's own wording in place of characters start..end of a unit
+        (category "WORDING"; empty text deletes them). The span holds items whole or none; raises
+        WordingRefused with the category found when `text` itself contains an identifier (D-46)."""
+        ...
 
     def rescan_export(self, data: bytes, result: DocumentResult | None = None,
                       table: int | None = None) -> list[Finding]:

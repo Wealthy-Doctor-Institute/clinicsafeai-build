@@ -7,7 +7,7 @@ tests, and approval from every workstream owner (see contracts/README.md).
 Spec references: docs/design/PHASE1_SPEC.md sections 6 (data model), 8 (report), 10 (API).
 """
 
-CONTRACT_VERSION = "0.7.0"
+CONTRACT_VERSION = "0.8.0"
 
 from .document import (  # noqa: E402
     Box, CanonicalDocument, ContentUnit, CoveredArea, Locator, LocatorKind, Page, SourceType,
@@ -26,8 +26,8 @@ from .findings import (  # noqa: E402
 from .jobs import ALLOWED_TRANSITIONS, EXPORT_RESCAN_REASON, GateState, JobState, can_transition  # noqa: E402
 from .vault import VAULT_ERROR_CODES, VAULT_ERROR_STATUS, VaultError, VaultState  # noqa: E402
 from .interfaces import (  # noqa: E402
-    DocumentAdapter, ExportNotPossible, ExportWriter, FileRestorer, PageWriter, PrivacyEngine, TokenVault,
-    VaultAccess,
+    Cancelled, DocumentAdapter, ExportNotPossible, ExportWriter, FileRestorer, PageWriter, PrivacyEngine, TokenVault,
+    VaultAccess, WordingRefused,
 )
 from .workspace import (  # noqa: E402
     DEFAULT_HISTORY_RETENTION_DAYS, DEFAULT_PREFERENCES, DENSITIES, HISTORY_COUNTS, HISTORY_FIELDS,
@@ -42,8 +42,8 @@ __all__ = [
     "DocumentResult", "EXPORT_FORMATS", "Finding", "FindingStatus", "export_header_text",
     "ALLOWED_TRANSITIONS", "EXPORT_RESCAN_REASON", "GateState", "JobState", "can_transition",
     "VAULT_ERROR_CODES", "VAULT_ERROR_STATUS", "VaultError", "VaultState",
-    "DocumentAdapter", "ExportNotPossible", "ExportWriter", "FileRestorer", "PageWriter", "PrivacyEngine",
-    "TokenVault", "VaultAccess",
+    "Cancelled", "DocumentAdapter", "ExportNotPossible", "ExportWriter", "FileRestorer", "PageWriter",
+    "PrivacyEngine", "TokenVault", "VaultAccess", "WordingRefused",
     "DEFAULT_HISTORY_RETENTION_DAYS", "DEFAULT_PREFERENCES", "DENSITIES", "HISTORY_COUNTS", "HISTORY_FIELDS",
     "HISTORY_RETENTION_DAYS", "HISTORY_SOURCES", "LANGUAGES", "SAME_FORMAT", "TASK_ID", "TESTLAB_CORPORA",
     "TESTLAB_NOTES", "validate_history_record", "validate_preferences",
