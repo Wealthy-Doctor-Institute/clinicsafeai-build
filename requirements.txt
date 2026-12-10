@@ -8,6 +8,9 @@ openmed[hf]==3.1.0
 torch==2.15.0
 transformers==5.16.1
 huggingface_hub==1.33.0
+# filelock comes with huggingface_hub, transformers and torch; 4.2.4 had 30 published advisories
+# (lock files another local account could change; dependency scan of 2026-12-10, D-50). Pinned to the fix.
+filelock==4.3.0
 Faker==40.44.0
 streamlit==1.66.1
 pandas==3.0.5

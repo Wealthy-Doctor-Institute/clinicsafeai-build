@@ -113,3 +113,32 @@ def test_sec10_the_clinic_patterns_take_linear_time(run):
 def test_sec10_anchored_patterns_still_find_addresses_and_signatures(rules, text, value):
     spans, _ = rules.detect_with_review(text)
     assert any(text[s.start:s.end] == value for s in spans), [text[s.start:s.end] for s in spans]
+
+
+# -- memory on one long line (2026-12-10) ------------------------------------------------------------
+def test_sec10_one_long_line_is_read_by_spacy_in_pieces_with_bounded_memory():
+    """spaCy keeps about 18 KB for each word of one pass: an 80 KB line of short pieces ("A-A-A-") took
+    1.5 GB. Text longer than two pieces is read in pieces and joined into one document."""
+    import subprocess
+    import sys
+    script = ("import resource; from deid.pipeline import DeidConfig, Deidentifier; from deid.vault import InMemoryTokenVault\n"
+              "d = Deidentifier(DeidConfig(engines=('rules',), threshold=0.3, mode='tokenize', secret='x'*40, vault=InMemoryTokenVault()))\n"
+              "d.detect_with_review('warm up')\n"
+              "base = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+              "d.detect_with_review('A-' * 40000)\n"
+              "print((resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - base) // 1024)")
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=600)
+    assert out.returncode == 0, out.stderr[-500:]
+    assert int(out.stdout.strip().splitlines()[-1]) < 400
+
+
+def test_sec10_detections_on_a_long_text_are_the_same_read_in_pieces(rules):
+    from deid.pipeline import _nlp_artifacts, raw_results
+    from deid.synth import SyntheticCorpus
+    text = "\n\n".join(n.text for n in SyntheticCorpus(seed=7).generate(40))
+    assert len(text) > 15000
+    pieces = sorted((r.entity_type, r.start, r.end, round(r.score, 4)) for r in raw_results(rules.analyzer, text))
+    whole = sorted((r.entity_type, r.start, r.end, round(r.score, 4))
+                   for r in raw_results(rules.analyzer, text, piece=10 ** 9))
+    assert pieces == whole
+    assert _nlp_artifacts(rules.analyzer, text).tokens.text == text

@@ -205,14 +205,57 @@ def _analyzer(engines: tuple[str, ...], threshold: float) -> AnalyzerEngine:
     return AnalyzerEngine(registry=registry, nlp_engine=_nlp_engine(), supported_languages=["en"])
 
 
-def raw_results(analyzer: AnalyzerEngine, text: str):
+# spaCy keeps about 18 KB for each word of one pass (its first layer's output for the whole text): one
+# 80 KB line of short pieces ("A-A-A-") took 1.5 GB. Longer text is read in pieces and joined (SEC-10).
+NLP_PIECE = 5000
+_PIECE_CUTS = (re.compile(r"\n"), re.compile(r"[.!?;][ \t]"), re.compile(r"[ \t]"))
+
+
+def _pieces(text: str, size: int) -> list[str]:
+    """Pieces of at most about `size` characters that join back to `text`: cut after a line break, else
+    after a sentence end, else after a space, else anywhere."""
+    out, start = [], 0
+    while len(text) - start > size:
+        window = text[start:start + size]
+        cut = None
+        for pattern in _PIECE_CUTS:
+            ends = [m.end() for m in pattern.finditer(window)]
+            ends = [e for e in ends if e >= size // 2]
+            if ends:
+                cut = ends[-1]
+                break
+        cut = cut or size
+        out.append(text[start:start + cut])
+        start += cut
+    out.append(text[start:])
+    return out
+
+
+def _nlp_artifacts(analyzer: AnalyzerEngine, text: str, piece: int = NLP_PIECE):
+    """Presidio's NLP step (word forms for the context step; spaCy's names when that engine is used) on
+    the whole text, run on pieces of it when it is long and joined into one document."""
+    engine = analyzer.nlp_engine
+    nlp = getattr(engine, "nlp", None)
+    if len(text) <= 2 * piece or not isinstance(nlp, dict) or "en" not in nlp \
+            or not hasattr(engine, "_doc_to_nlp_artifact"):
+        return engine.process_text(text, "en")
+    from spacy.tokens import Doc
+
+    docs = [nlp["en"](part) for part in _pieces(text, piece)]
+    doc = Doc.from_docs(docs, ensure_whitespace=False, exclude=["tensor", "user_data"])
+    if doc.text != text:                         # never: the pieces join back exactly; read whole if not
+        return engine.process_text(text, "en")
+    return engine._doc_to_nlp_artifact(doc, "en")
+
+
+def raw_results(analyzer: AnalyzerEngine, text: str, piece: int = NLP_PIECE):
     """Run every recognizer and keep all results.
 
     AnalyzerEngine.analyze() de-duplicates overlapping results, which discards the
     labelled-rule evidence (e.g., FAX vs PHONE, HEALTH_PLAN vs MRN) that span merging
     relies on, so recognizers are invoked directly. Context enhancement is still applied.
     """
-    nlp_artifacts = analyzer.nlp_engine.process_text(text, "en")
+    nlp_artifacts = _nlp_artifacts(analyzer, text, piece)
     recognizers = analyzer.registry.get_recognizers(language="en", all_fields=True)
     results = []
     for rec in recognizers:

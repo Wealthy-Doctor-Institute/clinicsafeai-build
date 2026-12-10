@@ -70,6 +70,7 @@ DEID_MODELS_DIR=models python -m app.engine         # engine service only (deskt
 DEID_MODELS_DIR=models python -m app.engine setup   # optional: set up the vault from the terminal instead of the screen
 DEID_MODELS_DIR=models python scripts/benchmark_file.py   # rewrite benchmark/<version>.json, which the report reads
 cd app/ui && npm ci && npm test && npm run build && npm run e2e   # review screen: unit tests, build, end-to-end flow and every file type
+cd app/ui && E2E_BROWSER=webkit npm run e2e                     # the same end-to-end suites in WebKit, the engine of the Mac app window
 python -m app.launcher                                    # the app window (pywebview; --browser: Tk window and the browser); uses models/ at the repository root
 DEID_MODELS_DIR=models python benchmark/compare_baseline.py --n 40 --out benchmark/compare_baseline.json   # held-out sets and the Presidio baseline (D-36)
 python scripts/build_launcher.py --models models --zip    # built app for this system (needs requirements-build.txt); see app/launcher/README.md

@@ -40,6 +40,7 @@ npm test          # offset helpers, wording, and the pointer and keyboard rules 
 npm run build     # type check and production build
 npm run e2e       # flow, marking, formats, claims, editing and interaction (e2e/*.mjs), in Chromium against a real engine
 E2E_MODELS=1 DEID_MODELS_DIR=../../models npm run e2e   # the same with the verified models
+E2E_BROWSER=webkit npm run e2e   # the same in WebKit, the engine of the Mac app window (npx playwright install webkit)
 ```
 
 `e2e/flow.mjs` goes through every screen feature: vault set-up (and a PIN mismatch), review, a kept item the

@@ -1,5 +1,6 @@
-// Shared set-up for the end-to-end tests: starts tests/e2e/serve_e2e.py, opens Chromium, sets up
-// the vault through the screen. Synthetic data only.
+// Shared set-up for the end-to-end tests: starts tests/e2e/serve_e2e.py, opens Chromium (or the
+// browser E2E_BROWSER names: webkit, the engine of the macOS app window; firefox), sets up the vault
+// through the screen. Synthetic data only.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
+const playwright = require("playwright");
+export const browserName = process.env.E2E_BROWSER ?? "chromium";
+if (!["chromium", "webkit", "firefox"].includes(browserName)) throw new Error(`E2E_BROWSER: ${browserName}`);
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const root = join(here, "..", "..", "..");
@@ -61,9 +64,12 @@ export function startEngine(extra = []) {
 }
 
 export async function openBrowser(hello) {
-  const browser = await chromium.launch();
+  const browser = await playwright[browserName].launch();
   const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1440, height: 900 } });
-  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: `http://127.0.0.1:${hello.port}` });
+  // WebKit and Firefox have no clipboard permissions to grant; no test reads the clipboard back.
+  if (browserName === "chromium") {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: `http://127.0.0.1:${hello.port}` });
+  }
   const page = await context.newPage();
   const errors = [];
   const refused = [];
