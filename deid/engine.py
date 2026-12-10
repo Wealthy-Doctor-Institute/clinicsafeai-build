@@ -263,13 +263,16 @@ class ClinicPrivacyEngine:
         if not self._always:
             return
         u = job.units[unit_id]
-        taken = [job.spans[f.finding_id] for f in findings if f.unit_id == unit_id]
         for pattern, category in self._always:
             for m in pattern.finditer(u.text):
-                if any(a < m.end() and m.start() < b for a, b in taken):
-                    continue
+                mine = [f for f in findings if f.unit_id == unit_id]
+                touched = [f for f in mine if job.spans[f.finding_id][0] < m.end() and m.start() < job.spans[f.finding_id][1]]
+                if any(not (m.start() <= job.spans[f.finding_id][0] and job.spans[f.finding_id][1] <= m.end())
+                       for f in touched):
+                    continue                    # a wider item already covers part of it
+                for f in touched:               # the list's whole phrase and type take the place of a part found
+                    findings.remove(f)
                 findings.append(self._finding(job, unit_id, m.start(), m.end(), category, 1.0, ["clinic_list"], "auto"))
-                taken.append((m.start(), m.end()))
 
     # -- table risk (contract 0.9.0, D-47) ----------------------------------------------------
     def table_risk(self, doc: CanonicalDocument, result: DocumentResult) -> dict:

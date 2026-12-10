@@ -91,3 +91,23 @@ def test_d47_a_never_list_cannot_hold_numbers_dates_or_addresses(never):
 def test_d47_an_always_list_needs_a_type():
     with pytest.raises(ValueError):
         engine().set_word_lists([("Larkspur Wing", "WORDING")], [])
+
+
+def test_d47_an_always_list_phrase_takes_the_place_of_a_part_of_it_found_by_a_detector():
+    e = engine()
+    e.set_word_lists([("Larkspur Wing", "LOCATION")], [])
+    d = CanonicalDocument("job-y", "txt", "0" * 64, [ContentUnit("u0", "Seen in the Larkspur Wing today.", Locator("text", paragraph=0))])
+    job_findings = []
+
+    class Part:                                   # a detector that reports a part of the phrase, as a model did
+        entity, start, end, score, sources = "CITY", 12, 20, 0.6, {"gliner2"}
+
+    original = e._deid.detect_with_review
+    e._deid.detect_with_review = lambda text: ([Part()], []) if "Larkspur" in text else original(text)
+    try:
+        result = e.process_document(d)
+    finally:
+        e._deid.detect_with_review = original
+    job_findings = [(d.units[0].text[f.start:f.end], f.category) for f in result.findings]
+    assert job_findings == [("Larkspur Wing", "LOCATION")]
+    assert result.redacted_units["u0"].startswith("Seen in the [LOCATION-")
