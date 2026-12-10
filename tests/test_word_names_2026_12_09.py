@@ -308,3 +308,24 @@ def test_d49_a_full_name_after_referred_by_or_accompanied_by_is_found_by_the_rul
     """Found on 2026-12-09: a pasted label "Referred by Ottoline Varga" was found only by the models."""
     shared, _, _ = outcome(engine, text)
     assert value not in shared
+
+
+# -- found by the plan rerun of 2026-12-10 (DID-OTH-07, DID-PAK-21) ---------------------------------------
+@pytest.mark.parametrize("text, names, kept", [
+    # "Mei Chen" after ". Interpreter:" mid-line is found by the models (GLiNER2), not by the field rule.
+    ("Pharmacist: Lucía Fernández, PharmD. Interpreter: Mei Chen.", ["Lucía Fernández"], ["PharmD. Interpreter:"]),
+    ("Pharmacist: Lucía Fernández, PharmD", ["Lucía Fernández"], ["PharmD"]),
+    ("Social worker: Dana Okafor, LCSW.\nInterpreter: Mei Chen.", ["Dana Okafor", "Mei Chen"], ["LCSW.\nInterpreter:"]),
+    ("Therapist: Owen Pike, DPT", ["Owen Pike"], ["DPT"]),
+    ("Midwife: Rosa Lindqvist, CNM.", ["Rosa Lindqvist"], ["CNM"]),
+    ("Pharmacist: Fernández, Lucía", ["Fernández, Lucía"], []),
+])
+def test_d49_a_credential_after_a_name_under_a_label_stays(engine, text, names, kept):
+    """R3.3: a field value stops at a credential after a comma; "Turner, Grace" stays one surname-first name."""
+    shared, auto, _ = outcome(engine, text)
+    for name in names:
+        start = text.index(name)
+        assert any(s <= start and start + len(name) <= e for s, e in auto), (name, shared)
+        assert name not in shared
+    for word in kept:
+        assert word in shared, (word, shared)

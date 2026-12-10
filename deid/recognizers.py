@@ -373,7 +373,14 @@ _FIELD = re.compile(r"(?:^|(?<=[\n\t|;])|(?<=\S  ))[ \t]*(?P<label>[^\W\d_][\w /
                     r"(?::|=|[ \t]-[ \t])[ \t]*(?P<rest>[^\n\t|;]*)")
 _FIELD_TITLE = re.compile(r"(?i:dr|mr|mrs|ms|miss|mx|prof|doctor)\.?[ \t]+")
 _FIELD_KIN = re.compile(r"(?i:" + _KIN_WORDS.strip("()?:") + r"|mom|dad|partner|child|guardian|caregiver)s?[ \t]*[,:]?[ \t]+")
-_FIELD_END = re.compile(r"[ \t]{2,}|[ \t]*\(|[ \t]+-[ \t]|\d|@|[;/]|,[ \t]*(?:MD|DO|NP|PA-C|PA|RN|LPN|PhD|FNP|APRN|CNM|DNP)\b")
+# Credentials after a comma end a field's value: "Pharmacist: Lucía Fernández, PharmD." (plan rerun of
+# 2026-12-10, DID-OTH-07). Longer forms first, so "PA-C" is not read as "PA".
+_FIELD_CREDENTIALS = sorted(
+    "MD M.D. DO D.O. NP PA-C PA RN LPN LVN PhD Ph.D. PharmD RPh FNP FNP-C APRN CRNP CNM CRNA DNP DPT PT OT OTR SLP "
+    "CCC-SLP RD RDN LCSW LMSW LICSW MSW LPC LMFT PsyD DDS DMD OD DPM DVM DC MBBS MPH MBA BSN MSN FACR FACP FRCPC".split(),
+    key=len, reverse=True)
+_FIELD_END = re.compile(r"[ \t]{2,}|[ \t]*\(|[ \t]+-[ \t]|\d|@|[;/]|,[ \t]*(?:"
+                        + "|".join(re.escape(c) for c in _FIELD_CREDENTIALS) + r")(?![A-Za-z])")
 _NAME_FIELDS = ("PATIENT", "PERSON", "DOCTOR")
 _CODE_FIELDS = ("MRN", "SSN", "ACCOUNT", "HEALTH_PLAN", "LICENSE", "ID", "DEVICE", "VEHICLE")
 
