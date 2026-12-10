@@ -7,7 +7,7 @@ tests, and approval from every workstream owner (see contracts/README.md).
 Spec references: docs/design/PHASE1_SPEC.md sections 6 (data model), 8 (report), 10 (API).
 """
 
-CONTRACT_VERSION = "0.9.0"
+CONTRACT_VERSION = "0.10.0"
 
 from .document import (  # noqa: E402
     MARK_KINDS, Box, CanonicalDocument, ContentUnit, CoveredArea, Locator, LocatorKind, Page, SourceType,

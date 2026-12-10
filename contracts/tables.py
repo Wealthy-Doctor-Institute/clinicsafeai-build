@@ -103,8 +103,299 @@ def normalize_header(text: str) -> str:
 
 
 def header_category(text: str) -> str | None:
-    """The identifier category a column header names, or None."""
-    return BY_HEADER.get(normalize_header(text))
+    """The identifier category a column header, a field label, a JSON key or a form field name names,
+    in any writing ("Patient name", "patient_first_name", "emergencyContactName", "Pt First Nm",
+    "contact[0]/name/given[0]"), or None. A label that can also name something else ("Name" over a
+    drug list, "Mother" over a family history) gives None here: see `field_category` and
+    `column_categories` (contract 0.10.0)."""
+    exact = BY_HEADER.get(normalize_header(text))
+    if exact is not None:
+        return exact
+    category, sure = field_category(text)
+    return category if sure else None
+
+
+# -- labels in any writing (contract 0.10.0) ----------------------------------------------------------
+_HEADER_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+_EXPAND = {"nm": ["name"], "fname": ["first", "name"], "lname": ["last", "name"], "mname": ["middle", "name"],
+           "fullname": ["full", "name"], "firstname": ["first", "name"], "lastname": ["last", "name"],
+           "givenname": ["given", "name"], "familyname": ["family", "name"], "surname": ["surname", "name"],
+           "nickname": ["nick", "name"], "pt": ["patient"], "pts": ["patient"], "dr": ["doctor"], "phys": ["physician"],
+           "nok": ["kin"], "dob": ["dob"], "addr": ["address"], "tel": ["phone"], "telephone": ["phone"],
+           "cellphone": ["phone"], "mobilephone": ["phone"], "emailaddress": ["email"], "zipcode": ["zip"],
+           "postcode": ["zip"], "username": ["username"], "userid": ["username"], "emergencycontact": ["emergency", "contact"],
+           "nextofkin": ["kin"], "caregiver": ["caregiver"], "referredby": ["referred"], "signedby": ["signed"]}
+NAME_WORDS = frozenset({"name", "names", "first", "last", "given", "family", "middle", "maiden", "surname", "forename",
+                        "full", "legal", "preferred", "nick", "alias", "aka", "initials"})
+_PATIENT_ROLES = frozenset({"patient", "member", "subscriber", "insured", "client", "resident", "beneficiary", "enrollee",
+                            "subject"})
+# Roles whose value is a person whatever it looks like, and roles whose value may be something else
+# ("Mother: breast cancer", "Interpreter: Spanish"): those count only when the value reads as a name.
+_PERSON_ROLES = frozenset({"emergency", "kin", "guardian", "caregiver", "witness", "proxy", "poa", "guarantor",
+                           "responsible", "accompanied"})
+_WEAK_PERSON_ROLES = frozenset({"contact", "spouse", "partner", "husband", "wife", "mother", "father", "mom", "dad",
+                                "parent", "sibling", "son", "daughter", "relative", "interpreter", "brother", "sister",
+                                "informant", "historian"})
+_ROLE_FILLER = frozenset({"by", "of", "the", "primary", "care", "electronically", "case", "social", "contact", "on", "call",
+                          "in", "charge", "assigned", "treating", "health", "legal", "party", "person", "general",
+                          "family"})
+# A part of a name on its own may label something else ("Last: 3/14", "Family: supportive").
+_LONE_NAME_PARTS = frozenset({"first", "last", "given", "family", "middle", "maiden", "full", "legal", "preferred"})
+_DOCTOR_ROLES = frozenset({"doctor", "physician", "provider", "pcp", "attending", "referring", "referred", "ordering",
+                           "ordered", "prescriber", "prescribing", "clinician", "nurse", "rn", "np", "surgeon", "therapist",
+                           "author", "signed", "signer", "cosigned", "cosigner", "reviewer", "reviewed", "dictated",
+                           "transcribed", "practitioner", "generalpractitioner", "consultant", "consulting", "rendering",
+                           "performer", "pharmacist", "midwife", "dentist", "psychiatrist", "psychologist", "counselor",
+                           "counsellor", "requester", "recorder", "asserter", "attender", "manager", "worker"})
+# Words that make a label name a thing, not a person: "Drug name", "Test name", "Facility name".
+NOT_PERSON_WORDS = frozenset({
+    "drug", "drugs", "medication", "medications", "med", "meds", "medicine", "test", "tests", "lab", "labs", "product",
+    "brand", "generic", "file", "user", "login", "facility", "clinic", "practice", "hospital", "pharmacy", "insurance",
+    "insurer", "plan", "payer", "payor", "carrier", "company", "employer", "organization", "organisation", "org",
+    "study", "protocol", "procedure", "device", "program", "programme", "sheet", "field", "column", "document", "report",
+    "specimen", "organism", "vaccine", "manufacturer", "diagnosis", "problem", "allergy", "allergen", "condition", "code",
+    "unit", "department", "dept", "ward", "location", "site", "room", "bed", "service", "team", "group", "list", "form",
+    "template", "order", "item", "category", "type", "class", "project", "task", "event", "tag", "label", "title",
+    "street", "city", "county", "state", "country", "town", "school", "image", "photo", "picture", "attachment",
+    "panel", "assay", "analyte", "component", "result", "results", "pathogen", "virus", "bacteria", "species", "gene",
+    "variant", "coding", "valueset", "system", "display_name", "resource", "resourcetype", "language"})
+# Labels naming other identifiers, by the first word found (checked before names: "Mother DOB" is a date).
+_OTHER_WORDS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("IP", frozenset({"ip"})),
+    ("EMAIL", frozenset({"email"})),
+    ("URL", frozenset({"url", "website", "web"})),
+    ("FAX", frozenset({"fax"})),
+    ("PHONE", frozenset({"phone", "mobile"})),
+    ("SSN", frozenset({"ssn"})),
+    ("MRN", frozenset({"mrn"})),
+    ("DATE", frozenset({"dob", "birth", "birthdate", "birthday", "date", "dod", "death"})),
+    ("ZIP", frozenset({"zip", "postal"})),
+    ("CITY", frozenset({"city", "town"})),
+    ("STREET", frozenset({"address", "street"})),
+    ("AGE", frozenset({"age"})),
+    ("USERNAME", frozenset({"username"})),
+)
+# Words that make a label name a kind or a count of something, not one person's value.
+_ABOUT_A_KIND = frozenset({"bucket", "buckets", "group", "range", "band", "bracket", "category", "type", "count", "total",
+                           "flag", "status", "format", "source", "method", "verified", "consent", "preference",
+                           "preferred_method", "missing", "valid", "invalid", "changed", "updated", "unknown"})
+# FHIR: the parts of a HumanName, and the references whose display text is a person's name.
+_NAME_PARTS = frozenset({"given", "family", "prefix", "suffix", "text"})
+_REFERENCE_DOCTOR = frozenset({"generalpractitioner", "performer", "author", "requester", "recorder", "asserter",
+                               "practitioner", "attender", "participant", "individual", "careprovider", "referrer",
+                               "prescriber", "enterer", "verifier", "authenticator", "legalauthenticator"})
+_REFERENCE_PATIENT = frozenset({"subject", "patient", "beneficiary", "policyholder", "subscriber"})
+
+
+def header_words(text: str) -> list[str]:
+    """The words of a label in any writing, lower case, common short forms spelled out:
+    "emergencyContactName" -> emergency contact name; "pt_first_nm" -> patient first name."""
+    out: list[str] = []
+    for word in _HEADER_WORD.findall(text or ""):
+        word = word.lower()
+        out.extend(_EXPAND.get(word, [word]))
+    joined = []
+    for word in out:                                       # "e mail" -> email, "zip code" -> zip
+        if joined and joined[-1] == "e" and word == "mail":
+            joined[-1] = "email"
+        elif joined and joined[-1] in ("zip", "postal") and word == "code":
+            continue
+        elif joined and joined[-1] == "social" and word == "security":
+            joined[-1] = "ssn"
+        elif joined and joined[-1] == "medical" and word == "record":
+            joined[-1] = "mrn"
+        elif joined and joined[-1] == "next" and word == "of":
+            continue
+        elif joined and joined[-1] == "next" and word == "kin":
+            joined[-1] = "kin"
+        elif joined and joined[-1] == "cell" and word in ("phone", "number", "no", "num"):
+            joined[-1] = "phone"
+        else:
+            joined.append(word)
+    if joined == ["cell"]:
+        joined = ["phone"]
+    return joined
+
+
+def field_category(label: str) -> tuple[str | None, bool]:
+    """(category, sure) for a label of a person or another identifier, in any writing; a JSON path
+    ("contact[0]/name/given[0]") is read by its last keys, FHIR names and references included.
+    `sure` is False for labels that may name something else ("Name", "Contact", "Mother",
+    "Interpreter"): their value counts only when it reads as a name (`name_shaped`)."""
+    segments = [seg for seg in re.split(r"[/]", re.sub(r"\[\d+\]", "", label or "")) if seg.strip()]
+    if not segments:
+        return None, False
+    if len(segments) > 1:
+        keys = [normalize_header(seg) for seg in segments]
+        last, parents = keys[-1], keys[:-1]
+        if last in _NAME_PARTS and "name" in parents:     # FHIR HumanName
+            owner = parents[:parents.index("name")] or parents
+            return _role_category(set(owner), default="PATIENT"), True
+        if last == "display" and parents:
+            if parents[-1] in _REFERENCE_DOCTOR:
+                return "DOCTOR", True
+            if parents[-1] in _REFERENCE_PATIENT:
+                return "PATIENT", True
+        category, sure = field_category(segments[-1])
+        if category is None and set(header_words(segments[-1])) <= NAME_WORDS:
+            parent, _ = field_category(segments[-2] + " name")   # "emergencyContact/name"
+            if parent is not None:
+                return parent, True
+        if category in _NAME_CATEGORIES and not sure and len(segments) > 1:
+            parent = _role_category(set(header_words(segments[-2])), default=None)
+            if parent is not None:
+                return parent, True
+            if set(header_words(segments[-2])) & NOT_PERSON_WORDS:
+                return None, False
+        return category, sure
+    words = header_words(segments[0])
+    if not words or len(words) > 8:
+        return None, False
+    if set(words) & NOT_PERSON_WORDS:
+        return None, False
+    found = set(words)
+    if found & _ABOUT_A_KIND:
+        return None, False                                 # "age_bucket", "phone_type", "date_range": no value of one
+    for category, keys in _OTHER_WORDS:
+        if found & keys:
+            if category == "STREET" and found & {"email", "ip", "web"}:
+                continue
+            return category, True
+    if found & {"id", "number", "no", "num", "ref", "reference", "identifier"}:
+        return ("MRN", True) if found & _PATIENT_ROLES else (None, False)
+    named = bool(found & NAME_WORDS)
+    role = _role_category(found, default=None)
+    if found <= {"patient", "client", "subject", "member", "resident"}:
+        return "PATIENT", False                            # "Patient: seen and examined"
+    if found <= {"signed", "signature", "author"}:
+        return "PERSON", False                             # "Signed:" the patient, or a clinician
+    if found <= _WEAK_PERSON_ROLES | {"by"} and not named:
+        return "PERSON", False                             # "Mother: breast cancer", "Interpreter: Spanish"
+    # A role names a person's column only on its own or with "name": "Attending", "Referred by", "Next of
+    # kin", "Primary care physician"; "patient_balance", "provider_type", "nurse_station" are no names.
+    roles_only = found <= (_PERSON_ROLES | _DOCTOR_ROLES | _PATIENT_ROLES | _ROLE_FILLER)
+    if role is not None and (named or roles_only) and found & (_PERSON_ROLES | _DOCTOR_ROLES | _PATIENT_ROLES | {"contact"}):
+        return role, True
+    if named:
+        if found <= {"name", "names", "full"} or found <= _LONE_NAME_PARTS:
+            return "PATIENT", False                        # "Name": a person, or a drug, a test...
+        return ("PATIENT", True) if role is None else (role, True)
+    return None, False
+
+
+_NAME_CATEGORIES = ("PATIENT", "PERSON", "DOCTOR")
+
+
+def _role_category(words: set[str], default: str | None) -> str | None:
+    if words & (_PERSON_ROLES | _WEAK_PERSON_ROLES):
+        return "PERSON"
+    if words & _DOCTOR_ROLES:
+        return "DOCTOR"
+    if words & _PATIENT_ROLES:
+        return "PATIENT"
+    return default
+
+
+# Values that follow a person's label but are not a name.
+NOT_NAME_VALUES = frozenset({
+    "none", "n/a", "na", "nil", "unknown", "unk", "self", "same", "patient", "pt", "declined", "refused", "deceased",
+    "alive", "living", "died", "dead", "healthy", "well", "pending", "tbd", "yes", "no", "see", "not", "on", "as",
+    "per", "by", "via", "the", "a", "an", "his", "her", "their", "mother", "father", "mom", "dad", "wife", "husband",
+    "spouse", "partner", "son", "daughter", "sister", "brother", "parent", "parents", "child", "children", "friend",
+    "neighbor", "neighbour", "caregiver", "guardian", "aunt", "uncle", "niece", "nephew", "grandmother", "grandfather",
+    "cousin", "family", "staff", "team", "nursing", "office", "desk", "phone", "cell", "home", "work", "email",
+    "english", "spanish", "french", "mandarin", "cantonese", "chinese", "vietnamese", "arabic", "russian",
+    "portuguese", "haitian", "creole", "korean", "japanese", "tagalog", "hindi", "urdu", "punjabi", "bengali",
+    "polish", "italian", "german", "somali", "amharic", "farsi", "persian", "turkish", "asl", "sign", "language",
+    "interpreter", "cancer", "htn", "hypertension", "diabetes", "dm", "cad", "mi", "cva", "stroke", "copd", "asthma",
+    "adopted", "a&w", "aw", "history", "hx", "negative", "positive", "noncontributory", "unremarkable", "md", "do", "rn",
+    "np", "pa", "dr", "mr", "mrs", "ms", "on-call", "oncall", "covering", "resident", "fellow", "intern", "attending",
+    "nurse", "unassigned", "none.", "nka", "nkda", "reliable", "unreliable",
+    "supportive", "involved", "present", "absent", "available", "unavailable", "notified", "aware", "updated",
+    "informed", "consented", "bedside", "chart", "records", "ems", "police", "sw", "cm", "pcp", "er", "ed", "icu"})
+_RELATIONS = frozenset({"son", "daughter", "wife", "husband", "spouse", "partner", "mother", "father", "mom", "dad",
+                        "sister", "brother", "parent", "guardian", "caregiver", "friend", "neighbor", "neighbour",
+                        "aunt", "uncle", "niece", "nephew", "grandson", "granddaughter", "grandmother", "grandfather",
+                        "self", "patient"})
+_VALUE_TOKEN = re.compile(r"[^\W\d_][\w'’.-]*")
+
+
+def name_shaped(value: str) -> bool:
+    """A value that reads as a person's name in any casing: one to four words of letters ("will walker",
+    "MAY STONE", "Turner, Grace", "O'Neil-Watkins"), no digit, none of them a word that is not a name. A
+    relation in brackets after it is allowed ("bill price (son)")."""
+    text = re.sub(r"[ \t]*\((?:" + "|".join(sorted(_RELATIONS)) + r")\)[ \t]*$", "", (value or "").strip(), flags=re.I)
+    text = text.strip().strip(".,;:")
+    if not text or len(text) > 60 or re.search(r"\d|@|/|\\|[(){}\[\]<>=+*#%$&|]", text):
+        return False
+    words = [w.strip(".'’-").lower() for w in re.split(r"[\s,]+", text) if w.strip(".'’-")]
+    if not 1 <= len(words) <= 4 or len(_VALUE_TOKEN.findall(text)) != len(words):
+        return False
+    return not any(w in NOT_NAME_VALUES for w in words)
+
+
+def names_in_any_case(values: list[str]) -> bool:
+    """Most values of a column read as names in any casing (`name_shaped`) and are not one repeated word."""
+    filled = [v.strip() for v in values if v and v.strip()]
+    if not filled:
+        return False
+    shaped = [v for v in filled if name_shaped(v)]
+    return len(shaped) * 2 >= len(filled) and (len({v.lower() for v in shaped}) > 1 or len(filled) == 1)
+
+
+# Columns that show a table is about people: their identifiers, sex, date of birth.
+_PERSON_CONTEXT = frozenset({"MRN", "SSN", "PHONE", "EMAIL", "STREET", "ZIP", "CITY", "AGE", "HEALTH_PLAN", "ACCOUNT"})
+_PERSON_CONTEXT_HEADERS = frozenset({"dob", "dateofbirth", "birthdate", "birthday", "sex", "gender", "race",
+                                     "ethnicity", "maritalstatus", "patientid", "mrn"})
+
+
+def column_categories(headers: list[str], values: dict[int, list[str]]) -> dict[int, str | None]:
+    """The category of each column of one table, from its header, the table's other headers and the
+    column's values (contract 0.10.0). A header that names a person surely ("First name",
+    "emergencyContactName") gives that category whatever the values' casing. One that may name
+    something else ("Name", "Contact", "Mother") does so when the table is about people (another
+    column holds a record number, a date of birth, a phone number...) and its values read as names in
+    any casing; in a table of clinical values (dose, route, result) it never does; otherwise only when
+    its values look like names written with capitals."""
+    out: dict[int, str | None] = {}
+    sure: dict[int, bool] = {}
+    for col, header in enumerate(headers):
+        exact = BY_HEADER.get(normalize_header(header))
+        if exact is not None and normalize_header(header) not in AMBIGUOUS_NAME_HEADERS:
+            out[col], sure[col] = exact, True
+        else:
+            category, certain = field_category(header)
+            if exact is not None:
+                category, certain = exact, False
+            out[col], sure[col] = category, certain
+    person = any(out.get(c) in _PERSON_CONTEXT | set(_NAME_CATEGORIES) and sure.get(c) for c in out) or any(
+        normalize_header(h) in _PERSON_CONTEXT_HEADERS for h in headers)
+    clinical = any(clinical_header(h) for h in headers)
+    for col, category in list(out.items()):
+        if category is None or sure[col]:
+            continue
+        column = values.get(col, [])
+        if person and names_in_any_case(column):
+            continue
+        if clinical and not person:
+            out[col] = None
+        elif not looks_like_names(column):
+            out[col] = None
+    return out
+
+
+def field_label_before(text: str) -> str | None:
+    """The category of a person's label right before a value ("Emergency contact: ", "patient/firstName: ",
+    "NOK - "), or None."""
+    match = _LABEL_BEFORE.search(text[-90:] if text else "")
+    if not match:
+        return None
+    category, _ = field_category(match.group("label"))
+    return category if category in _NAME_CATEGORIES else None
+
+
+_LABEL_BEFORE = re.compile(r"(?:^|\n|[\t|;]|\s{2})[ \t]*(?P<label>[^\W\d_][\w /&'’()#.\[\]-]{0,60}?)[ \t]*(?:[:=]|\s-)[ \t]*"
+                           r"(?:(?:Dr|Mr|Mrs|Ms|Miss|Mx)\.?[ \t]+)?$")
 
 
 def clinical_header(text: str) -> bool:

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.9.0
+  version: 0.10.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -36,7 +36,7 @@ components:
         warnings: {type: array, items: {type: string}}
         export_formats:
           type: array
-          description: "Download formats for this file, the same type as the upload first (D-33); always among contracts.EXPORT_FORMATS[source_type]"
+          description: "Download formats for this file, the same type as the upload first (D-33); always among contracts.EXPORT_FORMATS[source_type]. Contract 0.10.0: without page formats (pdf, png, jpg, tiff) when a page is too large to draw"
           items: {type: string, enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff]}
         task_id: {type: [string, "null"], description: "History task code of this job (D-35); random, never the job id"}
         progress:
@@ -355,6 +355,7 @@ paths:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
         "200": {description: PNG picture of the page, content: {image/png: {schema: {type: string, format: binary}}}}
         "404": {$ref: "#/components/responses/Problem"}   # page_not_found, or a file without pages
+        "413": {$ref: "#/components/responses/Problem"}   # page_too_large (contract 0.10.0): a page too large to draw
   /jobs/{job_id}/areas:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
     post:
@@ -587,6 +588,7 @@ paths:
                   unknown_tokens: {type: array, items: {type: string}}
         "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "413": {description: "text_too_long (contract 0.10.0): more than 1,000,000 characters, or a JSON body over 8 MiB (any JSON route)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /restore/file:
     post:
       summary: >

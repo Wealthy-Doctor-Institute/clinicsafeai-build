@@ -216,7 +216,7 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.9.0"   # 0.6.0: changes from the test plan (D-44)
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.10.0"   # 0.6.0: changes from the test plan (D-44)
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
@@ -383,3 +383,20 @@ def test_contract_0_9_0_changes():
     assert set(schemas["TableRisk"]["required"]) >= {"applies", "k", "rows", "at_risk", "suggestions"}
     assert {"get", "post"} <= set(paths["/jobs/{job_id}/risk"]) and {"get", "put"} <= set(paths["/wordlists"])
     assert paths["/wordlists"]["get"]["x-contains-phi"] is True
+
+
+
+def test_contract_0_10_0_changes():
+    """D-49, D-50: labels in any writing; column decisions from the whole table; limits from security testing."""
+    from contracts.tables import (column_categories, field_category, field_label_before, header_category, header_words,
+                                  name_shaped, names_in_any_case)
+    assert header_words("emergencyContactName") == ["emergency", "contact", "name"]
+    assert header_category("pt_first_nm") == "PATIENT" and header_category("contact[0]/name/given[0]") == "PERSON"
+    assert field_category("Name") == ("PATIENT", False) and field_category("Drug name") == (None, False)
+    assert column_categories(["Name", "Dose", "Route"], {0: ["metformin"]}) == {0: None, 1: None, 2: None}
+    assert column_categories(["Name", "MRN"], {0: ["will walker", "grace bell"]})[0] == "PATIENT"
+    assert name_shaped("MAY STONE") and not name_shaped("breast cancer") and names_in_any_case(["will walker", "may case"])
+    assert field_label_before("Emergency contact: ") == "PERSON"
+    paths = _api()["paths"]
+    assert "413" in paths["/jobs/{job_id}/pages/{page}"]["get"]["responses"]
+    assert "413" in paths["/restore"]["post"]["responses"]
