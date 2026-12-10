@@ -12,3 +12,6 @@
 - Export file names come from one helper, `neutral_name()` in `documents/export.py` (to be written in M2), producing `deidentified_YYYY-MM-DD_NNNN.<ext>`; never derive a name from the source file.
 - Test fixtures are generated synthetic files; never commit a real document.
 - Run `python -m pytest -q tests/documents tests/contracts tests/integration` before opening a pull request.
+- A layout copied through an allow-list still holds free-text names: keep a Word style name or id, an Excel cell style name or a font name only when it is the program's own (`_names.py`), and save every picture of a download from its pixels only (`pages.pixels_only`: Pillow writes a picture's own comment and colour profile into what it saves) (D-50).
+- Columns, keys and form fields: decide each column of a table through `contracts.tables.column_categories` (header, the other headers and the values), never from one header alone; a PDF form field's tooltip or name is its label (D-49).
+- A file may be built to exhaust memory or time: unpack zip parts and PDF content streams piece by piece against a limit (`MAX_PART_BYTES`, `_drawing_size`), and refuse with a reason rather than read on (D-50).

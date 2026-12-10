@@ -9,3 +9,5 @@
 - Write the failing test first for any change to detection, transformation, gate, vault or export re-scan, and add a seeded-identifier leak test for any new output path.
 - Tests run without model downloads by default (`rules` engine); model-dependent tests are marked and run in the benchmark job.
 - Run `python -m pytest -q tests/ -k "not integration"` and then `tests/integration` before opening a pull request.
+- Names that are also ordinary words (Will, May, Grace, Hope, Mark, Bill...): a label, column header, JSON key or form field naming a person decides first, in any casing (`recognizers.field_hits`, `contracts.tables.field_category`); in running text the words around the word decide (`deid/context.py`: a person's verb after it, a contact verb or role before it, or a base verb or noun after it). Casing alone never replaces or drops such a word (D-49).
+- Regular expressions run on up to 1,000,000 characters of one unit: a pattern must take linear time on a long run without spaces ("a.a.a.", base64). Start a match only where a run starts (a lookbehind) and test growth with `tests/test_security_2026_12_09.py` (D-50).
