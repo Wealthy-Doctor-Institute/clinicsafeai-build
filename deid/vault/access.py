@@ -168,6 +168,15 @@ class DesktopVault:
             _check_days(days)
             db.set_retention_days(days)
 
+    def word_lists(self) -> dict:
+        """The clinic's word lists (contract 0.9.0, D-47); the vault must be unlocked."""
+        with self._lock:
+            return self._open_db().word_lists()
+
+    def set_word_lists(self, lists: dict) -> None:
+        with self._lock:
+            self._open_db().set_word_lists(lists)
+
     def delete_patient(self, token: str) -> dict[str, int]:
         with self._lock:
             db = self._open_db()

@@ -42,6 +42,7 @@ from .names import (
 )
 from .pipeline import DeidConfig, Deidentifier, _trim, normalize_text
 from .recognizers import _STATE_ABBR
+from . import risk
 from .release import release_gate
 from .taxonomy import CLINICAL_TERMS, PAYER_NAMES, RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
 from .vault import InMemoryTokenVault
@@ -173,6 +174,7 @@ class _Job:
     progress: Callable[[int, int], bool] | None = None
     done: int = 0
     total: int = 0
+    never: frozenset[str] = frozenset()                         # the clinic's never-list when checked (D-47)
 
 
 def _unprotected_text(text: str, protected: list[tuple[int, int]]) -> bool:
@@ -200,6 +202,17 @@ def _subtract(span: tuple[int, int], taken: list[tuple[int, int]]) -> list[tuple
     return parts
 
 
+def never_word_ok(text: str) -> bool:
+    """A word or name for the never-list: some letters, no more than three digits, and not an
+    email, a web address or a date."""
+    words = " ".join(str(text).split())
+    if not 2 <= len(words) <= 200 or not any(ch.isalpha() for ch in words):
+        return False
+    if "@" in words or "://" in words or words.lower().startswith("www.") or sum(ch.isdigit() for ch in words) > 3:
+        return False
+    return not re.search(r"\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}", words)
+
+
 class EditCutsItem(ValueError):
     """Typed wording that would cut through an item (contract 0.8.0, D-46)."""
 
@@ -219,6 +232,65 @@ class ClinicPrivacyEngine:
             engines=tuple(engines), mode="tokenize", threshold=threshold, secret="not-used-by-tokenize",
             verify_engines=tuple(verify_engines), vault=self.vault, allow_list=tuple(CLINICAL_TERMS)))
         self._jobs: dict[str, _Job] = {}
+        self._always: list[tuple[re.Pattern, str]] = []      # the clinic's word lists (D-47)
+        self._never: frozenset[str] = frozenset()
+
+    # -- the clinic's word lists (contract 0.9.0, D-47) ---------------------------------------
+    def set_word_lists(self, always: list[tuple[str, str]], never: list[str]) -> None:
+        """Words always replaced (with their type) and words never replaced on their own, used for
+        every file checked afterwards. A never-list word may not be a number, a date, an email or
+        a web address. Raises ValueError for an entry that cannot be used."""
+        patterns = []
+        for text, category in always:
+            words = " ".join(str(text).split())
+            if category not in CATEGORIES or category == "WORDING" or len(words) < 2 or len(words) > 200 \
+                    or not any(ch.isalnum() for ch in words):
+                raise ValueError("an always-list entry needs a type and some text")
+            body = r"\s+".join(re.escape(w) for w in words.split())
+            patterns.append((re.compile(r"(?<![\w])" + body + r"(?![\w])", re.IGNORECASE), category))
+        kept = set()
+        for text in never:
+            words = " ".join(str(text).split())
+            if not never_word_ok(words):
+                raise ValueError("a never-list entry must be a word or name, not a number, date or address")
+            kept.add(words.lower())
+        if kept & {" ".join(t.split()).lower() for t, _ in always}:
+            raise ValueError("a word cannot be on both lists")
+        self._always, self._never = patterns, frozenset(kept)
+
+    def _from_lists(self, job: _Job, unit_id: str, findings: list[Finding]) -> None:
+        """The always-list words in a unit that no item covers yet."""
+        if not self._always:
+            return
+        u = job.units[unit_id]
+        taken = [job.spans[f.finding_id] for f in findings if f.unit_id == unit_id]
+        for pattern, category in self._always:
+            for m in pattern.finditer(u.text):
+                if any(a < m.end() and m.start() < b for a, b in taken):
+                    continue
+                findings.append(self._finding(job, unit_id, m.start(), m.end(), category, 1.0, ["clinic_list"], "auto"))
+                taken.append((m.start(), m.end()))
+
+    # -- table risk (contract 0.9.0, D-47) ----------------------------------------------------
+    def table_risk(self, doc: CanonicalDocument, result: DocumentResult) -> dict:
+        return risk.table_risk(doc, result)
+
+    def coarsen_column(self, doc: CanonicalDocument, result: DocumentResult, sheet: int, column: int,
+                       action: str) -> DocumentResult:
+        """Each cell of a quasi-identifier column made coarser (ages in bands, years as decades, or
+        left out), as the reviewer's wording. Raises ValueError for another column or action."""
+        if action not in ("age_band", "decade", "drop"):
+            raise ValueError("unknown action")
+        cells = risk.column_cells(doc, sheet, column)
+        if not cells:
+            raise ValueError("not a column of age, sex, ZIP, year, race or diagnosis")
+        edits = []
+        for unit in cells:
+            shown = result.redacted_units.get(unit.unit_id, "")
+            coarse = risk.coarsen(shown, action)
+            if coarse != shown.strip() and unit.text:
+                edits.append((unit.unit_id, 0, len(unit.text), coarse))
+        return self.reword_many(doc, result, edits, checked=False) if edits else result
 
     # -- contracts.PrivacyEngine -------------------------------------------------------------
     def process_document(self, doc: CanonicalDocument,
@@ -249,6 +321,7 @@ class ClinicPrivacyEngine:
             text, _, index_map = normalize_text(unit.text)
             job.units[unit.unit_id] = _Unit(text, index_map)
         job.progress, job.total = progress, 2 * len(doc.units)
+        job.never = self._never
         self._jobs[doc.job_id] = job
         if progress is not None and progress(0, job.total) is False:
             raise Cancelled()
@@ -311,6 +384,7 @@ class ClinicPrivacyEngine:
                 findings.append(self._finding(job, unit.unit_id, item["start"], item["end"], item["entity"],
                                               item["score"], list(item["sources"]), "review",
                                               _REVIEW_REASON.get(item["kind"], "low_confidence")))
+            self._from_lists(job, unit.unit_id, findings)
         if doc.units:
             self._tick(job)
         job.done = len(doc.units)                  # the second half: each unit checked again
@@ -530,37 +604,57 @@ class ClinicPrivacyEngine:
         """The reviewer's own wording in place of characters start..end of a unit (contract 0.8.0,
         D-46). The span holds items whole or none; review items inside it are decided by the
         wording. The typed text is checked first: WordingRefused names what it contains."""
+        return self.reword_many(doc, result, [(unit_id, start, end, text)])
+
+    def reword_many(self, doc: CanonicalDocument, result: DocumentResult, edits: list[tuple[str, int, int, str]],
+                    checked: bool = True) -> DocumentResult:
+        """Several wordings at once, each unit worked out again once. With `checked` False the texts
+        were made by the engine from a fixed pattern (a coarsening, D-47) and are not checked. Earlier
+        wording wholly inside a new span gives way to it."""
         job = self._job(result.job_id)
-        u = job.units.get(unit_id)
-        if u is None or u.failed:
-            raise ValueError(f"unknown unit {unit_id!r}")
-        if not 0 <= start < end <= u.index_map[-1] or len(text) > 2000:
-            raise ValueError("selection is outside the unit text")
-        kept = u.index_map[:-1]
-        ns, ne = bisect.bisect_left(kept, start), bisect.bisect_left(kept, end)
-        if ne <= ns:
-            raise ValueError("selection contains no text")
         findings = copy.deepcopy(result.findings)
-        inside = []
-        for f in findings:
-            if f.unit_id != unit_id:
-                continue
-            a, b = job.spans[f.finding_id]
-            if a < ne and ns < b:
-                if not (ns <= a and b <= ne) or f.category == "WORDING":
+        seen: dict[str, str | None] = {}
+        planned: list[tuple[str, int, int, str]] = []
+        for unit_id, start, end, text in edits:
+            u = job.units.get(unit_id)
+            if u is None or u.failed:
+                raise ValueError(f"unknown unit {unit_id!r}")
+            if not 0 <= start < end <= u.index_map[-1] or len(text) > 2000:
+                raise ValueError("selection is outside the unit text")
+            kept = u.index_map[:-1]
+            ns, ne = bisect.bisect_left(kept, start), bisect.bisect_left(kept, end)
+            if ne <= ns:
+                raise ValueError("selection contains no text")
+            for f in findings:
+                if f.unit_id != unit_id:
+                    continue
+                a, b = job.spans[f.finding_id]
+                if a < ne and ns < b and not (ns <= a and b <= ne):
                     raise EditCutsItem("the wording cuts through an item")
-                inside.append(f)
-        found = self._identifier_in(text)
-        if found is not None:
-            raise WordingRefused(found)
-        for f in inside:
-            if f.status == "review":
-                f.status = "removed_by_user"        # the reviewer's words take its place
-        edit = self._finding(job, unit_id, ns, ne, "WORDING", 1.0, ["reviewer"], "added_by_user")
-        job.wording[edit.finding_id] = text
-        findings.append(edit)
+            if checked:
+                if text not in seen:
+                    seen[text] = self._identifier_in(text)
+                if seen[text] is not None:
+                    raise WordingRefused(seen[text])
+            planned.append((unit_id, ns, ne, text))
+        changed = []
+        for unit_id, ns, ne, text in planned:
+            for f in list(findings):
+                if f.unit_id != unit_id:
+                    continue
+                a, b = job.spans[f.finding_id]
+                if ns <= a and b <= ne:
+                    if f.category == "WORDING":
+                        findings.remove(f)                  # the new wording takes its place
+                        job.wording.pop(f.finding_id, None)
+                    elif f.status == "review":
+                        f.status = "removed_by_user"        # the reviewer's words take its place
+            edit = self._finding(job, unit_id, ns, ne, "WORDING", 1.0, ["reviewer"], "added_by_user")
+            job.wording[edit.finding_id] = text
+            findings.append(edit)
+            changed.append(unit_id)
         redacted = dict(result.redacted_units)
-        self._refresh(job, result.job_id, findings, [unit_id], redacted)
+        self._refresh(job, result.job_id, findings, list(dict.fromkeys(changed)), redacted)
         return self._result(job, result.job_id, findings, redacted)
 
     def _identifier_in(self, text: str) -> str | None:
@@ -744,6 +838,9 @@ class ClinicPrivacyEngine:
         finding_id = f"{unit_id}-f{job.counter:03d}"
         job.counter += 1
         job.spans[finding_id] = (start, end)
+        if status in ("auto", "review") and job.never and \
+                " ".join(job.units[unit_id].text[start:end].split()).lower() in job.never:
+            status, reason = "kept_by_user", "clinic_list"      # the clinic's never-list (D-47), shown to the reviewer
         job.first[finding_id] = (category, status)
         index_map = job.units[unit_id].index_map
         return Finding(finding_id, unit_id, index_map[start], index_map[end - 1] + 1, category,

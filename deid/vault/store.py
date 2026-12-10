@@ -189,6 +189,19 @@ class SqlCipherVault:
             return {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                     for table in ("documents", "tokens", "decisions")}
 
+    # -- the clinic's word lists (contract 0.9.0, D-47) ----------------------------------------
+    def word_lists(self) -> dict:
+        """{"always": [{"text", "category"}], "never": [text]}, stored encrypted with the vault."""
+        with self.batch():
+            raw = self._meta("word_lists")
+        lists = json.loads(raw) if raw else {}
+        return {"always": list(lists.get("always", [])), "never": list(lists.get("never", []))}
+
+    def set_word_lists(self, lists: dict) -> None:
+        value = json.dumps({"always": lists.get("always", []), "never": lists.get("never", [])}, ensure_ascii=False)
+        with self.batch():
+            self._set_meta("word_lists", value)
+
     # -- retention setting --------------------------------------------------------------------
     @property
     def retention_days(self) -> int:

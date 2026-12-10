@@ -219,6 +219,8 @@ def _paint(picture: Image.Image, scale: float, doc: CanonicalDocument, result: D
             if _inside(box, area):
                 spot = _px(box, scale, 1.0)
                 picture.paste(original.crop(spot), spot[:2])
+    for _kind, box in page.marks if page else ():      # faces and codes, whatever was read in them (D-47)
+        draw.rectangle(_px(box, scale, 2.0), fill=BLANK)
     for f, unit, i, box in _item_boxes(doc, result, number, scale):
         spot = _px(box, scale, 1.0)
         draw.rectangle(spot, fill=COVER)

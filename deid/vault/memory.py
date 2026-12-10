@@ -24,6 +24,15 @@ class InMemoryTokenVault:
         self._written: dict[tuple[str, str], str] = {}      # (token, doc id) -> value as first seen there
         self._order: dict[str, int] = {}                    # doc id -> when it was first seen
         self._lock = threading.Lock()
+        self._lists: dict = {"always": [], "never": []}       # the clinic's word lists (D-47), in memory only
+
+    def word_lists(self) -> dict:
+        with self._lock:
+            return {"always": list(self._lists["always"]), "never": list(self._lists["never"])}
+
+    def set_word_lists(self, lists: dict) -> None:
+        with self._lock:
+            self._lists = {"always": list(lists.get("always", [])), "never": list(lists.get("never", []))}
 
     def token_for(self, category: str, value: str, doc_id: str) -> str:
         if category not in TOKENIZED_CATEGORIES:

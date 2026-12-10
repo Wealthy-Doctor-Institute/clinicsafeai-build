@@ -588,6 +588,8 @@ def _paint(picture: Image.Image, scale: float, page, units, by_unit, areas, invi
                 draw.rectangle(_px(box, scale, 1.0), fill=BLANK)      # its replacement is on a band over it
     for box in moved:
         draw.rectangle(_px(box, scale, 1.0), fill=BLANK)
+    for _kind, box in page.marks:                     # faces and codes, whatever was read in them (D-47)
+        draw.rectangle(_px(box, scale, 2.0), fill=BLANK)
     for area in areas:
         draw.rectangle(_px(area.bbox, scale), fill=AREA)
 

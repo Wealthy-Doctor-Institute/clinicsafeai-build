@@ -25,6 +25,10 @@ pdfminer.six==20260107
 # (scripts/build_launcher.py --tesseract); without it pictures and scanned pages are not read.
 pypdfium2==5.15.2
 pillow==13.0.0
+# Picture checks (documents/picture_checks.py, D-47): faces with the Haar cascades shipped in the
+# package (nothing downloaded), barcodes and QR codes. Apache-2.0. Headless: no GUI libraries.
+opencv-python-headless==4.14.0.94
+numpy==2.4.6
 # Encrypted vault (deid/vault): SQLCipher binding, OS key store, Argon2id for the PIN and the
 # recovery key, AES key wrap for the recovery key.
 sqlcipher3==0.6.5

@@ -187,3 +187,15 @@ def test_errors_and_repr_carry_no_secret(vault):
         vault.change_pin("000000", "999888")
     for secret in (PIN, passphrase, "000000", "999888"):
         assert secret not in str(err.value) and secret not in repr(vault)
+
+
+def test_d47_the_clinic_s_word_lists_are_kept_encrypted_and_need_the_vault_unlocked(vault, tmp_path):
+    vault.setup(PIN, 30)
+    assert vault.word_lists() == {"always": [], "never": []}
+    lists = {"always": [{"text": "Dr. Okonkwo-Baptiste", "category": "DOCTOR"}], "never": ["Heberden"]}
+    vault.set_word_lists(lists)
+    vault.lock()
+    assert code(vault.word_lists) == "vault_locked"
+    assert b"Okonkwo" not in (tmp_path / "vault.db").read_bytes()              # encrypted on disk
+    vault.unlock(PIN)
+    assert vault.word_lists() == lists

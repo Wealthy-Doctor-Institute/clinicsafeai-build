@@ -51,6 +51,8 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024          # provisional until the spec sets a
 _FORM_OVERHEAD = 64 * 1024                    # multipart boundaries and part headers
 _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_status", "delete_job": "job_deleted",
            "get_view": "view", "resolve_finding": "decision", "add_finding": "finding_added", "add_edit": "wording_edited",
+           "get_risk": "table_risk", "coarsen": "wording_edited", "get_word_lists": "word_lists",
+           "put_word_lists": "word_lists_changed",
            "get_page": "page_view", "add_area": "area_added", "remove_area": "area_removed",
            "approve": "approve", "export": "download", "report": "report", "report_pdf": "report",
            "restore": "restore", "restore_file": "restore",
@@ -286,6 +288,28 @@ async def add_edit(request: Request) -> Response:
                                                 body["start"], body["end"], body["text"], request.state.audit))
 
 
+async def get_risk(request: Request) -> Response:
+    return JSONResponse(await _call(request, request.app.state.service.table_risk, request.path_params["job_id"]))
+
+
+async def coarsen(request: Request) -> Response:
+    body = await _json(request, sheet=(int, _MISSING), column=(int, _MISSING),
+                       action=(("age_band", "decade", "drop"), _MISSING))
+    service = request.app.state.service
+    return JSONResponse(await run_in_threadpool(service.coarsen, request.path_params["job_id"], body["sheet"],
+                                                body["column"], body["action"], request.state.audit))
+
+
+async def get_word_lists(request: Request) -> Response:
+    return JSONResponse(await _call(request, request.app.state.service.word_lists))
+
+
+async def put_word_lists(request: Request) -> Response:
+    body = await _json(request, always=(list, _MISSING), never=(list, _MISSING))
+    service = request.app.state.service
+    return JSONResponse(await run_in_threadpool(service.set_word_lists, body, request.state.audit))
+
+
 async def approve(request: Request) -> Response:
     body = await _json(request, attestation=(bool, _MISSING))
     return JSONResponse(await _call(request, request.app.state.service.approve, request.path_params["job_id"],
@@ -455,6 +479,10 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
         Route(f"{job}/findings/{{finding_id}}", resolve_finding, methods=["POST"]),
         Route(f"{job}/findings", add_finding, methods=["POST"]),
         Route(f"{job}/edits", add_edit, methods=["POST"]),
+        Route(f"{job}/risk", get_risk, methods=["GET"]),
+        Route(f"{job}/risk", coarsen, methods=["POST"]),
+        Route("/v1/wordlists", get_word_lists, methods=["GET"]),
+        Route("/v1/wordlists", put_word_lists, methods=["PUT"]),
         Route(f"{job}/pages/{{page}}", get_page, methods=["GET"]),
         Route(f"{job}/areas", add_area, methods=["POST"]),
         Route(f"{job}/areas/{{area_id}}", remove_area, methods=["DELETE"]),

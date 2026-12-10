@@ -173,4 +173,6 @@ def test_d46_a_file_refused_in_the_background_says_why(client):
     jid = answer.json()["job_id"]
     refused = wait_for(client, jid)
     assert refused.status_code == 422 and refused.json()["code"] == "empty_file"
-    assert client.get(f"/v1/jobs/{jid}").status_code == 404                # said once, then gone
+    assert client.get(f"/v1/jobs/{jid}").json()["code"] == "empty_file"     # said until it is removed
+    assert client.delete(f"/v1/jobs/{jid}").status_code == 204
+    assert client.get(f"/v1/jobs/{jid}").status_code == 404

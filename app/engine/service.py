@@ -99,6 +99,12 @@ PROBLEMS: dict[str, tuple[int, str]] = {
                             "beside it."),
     "nothing_there": (422, "There is no text in the box you drew. Please draw it around the words to mark."),
     "cancelled": (409, "This file was stopped before its check finished. Please add it again."),
+    # picture checks, table risk, word lists (contract 0.9.0, D-47)
+    "column_not_found": (422, "That column can't be made coarser. Choose a column of ages, years, ZIP codes, race or "
+                              "diagnoses."),
+    "invalid_word_lists": (422, "A word list could not be saved. Each always-replace entry needs a type; a never-replace "
+                                "entry must be a word or a name, not a number, a date, an email or a web address."),
+    "word_lists_not_available": (501, "Word lists are not available in this mode."),
     "invalid_selection": (422, "That selection could not be used. Please select the text again."),
     "not_ready": (409, "Some items still need your check. Please review them, then approve."),
     "attestation_required": (409, "Please tick the confirmation box before you approve."),
@@ -134,6 +140,7 @@ PROBLEMS: dict[str, tuple[int, str]] = {
 }
 
 
+MAX_REFUSED = 200                      # reasons kept for files refused in the background
 PREVIEW_DPI = 110                      # the download preview, as the page pictures of the review screen
 
 
@@ -199,6 +206,7 @@ class EngineService:
         self._worker: threading.Thread | None = None
         self._refused: dict[str, Problem] = {}
         self._downloads: dict[str, tuple[int, bytes]] = {}       # job -> (state, PDF download) for previews
+        self._lists_session = -1                 # vault session whose word lists the engine has (D-47)
         self.idle_lock_seconds = idle_lock_seconds
         self._last_activity = time.monotonic()
 
@@ -284,6 +292,8 @@ class EngineService:
                 log["reason"] = problem.code
                 if not job.cancelled:
                     self._refused[job_id] = problem
+                    while len(self._refused) > MAX_REFUSED:
+                        self._refused.pop(next(iter(self._refused)))
             except Exception as exc:             # never let an error message reach a log
                 outcome = "error"
                 log["error_type"] = type(exc).__name__
@@ -325,6 +335,7 @@ class EngineService:
             raise refusal
         if job.cancelled:
             raise Cancelled()
+        self._load_word_lists()                  # the clinic's lists, for this and every later file (D-47)
         try:
             with self._lock:
                 if background:
@@ -373,15 +384,16 @@ class EngineService:
         return Problem("nothing_read" if doc.pages else "empty_file")
 
     def get_job(self, job_id: str, log: dict) -> dict:
-        refused = self._refused.pop(job_id, None)
-        if refused is not None:                  # refused in the background: said once, with its reason
+        refused = self._refused.get(job_id)
+        if refused is not None:                  # refused in the background: said with its reason until removed
             raise refused
         job = self._job(job_id, processing_ok=True)
         log.update(file_type=job.source_type, gate=job.result.gate if job.result else None)
         return self._job_json(job)
 
     def delete_job(self, job_id: str, log: dict) -> None:
-        self._refused.pop(job_id, None)
+        if self._refused.pop(job_id, None) is not None:
+            return                               # a file refused in the background: its reason is removed
         job = self._job(job_id, allow_locked=True, processing_ok=True)   # removing patient data is allowed while locked
         log["file_type"] = job.source_type
         if job.state is JobState.PROCESSING:
@@ -420,7 +432,8 @@ class EngineService:
         writer = self.registry.page_writer
         boxes = writer.item_boxes(job.doc, job.result) if writer is not None and job.doc.pages else []
         return {"units": units,
-                "pages": [{"number": p.number, "width": p.width, "height": p.height} for p in job.doc.pages],
+                "pages": [{"number": p.number, "width": p.width, "height": p.height,
+                           "marks": [{"kind": k, "box": list(b)} for k, b in p.marks]} for p in job.doc.pages],
                 "page_boxes": [{"finding_id": f, "page": n, "box": list(b)} for f, n, b in boxes],
                 "areas": [_area_json(a) for a in job.areas]}
 
@@ -589,6 +602,86 @@ class EngineService:
         self.history.update(job_id, job.result, job.state.value)
         log["gate"] = job.result.gate
         return self._job_json(job)
+
+    # -- table risk (contract 0.9.0, D-47) ----------------------------------------------------
+    def table_risk(self, job_id: str, log: dict) -> dict:
+        job = self._job(job_id)
+        log["file_type"] = job.source_type
+        check = getattr(self.engine, "table_risk", None)
+        empty = {"applies": False, "k": 5, "rows": 0, "at_risk": 0, "smallest_group": None, "columns": [], "suggestions": []}
+        if not callable(check):
+            return empty
+        with self._lock:
+            return check(job.doc, job.result)
+
+    def coarsen(self, job_id: str, sheet: int, column: int, action: str, log: dict) -> dict:
+        job = self._job(job_id, JobState.NEEDS_REVIEW)
+        log["file_type"] = job.source_type
+        coarsen = getattr(self.engine, "coarsen_column", None)
+        if not callable(coarsen):
+            raise Problem("column_not_found")
+        try:
+            with self._lock:
+                job.result = coarsen(job.doc, job.result, sheet, column, action)
+        except ValueError:
+            raise Problem("column_not_found") from None
+        self.jobs.transition(job, JobState.NEEDS_REVIEW)
+        self.history.update(job_id, job.result, job.state.value)
+        log["gate"] = job.result.gate
+        return self._job_json(job)
+
+    # -- the clinic's word lists (contract 0.9.0, D-47) ---------------------------------------
+    def _list_store(self):
+        for holder in (self.access, self.vault):
+            if callable(getattr(holder, "word_lists", None)) and callable(getattr(holder, "set_word_lists", None)):
+                return holder
+        raise Problem("word_lists_not_available")
+
+    def word_lists(self, log: dict) -> dict:
+        self._require_unlocked()
+        try:
+            return self._list_store().word_lists()
+        except VaultError as exc:
+            raise Problem.from_vault(exc) from None
+
+    def set_word_lists(self, lists: dict, log: dict) -> dict:
+        self._require_unlocked()
+        always, never = lists.get("always"), lists.get("never")
+        if not isinstance(always, list) or not isinstance(never, list) or len(always) > 2000 or len(never) > 2000 \
+                or not all(isinstance(e, dict) and isinstance(e.get("text"), str) and isinstance(e.get("category"), str)
+                           for e in always) or not all(isinstance(t, str) for t in never):
+            raise Problem("invalid_word_lists")
+        clean = {"always": [{"text": " ".join(e["text"].split()), "category": e["category"]} for e in always],
+                 "never": [" ".join(t.split()) for t in never]}
+        set_lists = getattr(self.engine, "set_word_lists", None)
+        try:
+            with self._lock:
+                if callable(set_lists):
+                    set_lists([(e["text"], e["category"]) for e in clean["always"]], clean["never"])
+        except ValueError:
+            raise Problem("invalid_word_lists") from None
+        try:
+            self._list_store().set_word_lists(clean)
+        except VaultError as exc:
+            raise Problem.from_vault(exc) from None
+        self._lists_session = self._vault_session
+        log["documents"] = len(clean["always"]) + len(clean["never"])
+        return clean
+
+    def _load_word_lists(self) -> None:
+        """Give the engine the lists kept in the vault, once in each unlocked session."""
+        if self._lists_session == self._vault_session:
+            return
+        set_lists = getattr(self.engine, "set_word_lists", None)
+        if not callable(set_lists):
+            return
+        try:
+            lists = self._list_store().word_lists()
+            with self._lock:
+                set_lists([(e["text"], e["category"]) for e in lists.get("always", [])], lists.get("never", []))
+        except (Problem, VaultError, ValueError, KeyError, TypeError):
+            return                               # no lists: every file is checked as before
+        self._lists_session = self._vault_session
 
     @staticmethod
     def _same_words(job: Job, words: str) -> list[tuple[str, int, int]]:
@@ -853,6 +946,10 @@ class EngineService:
             discarded = self.jobs.clear()
             self._downloads.clear()
             self._refused.clear()
+            set_lists = getattr(self.engine, "set_word_lists", None)
+            if callable(set_lists):
+                set_lists([], [])                # the lists leave memory with the PIN screen
+            self._lists_session = -1
             forget = getattr(self.engine, "forget", None)
             if callable(forget):
                 for job_id in discarded:
@@ -1012,6 +1109,9 @@ def _redacted_highlights(original: str, redacted: str, findings: list) -> list[d
     for f in findings:
         shown = original[f.start:f.end] if f.status == "kept_by_user" else f.replacement
         if not shown:
+            if f.category == "WORDING" and f.start >= cursor_original:   # wording that deletes text (D-46)
+                cursor_redacted += f.start - cursor_original
+                cursor_original = f.end
             continue                            # inside an earlier item
         expected = cursor_redacted + max(f.start - cursor_original, 0)
         position = expected if redacted.startswith(shown, expected) else redacted.find(shown, cursor_redacted)

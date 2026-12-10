@@ -44,7 +44,7 @@ from pdfminer.utils import decode_text
 
 from contracts import CanonicalDocument, Locator, Page
 
-from . import ocr, pages
+from . import ocr, pages, picture_checks
 from .inventory import (
     EMBEDDED_OBJECT, IMAGES_NOT_INCLUDED, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE, Inventory,
     pictures_not_read_clearly, pictures_without_text,
@@ -122,6 +122,7 @@ class _Reader:
         self.read_pages = 0
         self.page_list: list[Page] = []
         self.unclear_pages: list[int] = []     # pages with words read with low confidence
+        self.marks: dict[int, list[tuple[str, tuple]]] = {}   # page -> faces and codes found (D-47)
         self.textless_pages: list[int] = []    # pages with a picture that holds no readable text
 
     def metadata(self, field: str, text: str | None, category: str | None = None) -> None:
@@ -180,7 +181,10 @@ class _Reader:
             self.inv.add(text, Locator(kind, page=number, bbox=bbox, table=table, row=row, col=col),
                          char_boxes=tuple(char_boxes))
         self.annotations(number, annotations, height)
-        self.page_list.append(Page(number, round(width, 2), round(height, 2), tuple(pictures), tuple(shapes_drawn)))
+        marks = tuple(self.marks.get(number, ()))
+        if marks:
+            self.inv.warn(picture_checks.warning(number, [kind for kind, _ in marks]))
+        self.page_list.append(Page(number, round(width, 2), round(height, 2), tuple(pictures), tuple(shapes_drawn), marks))
 
     def characters(self, box, height: float) -> tuple[str, list]:
         """The text of a block and one box per character (None between lines and words)."""
@@ -249,11 +253,29 @@ class _Reader:
             dropped += left_out
             empty = empty or (is_picture and not readings)
             found += [(r.box[1], r.box[0], r.text, r.char_boxes, r.box) for r in readings]
+            if is_picture:
+                self.check_picture(number, crop, scale, offset)
         if dropped:
             self.unclear_pages.append(number)
         if empty:
             self.textless_pages.append(number)
         return found
+
+    def check_picture(self, number: int, crop, scale: float, offset: tuple[float, float]) -> None:
+        """Faces and codes in a picture of the page (contract 0.9.0, D-47): marks of the page, a
+        code's content a hidden unit. A picture the checks cannot search is painted over anyway."""
+        if not picture_checks.available():
+            return
+        try:
+            found = picture_checks.find_marks(crop)
+        except Exception:                      # fail closed: the picture is painted over in any case
+            return
+        for mark in found:
+            box = tuple(round(v, 2) for v in (mark.box[0] / scale + offset[0], mark.box[1] / scale + offset[1],
+                                              mark.box[2] / scale + offset[0], mark.box[3] / scale + offset[1]))
+            self.marks.setdefault(number, []).append((mark.kind, box))
+            if mark.text:
+                self.inv.add(mark.text, Locator("picture", page=number, bbox=box, field="barcode"), hidden=True)
 
     @staticmethod
     def position(bbox, height: float) -> tuple[float, float, float, float]:

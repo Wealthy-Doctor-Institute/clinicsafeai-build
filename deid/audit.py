@@ -55,7 +55,9 @@ EVENTS = {"session_start", "access_denied", "deidentify", "batch", "raw_view", "
           "history", "history_cleared", "audit_report", "preferences", "preferences_changed",
           "testlab", "testlab_status", "testlab_sample",
           # contract 0.8.0 (D-46): a file checked in the background, wording typed by the reviewer
-          "job_checked", "wording_edited"}
+          "job_checked", "wording_edited",
+          # contract 0.9.0 (D-47): table risk and the clinic's word lists (counts only, never a word)
+          "table_risk", "word_lists", "word_lists_changed"}
 
 class _StdoutHandler(logging.StreamHandler):
     """Writes to the current sys.stdout (resolved per record, so redirection is honored)."""

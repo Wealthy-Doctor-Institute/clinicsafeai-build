@@ -30,6 +30,7 @@ for package in ("app", "deid", "documents", "contracts"):
 for package in ("presidio_analyzer", "spacy", "thinc", "en_core_web_lg", "gliner2", "openmed", "transformers",
                 "tokenizers", "safetensors", "sqlcipher3", "keyring", "argon2", "pdfminer", "jieba", "pysbd",
                 "langcodes", "tldextract", "phonenumbers", "spacy_legacy", "spacy_loggers",
+                "cv2",                                          # picture checks and their face detectors (D-47)
                 "webview", "clr_loader", "pythonnet"):        # the app window (native.py, D-35)
     try:
         d, b, h = collect_all(package)
