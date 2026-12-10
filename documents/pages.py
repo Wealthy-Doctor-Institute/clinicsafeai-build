@@ -17,7 +17,7 @@ from collections.abc import Iterator
 
 from PIL import Image, ImageOps
 
-_PDFIUM = threading.Lock()
+_PDFIUM = threading.RLock()     # PDFium is not thread-safe; a writer holds it across nested calls
 MAX_PIXELS = 60_000_000          # one page or frame; anything larger is refused, not decoded
 MAX_FRAMES = 200
 

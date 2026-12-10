@@ -14,6 +14,11 @@ layer, no form fields, notes, links or properties. On every page:
 
 `read_back` reads a finished download with OCR for the download re-scan (R5.4); it raises when
 OCR is not available, so a page download is never released unchecked.
+
+A PDF download (D-45) is real text on the page's look instead (documents/pdf_layout.py): the
+pictures are painted as above, the text is the redacted text, every code is exact text. Where that
+cannot be made (text the built-in fonts cannot show, a rotated page) the PDF has pictures only, as
+above. `read_back` of a PDF is its text layer exactly, and OCR of its pages drawn without text.
 """
 
 from __future__ import annotations
@@ -361,6 +366,12 @@ class PageDownloadWriter:
             raise ValueError("result does not belong to this document")
         if fmt not in self.formats or not doc.pages or (fmt in self.single_page and len(doc.pages) != 1):
             raise ValueError("this format is not available for this file")
+        if fmt == "pdf":
+            from .pdf_layout import LayoutError, write_pdf_layout
+            try:
+                return write_pdf_layout(source, doc, result, areas)
+            except LayoutError:
+                pass                             # pictures only, as for the other page formats
         frames = []
         for page in doc.pages:
             picture, scale = _page_picture(source, doc, page.number, OUTPUT_DPI, MAX_PICTURE_SIDE)
@@ -371,13 +382,16 @@ class PageDownloadWriter:
     def read_back(self, data: bytes, fmt: str, labels: Sequence[str] = ()) -> bytes:
         if not ocr.available():
             raise ocr.OcrUnavailable("tesseract_missing")
+        layer = ""
         if fmt == "pdf":
-            texts = [ocr.read_back(pages.render_pdf_page(data, n, READ_BACK_DPI))
-                     for n in range(1, pages.pdf_page_count(data) + 1)]
+            from .pdf_layout import pictures_without_text, text_layer
+            layer = "\n\n".join(text_layer(data))            # exact: the codes need no reading
+            texts = [ocr.read_back(picture) for picture in pictures_without_text(data, READ_BACK_DPI)]
         elif fmt in ("png", "jpg", "tiff"):
             texts = [ocr.read_back(frame) for frame in pages.picture_frames(pages.open_picture(data))]
         else:
             raise ValueError("format must be pdf, png, jpg or tiff")
         text = "\n\n".join(texts)
         text = _CODE.sub(lambda m: f"[{m.group(1).upper()}-{m.group(2).upper().translate(_CONFUSED)}]", text)
-        return _restore_labels(text, labels).encode("utf-8")
+        text = _restore_labels(text, labels)
+        return (layer + "\n\n" + text if layer.strip() else text).encode("utf-8")

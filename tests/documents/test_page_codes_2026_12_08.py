@@ -60,17 +60,19 @@ def test_qa013_the_writer_counts_the_codes_it_cannot_show():
 
 
 @needs_ocr
-def test_qa013_a_download_with_codes_shown_by_type_reads_back_clean_and_is_not_stopped():
+def test_qa013_d45_a_picture_download_with_codes_shown_by_type_reads_back_clean_and_a_pdf_shows_every_code():
     data, doc, result, engine, _ = checked(["SYNTHETIC TEST DATA - fictional.",
                                            "Patient: Grace Liu  MRN: 4482913  DOB: 03/14/1961"])
     writer = PageDownloadWriter()
-    out = writer.write(data, doc, result, [], "pdf")
+    out = writer.write(data, doc, result, [], "png")                    # a picture download (D-32)
     labels = [f.replacement for f in result.findings if f.replacement]
-    text = writer.read_back(out, "pdf", labels).decode()
+    text = writer.read_back(out, "png", labels).decode()
     assert "Patient: [PATIENT] MRN: [MRN] DOB: 1961" in text
     assert engine.rescan_export(text.encode(), result, None) == []
     for seeded in ("Grace", "Liu", "4482913", "03/14"):
         assert seeded not in text
+    pdf = writer.read_back(writer.write(data, doc, result, [], "pdf"), "pdf", labels).decode()
+    assert all(code in pdf for code in labels if code.startswith("["))   # a PDF writes every code as text (D-45)
 
 
 @needs_ocr

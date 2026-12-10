@@ -45,12 +45,16 @@ def test_d32_a_pdf_download_shows_no_seeded_value_on_typed_or_scanned_pages():
     assert "[PHONE-" in text                                                 # the code shows where the phone was
 
 
-def test_d32_a_pdf_download_has_pictures_only():
+def test_d32_d45_a_pdf_download_has_the_redacted_text_and_nothing_else():
     fixture = generate.pdf_scan()
     doc, result, _ = checked(fixture)
     out = WRITER.write(fixture.data, doc, result, [], "pdf")
     redone = PdfAdapter().read(out, "job-r")
-    assert [u for u in redone.units if u.locator.kind == "page_block"] == []      # no text layer
+    written = {w for u in redone.units if u.locator.kind == "page_block" for w in u.text.split()}
+    redacted = {w for text in result.redacted_units.values() for w in text.split()}
+    assert written and written <= redacted                                        # its text is the redacted text
+    png = WRITER.write(fixture.data, doc, result, [], "png") if len(doc.pages) == 1 else None
+    assert png is None or b"tEXt" not in png
     for marker in (b"/Author", b"/Title", b"/Producer", b"/Annots", b"/AcroForm"):
         assert marker not in out
     assert b"D:2000" in out or b"/CreationDate" not in out                       # no real date

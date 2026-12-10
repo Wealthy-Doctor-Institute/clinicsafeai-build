@@ -1,0 +1,760 @@
+"""PDF download as real text on the page's look (contract 0.7.0, decision D-45).
+
+Each page of the download is built new, with PDFium:
+
+1. the background: a picture of the source page with every text object removed, so what is left is
+   lines, boxes, shading, shapes and pictures. It is painted as a page download is (D-32): each
+   picture area white except the words read from it, each replaced word read from a picture (and
+   each word that moves, below) white, and each area the reviewer covered dark grey;
+2. the redacted text of every unit on the page, as real text: each word of the text layer at its
+   own origin, size and colour, in the built-in PDF font closest to the source's (Helvetica, Times
+   or Courier, bold and italic as in the source), stretched to the width it had; each replacement
+   (a code, a year) black on a light grey band where what it replaces began; the words after it
+   on its line move to make room or close up, and the replacement is made smaller only where the
+   line cannot grow (`_Plan.line`). Words read from pictures (a scan, a pasted label) and the
+   source's own invisible text layer lie over the picture as invisible text, so they can be
+   selected and searched; where a replacement there needs room, the words after it on its row
+   are written in visible text in their new place. Text under an area the reviewer covered is not
+   written.
+
+Nothing else from the source is in the file: no font, property, note, link, form field, bookmark,
+attached file or script. Its text is the redacted text and nothing else, so the download re-scan
+and Restore names read the codes exactly (`text_layer`, documents/restore.py). A few signs the
+built-in fonts lack are written in their usual plain form (PLAIN_SIGNS: "≥" as ">=").
+
+Text the built-in fonts cannot show, rotated text or pages, a page whose text cannot all be removed
+or that mixes visible and invisible text in one block raise LayoutError; the page writer then makes
+the picture download (D-32).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import io
+import re
+from collections.abc import Callable, Iterator
+
+from PIL import Image, ImageDraw
+
+from contracts import CanonicalDocument, CoveredArea, DocumentResult
+
+from . import pages
+from ._styled import applied, segments
+from .pdf_adapter import char_styles
+
+OUTPUT_DPI = 200                    # the background picture, as page downloads (page_writer.OUTPUT_DPI)
+JPEG_QUALITY = 88
+MAX_PICTURE_SIDE = 3000             # picture files, as page downloads
+COVER = (217, 217, 217)             # behind a replacement
+AREA = (70, 70, 70)                 # an area the reviewer covered
+BLANK = (255, 255, 255)             # the unread part of a picture
+MIN_STRETCH, MAX_STRETCH = 0.55, 1.6
+CODE_SIZES = (1.0, 0.9, 0.8, 0.7, 0.6)   # a replacement may be drawn down to 0.6 of the line's size ...
+CODE_SQUEEZE = 0.8                       # ... squeezed sideways to no less than 0.8 of its width,
+LAST_SQUEEZE = 0.5                       # and only where nothing else fits down to 0.5
+CAP_HEIGHT = 0.74                        # a word read from a picture is about this share of the type's size
+GOOD_SIZE = 0.8                          # size times squeeze: smaller only past the text margin fails too
+_SUBSET = re.compile(r"^[A-Z]{6}\+")
+_DATE = re.compile(rb"(/(?:CreationDate|ModDate)\s*\(D:)(\d{1,14})")
+_INVISIBLE_MODES = (3, 7)           # neither filled nor stroked: an OCR layer, a clipping path
+STANDARD_FONTS = frozenset({
+    "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+    "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
+    "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"})
+PLAIN_SIGNS = {
+    "≥": ">=", "≤": "<=", "→": "->", "←": "<-", "↔": "<->", "⇒": "=>",
+    "≈": "~", "≠": "!=", "−": "-", "‐": "-", "‑": "-", "‒": "-", "⁃": "-",
+    "✓": "v", "✔": "v", "✗": "x", "✘": "x", "●": "•", "▪": "•",
+    "■": "•", "◦": "o", "∙": "·", "′": "'", "″": '"', "⁄": "/",
+    "∕": "/", "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl",
+    " ": " ", " ": " ", " ": " ", " ": " ", "​": "", "﻿": "", " ": " ",
+}
+
+
+def _no_date(data: bytes) -> bytes:
+    """PDFium writes the time it saved a file; the file carries 2000-01-01 instead (as page
+    downloads, D-32). The same number of bytes, so the cross-reference table stays right."""
+    return _DATE.sub(lambda m: m.group(1) + b"20000101000000"[:len(m.group(2))], data)
+
+
+class LayoutError(Exception):
+    """This file cannot be written as real text on its pages; the picture download is used."""
+
+
+def _raw():
+    import pypdfium2.raw as raw
+
+    return raw
+
+
+def drawable(text: str) -> str:
+    """`text` as the built-in fonts can draw it (Windows-1252), with PLAIN_SIGNS. Raises LayoutError
+    for anything else."""
+    out = "".join(PLAIN_SIGNS.get(ch, ch) for ch in text)
+    try:
+        out.encode("cp1252")
+    except UnicodeEncodeError:
+        raise LayoutError("characters the built-in fonts cannot show") from None
+    return out
+
+
+# -- fonts --------------------------------------------------------------------------------------------
+_SERIF = ("times", "serif", "georgia", "cambria", "garamond", "book", "palatino", "minion", "century",
+          "baskerville", "bodoni", "caslon", "roman", "constantia", "charter")
+_MONO = ("courier", "mono", "consolas", "menlo", "inconsolata", "typewriter", "lucidaconsole")
+
+
+def standard_font(name: str) -> str:
+    """The built-in PDF font closest to a source font name ("ABCDEF+Calibri-Bold" -> Helvetica-Bold)."""
+    base = _SUBSET.sub("", name or "").lower().replace(" ", "")
+    bold = any(w in base for w in ("bold", "black", "heavy", "semibold", "demi"))
+    italic = any(w in base for w in ("italic", "oblique", "slant"))
+    if any(w in base for w in _MONO):
+        variants = ("Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique")
+    elif any(w in base for w in _SERIF) and "sans" not in base:
+        variants = ("Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic")
+    else:
+        variants = ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique")
+    return variants[(1 if bold else 0) + (2 if italic else 0)]
+
+
+def advance(text: str, font: str) -> float:
+    """Width of `text` in a built-in font at size 1 (the fonts' published metrics; PDFium does not
+    kern simple text)."""
+    from pdfminer.fontmetrics import FONT_METRICS
+
+    widths = FONT_METRICS[font][1]
+    return sum(widths.get(ch, 500) for ch in text) / 1000.0
+
+
+def _wide(text: str):
+    data = (text + "\0").encode("utf-16-le")
+    return ctypes.create_string_buffer(data, len(data))
+
+
+def _bounds(obj) -> tuple[float, float, float, float]:
+    c = _raw()
+    left, bottom, right, top = (ctypes.c_float() for _ in range(4))
+    if not c.FPDFPageObj_GetBounds(obj, ctypes.byref(left), ctypes.byref(bottom), ctypes.byref(right), ctypes.byref(top)):
+        return (0.0, 0.0, 0.0, 0.0)
+    return (left.value, bottom.value, right.value, top.value)
+
+
+class _Page:
+    """One page of the download being built. Coordinates are PDF points from the lower-left corner."""
+
+    def __init__(self, pdf, width: float, height: float) -> None:
+        self.pdf, self.width, self.height = pdf, width, height
+        self.page = pdf.new_page(width, height)
+        self.fonts: dict[str, object] = {}
+
+    def background(self, picture: Image.Image) -> None:
+        import pypdfium2 as pdfium
+
+        buffer = io.BytesIO()
+        picture.convert("RGB").save(buffer, format="JPEG", quality=JPEG_QUALITY)
+        image = pdfium.PdfImage.new(self.pdf)
+        image.load_jpeg(io.BytesIO(buffer.getvalue()), inline=True)
+        image.set_matrix(pdfium.PdfMatrix().scale(self.width, self.height))
+        self.page.insert_obj(image)
+
+    def _font(self, name: str):
+        if name not in self.fonts:
+            handle = _raw().FPDFText_LoadStandardFont(self.pdf.raw, name.encode("ascii"))
+            if not handle:
+                raise LayoutError("a built-in font could not be loaded")
+            self.fonts[name] = handle
+        return self.fonts[name]
+
+    def _object(self, text: str, font: str, size: float):
+        c = _raw()
+        obj = c.FPDFPageObj_CreateTextObj(self.pdf.raw, self._font(font), ctypes.c_float(size))
+        if not obj:
+            raise LayoutError("text could not be placed")
+        if not c.FPDFText_SetText(obj, ctypes.cast(_wide(text), c.FPDF_WIDESTRING)):
+            c.FPDFPageObj_Destroy(obj)
+            raise LayoutError("text could not be placed")
+        return obj
+
+    def run(self, ops: list[tuple]) -> None:
+        for op in ops:
+            if op[0] == "rect":
+                self.rect(*op[1:])
+            else:
+                text, font, size, x, y, stretch, color, visible = op[1:]
+                self.text(text, font, size, x, y, stretch, color, visible)
+
+    def text(self, text: str, font: str, size: float, x: float, y: float, stretch: float = 1.0,
+             color: tuple[int, int, int] = (0, 0, 0), visible: bool = True) -> None:
+        """`text` with its baseline starting at (x, y), stretched sideways by `stretch`."""
+        c = _raw()
+        obj = self._object(text, font, size)
+        c.FPDFPageObj_Transform(obj, stretch, 0, 0, 1, x, y)
+        c.FPDFPageObj_SetFillColor(obj, *color, 255)
+        if not visible:
+            c.FPDFTextObj_SetTextRenderMode(obj, c.FPDF_TEXTRENDERMODE_INVISIBLE)
+        c.FPDFPage_InsertObject(self.page.raw, obj)
+
+    def rect(self, x: float, y: float, w: float, h: float, color: tuple[int, int, int]) -> None:
+        c = _raw()
+        path = c.FPDFPageObj_CreateNewRect(ctypes.c_float(x), ctypes.c_float(y), ctypes.c_float(w), ctypes.c_float(h))
+        c.FPDFPageObj_SetFillColor(path, *color, 255)
+        c.FPDFPath_SetDrawMode(path, c.FPDF_FILLMODE_ALTERNATE, 0)
+        c.FPDFPage_InsertObject(self.page.raw, path)
+
+    def close(self) -> None:
+        c = _raw()
+        ok = c.FPDFPage_GenerateContent(self.page.raw)
+        for handle in self.fonts.values():
+            c.FPDFFont_Close(handle)
+        self.page.close()
+        if not ok:
+            raise LayoutError("the page could not be written")
+
+
+# -- the source page without its text -----------------------------------------------------------------
+def _strip(page_raw, form=None, invisible: list | None = None) -> None:
+    """Remove every text object of a page, inside forms too; the bounds of page-level invisible
+    text go to `invisible`. Raises LayoutError for invisible text inside a form (not placed)."""
+    c = _raw()
+    if form is None:
+        objects = [c.FPDFPage_GetObject(page_raw, i) for i in range(c.FPDFPage_CountObjects(page_raw))]
+    else:
+        objects = [c.FPDFFormObj_GetObject(form, i) for i in range(c.FPDFFormObj_CountObjects(form))]
+    for obj in objects:
+        kind = c.FPDFPageObj_GetType(obj)
+        if kind == c.FPDF_PAGEOBJ_TEXT:
+            if c.FPDFTextObj_GetTextRenderMode(obj) in _INVISIBLE_MODES:
+                if form is not None:
+                    raise LayoutError("invisible text inside a form")
+                if invisible is not None:
+                    invisible.append(_bounds(obj))
+            done = c.FPDFPage_RemoveObject(page_raw, obj) if form is None else c.FPDFFormObj_RemoveObject(form, obj)
+            if not done:
+                raise LayoutError("text could not be removed from the page")
+            c.FPDFPageObj_Destroy(obj)
+        elif kind == c.FPDF_PAGEOBJ_FORM:
+            _strip(page_raw, obj, invisible)
+
+
+def textless(source: bytes, number: int, dpi: float = OUTPUT_DPI, strict: bool = True):
+    """(picture of page `number` without any of its text at `dpi`, page width and height in points,
+    boxes of the page's invisible text from the top-left corner). With `strict`, raises LayoutError
+    for a rotated page or text left after removal (checked by reading the page's text)."""
+    import pypdfium2 as pdfium
+
+    with pages._PDFIUM:
+        pdf = pdfium.PdfDocument(source)
+        try:
+            page = pdf[number - 1]
+            if strict and page.get_rotation() % 360:
+                raise LayoutError("a rotated page")
+            page.set_cropbox(*page.get_mediabox())
+            width, height = page.get_size()
+            if width * height * (dpi / 72.0) ** 2 > pages.MAX_PIXELS:
+                raise pages.PictureTooLarge
+            invisible: list = []
+            try:
+                _strip(page.raw, invisible=invisible)
+            except LayoutError:
+                if strict:
+                    raise
+            _raw().FPDFPage_GenerateContent(page.raw)
+            if strict:
+                textpage = page.get_textpage()
+                try:
+                    left = textpage.get_text_range()
+                finally:
+                    textpage.close()
+                if left.strip():
+                    raise LayoutError("text is left on the page")
+            bitmap = page.render(scale=dpi / 72.0, draw_annots=False, may_draw_forms=False)
+            x0, _, _, y1 = page.get_mediabox()
+            boxes = [(left - x0, y1 - top, right - x0, y1 - bottom) for left, bottom, right, top in invisible]
+            return bitmap.to_pil().convert("RGB"), float(width), float(height), boxes
+        finally:
+            pdf.close()
+
+
+# -- placing --------------------------------------------------------------------------------------------
+def _px(box, scale: float, pad: float = 0.0) -> tuple[int, int, int, int]:
+    return (int((box[0] - pad) * scale), int((box[1] - pad) * scale),
+            int((box[2] + pad) * scale + 0.999), int((box[3] + pad) * scale + 0.999))
+
+
+def _inside(box, area, slack: float = 0.0) -> bool:
+    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return area[0] - slack <= x <= area[2] + slack and area[1] - slack <= y <= area[3] + slack
+
+
+def _same_line(a, b) -> bool:
+    return abs(a[1] - b[1]) <= (b[3] - b[1]) / 2
+
+
+def _word_spans(boxes, start: int = 0, end: int | None = None, text: str | None = None) -> list[tuple[int, int]]:
+    """(i, j) of each run of drawn characters on one line between `start` and `end`; with `text`
+    (the redacted text from `start`, one character per position), a space also ends a word."""
+    end = len(boxes) if end is None else end
+    out, first = [], None
+    for i in range(start, end + 1):
+        box = boxes[i] if i < end else None
+        if box is not None and text is not None and text[i - start].isspace():
+            box = None
+        breaks = box is None or (first is not None and (box[0] < boxes[i - 1][0] - 1 or not _same_line(box, boxes[i - 1])))
+        if breaks and first is not None:
+            out.append((first, i))
+            first = None
+        if box is not None and first is None:
+            first = i
+    return out
+
+
+def _span_box(boxes, i: int, j: int):
+    drawn = [b for b in boxes[i:j] if b]
+    return (min(b[0] for b in drawn), min(b[1] for b in drawn), max(b[2] for b in drawn), max(b[3] for b in drawn))
+
+
+def _line_boxes(boxes, start: int, end: int) -> list:
+    """The box of each line of the characters start..end."""
+    return [_span_box(boxes, i, j) for i, j in _word_spans_lines(boxes, start, end)]
+
+
+def _word_spans_lines(boxes, start: int, end: int) -> list[tuple[int, int]]:
+    out: list[list[int]] = []
+    for i in range(start, min(end, len(boxes))):
+        if boxes[i] is None:
+            continue
+        if out and _same_line(boxes[i], boxes[out[-1][1] - 1]) and boxes[i][0] >= boxes[out[-1][1] - 1][0] - 1:
+            out[-1][1] = i + 1
+        else:
+            out.append([i, i + 1])
+    return [(a, b) for a, b in out]
+
+
+def _same_row(a, b) -> bool:
+    """Two word boxes on one row: the middle of each is within the other's height."""
+    return b[1] <= (a[1] + a[3]) / 2 <= b[3] or a[1] <= (b[1] + b[3]) / 2 <= a[3]
+
+
+def _covered(box, areas) -> bool:
+    return any(_inside(box, a.bbox) for a in areas)
+
+
+class _Item:
+    """A kept word (its runs) or a replacement (its text and the style of what it replaces) on one
+    line, with the box it had in the source. `picture`: read from a picture, so its pixels are on
+    the page and it is written invisibly while it keeps its place."""
+
+    __slots__ = ("box", "runs", "code", "style", "picture")
+
+    def __init__(self, box, runs: list | None = None, code: str = "", style: tuple | None = None,
+                 picture: bool = False) -> None:
+        self.box, self.runs, self.code, self.style, self.picture = box, runs or [], code, style, picture
+
+
+class _Plan:
+    """What one page of the download shows: drawing operations in order, and the words read from a
+    picture that moved (their pixels are painted white before the picture is placed)."""
+
+    def __init__(self, width: float, height: float, factor: float, units, by_unit, areas, invisible: set[str]) -> None:
+        self.width, self.height, self.factor = width, height, factor
+        self.by_unit, self.areas, self.invisible = by_unit, areas, invisible
+        self.drawn = [b for u in units for b in u.char_boxes if b]
+        self.margin = max((b[2] for b in self.drawn), default=width / factor)
+        self.ops: list[tuple] = []
+        self.moved: list = []
+        self.pool: list[_Item] = []
+
+    def y(self, top: float) -> float:
+        return self.height - top * self.factor
+
+    def room(self, box, right: float) -> tuple[float, float]:
+        """How far right a line that ends at `right` may grow, in page units: (near, far). Both stop
+        before the next character drawn on its line by any unit (a table cell is a unit of its
+        own). Otherwise `near` is the page's text margin (the right edge of its text, plus a
+        little) and `far` half an inch from the page's edge: a line goes past its margin only where
+        its replacements would otherwise be smaller than GOOD_SIZE."""
+        after = [b[0] for b in self.drawn if b[0] >= right - 0.5 and b[1] < box[3] and b[3] > box[1]]
+        if after:
+            limit = max(right, min(after) - max(1.5, (box[3] - box[1]) * 0.35))
+            return limit, limit
+        edge = self.width / self.factor
+        return max(right, min(edge - 18.0, self.margin + 24.0)), max(right, edge - 36.0)
+
+    # -- the units --------------------------------------------------------------------------------
+    def unit(self, unit, shared: str, style: list | None) -> None:
+        """A block of the source's visible text layer (`style` given) or of words read from a
+        picture or the source's invisible text layer: kept words and replacements, line by line."""
+        boxes = unit.char_boxes
+        pieces = segments(len(boxes), shared, self.by_unit.get(unit.unit_id, []))
+        if pieces is None:
+            raise LayoutError("the shared text does not follow the findings")
+        picture = style is None
+        items: list[_Item] = []
+        for piece in pieces:
+            if piece[0] == "keep":
+                _, text, start, _ = piece
+                for i, j in _word_spans(boxes, start, start + len(text), text):
+                    box = _span_box(boxes, i, j)
+                    if _covered(box, self.areas):
+                        continue
+                    if picture:
+                        word = drawable(text[i - start:j - start])
+                        if word.strip():
+                            items.append(_Item(box, runs=[(word, self.read_style(box), (box[2] - box[0]) * self.factor)],
+                                               picture=True))
+                    else:
+                        items.append(_Item(box, runs=self.runs(boxes, style, text, start, i, j)))
+                continue
+            _, text, start, end, _ = piece
+            lines = _line_boxes(boxes, start, max(end, start + 1))
+            if not text or not lines or _covered(lines[0], self.areas):
+                continue
+            if picture:
+                items.append(_Item(lines[0], code=drawable(text), style=self.read_style(lines[0]), picture=True))
+                continue
+            first = next(k for k in range(start, len(boxes)) if boxes[k] is not None)
+            if not style[first][4]:
+                raise LayoutError("rotated text")
+            items.append(_Item(lines[0], code=drawable(text), style=style[first]))
+        if picture:
+            self.pool.extend(items)          # text recognition cuts a line into blocks: laid out by row (`finish`)
+            return
+        line: list[_Item] = []
+        for item in items:
+            if line and not (_same_line(item.box, line[-1].box) and item.box[0] >= line[-1].box[0] - 1):
+                self.line(line)
+                line = []
+            line.append(item)
+        if line:
+            self.line(line)
+
+    def finish(self) -> None:
+        """The words read from pictures, in rows across the blocks text recognition made, top to
+        bottom and left to right, so a replacement can move what follows it on its row."""
+        rows: list[list[_Item]] = []
+        for item in sorted(self.pool, key=lambda i: (i.box[1], i.box[0])):
+            row = next((r for r in rows if _same_row(item.box, r[0].box)), None)
+            if row is None:
+                rows.append([item])
+            else:
+                row.append(item)
+        for row in rows:
+            row.sort(key=lambda i: i.box[0])
+            heights = sorted(i.box[3] - i.box[1] for i in row)
+            bottoms = sorted(i.box[3] for i in row)
+            size = heights[(len(heights) - 1) // 2] * self.factor / CAP_HEIGHT     # most words have a capital or a tall letter
+            baseline = self.y(bottoms[len(bottoms) // 2])                   # most words have no descender
+            for item in row:
+                style = ("Helvetica", max(1.0, size), (0, 0, 0), (item.box[0] * self.factor, baseline), True)
+                item.style = style if item.code else None
+                item.runs = [(piece, style, width) for piece, _, width in item.runs]
+            self.line(row)
+        self.pool = []
+
+    def read_style(self, box) -> tuple:
+        """How a word read from a picture is written: Helvetica, sized to its box."""
+        height = (box[3] - box[1]) * self.factor
+        return ("Helvetica", max(1.0, height * 1.1), (0, 0, 0), (box[0] * self.factor, self.y(box[3]) + 0.15 * height), True)
+
+    def runs(self, boxes, style: list, text: str, start: int, i: int, j: int) -> list[tuple]:
+        """A kept word in runs of one font, size and colour: (text, style, width in points)."""
+        out, k = [], i
+        while k < j:
+            m = k + 1
+            while m < j and style[m][:3] == style[k][:3]:
+                m += 1
+            if not style[k][4]:
+                raise LayoutError("rotated text")
+            piece = drawable(text[k - start:m - start])
+            if piece.strip():
+                out.append((piece, style[k], (boxes[m - 1][2] - boxes[k][0]) * self.factor))
+            k = m
+        return out
+
+    # -- one line -----------------------------------------------------------------------------------
+    def line(self, items: list[_Item]) -> None:
+        """One line. A replacement takes the room it needs: the words after it on the line move
+        right, and back left after a shorter one, keeping the space they had; a word after a wider
+        gap (a tab stop, a column) keeps its place unless a replacement reaches it. Words read from
+        a picture only move right, where a replacement reaches them: then they are written in
+        visible text and their pixels painted white. The line may grow to the next text on its
+        line or to the page's text margin; where it would go further, the replacements are made
+        smaller (CODE_SIZES, CODE_SQUEEZE)."""
+        right = max(item.box[2] for item in items)
+        if not any(item.code for item in items):
+            placed = [(item, item.box[0] * self.factor, 0.0, 0.0) for item in items]
+        else:
+            near, far = self.room(items[-1].box, right)
+            tries = sorted(((k, q) for k in CODE_SIZES for q in (1.0, 0.9, CODE_SQUEEZE)),
+                           key=lambda t: (-t[0] * t[1], -t[0]))
+            plans = ([(k, q, near) for k, q in tries if k * q >= GOOD_SIZE] + [(k, q, far) for k, q in tries]
+                     + [(CODE_SIZES[-1], LAST_SQUEEZE, far)])
+            for k, q, limit in plans:
+                placed, end = self.place(items, k, q)
+                if end <= limit * self.factor + 0.01:
+                    break
+        for item, x, width, size in placed:
+            if item.code:
+                s = item.style
+                font = standard_font(s[0])
+                line = (item.box[3] - item.box[1]) * self.factor
+                self.ops.append(("rect", x - 0.6, s[3][1] - 0.24 * line, width + 1.2, line * 1.02, COVER))
+                self.ops.append(("text", item.code, font, size, x, s[3][1], width / measure(item.code, font, size), (0, 0, 0), True))
+                self.ops.append(("text", " ", font, size, x + width, s[3][1], 1.0, (0, 0, 0), False))
+                continue
+            shift = x - item.box[0] * self.factor
+            visible = not item.picture
+            if item.picture and abs(shift) > 0.25:
+                self.moved.append(item.box)
+                visible = True
+            for n, (piece, s, run_width) in enumerate(item.runs):
+                font = standard_font(s[0])
+                stretch = run_width / measure(piece, font, s[1])
+                stretch = max(MIN_STRETCH, min(MAX_STRETCH, stretch)) if visible else max(0.1, min(5.0, stretch))
+                tail = " " if n == len(item.runs) - 1 else ""
+                self.ops.append(("text", piece + tail, font, s[1], s[3][0] + shift, s[3][1], stretch, s[2], visible))
+
+    def place(self, items: list[_Item], k: float, squeeze: float) -> tuple[list[tuple], float]:
+        """Where each item of a line goes with replacements at `k` of their size, squeezed to
+        `squeeze`: ([(item, x, width, size)], right end), in points."""
+        out, delta, end = [], 0.0, 0.0
+        for n, item in enumerate(items):
+            x0, x1 = item.box[0] * self.factor, item.box[2] * self.factor
+            x = x0 + delta
+            if not item.code:
+                out.append((item, x, x1 - x0, 0.0))
+                end = max(end, x + x1 - x0)
+                continue
+            s = item.style
+            size = s[1] * k
+            width = measure(item.code, standard_font(s[0]), size) * squeeze
+            out.append((item, x, width, size))
+            end = max(end, x + width)
+            following = items[n + 1] if n + 1 < len(items) else None
+            if following is None:
+                continue
+            space = 0.27 * s[1]
+            gap = following.box[0] * self.factor - x1
+            if gap <= 2.5 * space and not following.picture:
+                delta += width - (x1 - x0)                 # the next word keeps the space it had
+            else:
+                delta += max(0.0, x + width + space - (following.box[0] * self.factor + delta))
+        return out, end
+
+
+def measure(text: str, font: str, size: float) -> float:
+    """The advance width of `text` in a built-in font: what the next word's position follows."""
+    return max(0.01, advance(text, font) * size)
+
+
+def _paint(picture: Image.Image, scale: float, page, units, by_unit, areas, invisible_units: set[str],
+           moved: list) -> None:
+    """Each picture area white except the words read from it (D-32); each replaced word and each
+    word that moved white where it was in the picture (they are written as text); each area the
+    reviewer covered dark grey."""
+    original = picture.copy()
+    draw = ImageDraw.Draw(picture)
+    words = [_span_box(u.char_boxes, i, j) for u in units for i, j in _word_spans(u.char_boxes)]
+    for area in page.pictures:
+        draw.rectangle(_px(area, scale), fill=BLANK)
+        for box in words:
+            if _inside(box, area):
+                spot = _px(box, scale, 1.0)
+                picture.paste(original.crop(spot), spot[:2])
+    for unit in units:
+        if unit.locator.kind != "picture" and unit.unit_id not in invisible_units:
+            continue                                   # typed text is not in the picture
+        for f in applied(by_unit.get(unit.unit_id, [])):
+            for box in _line_boxes(unit.char_boxes, f.start, f.end):
+                draw.rectangle(_px(box, scale, 1.0), fill=BLANK)      # its replacement is on a band over it
+    for box in moved:
+        draw.rectangle(_px(box, scale, 1.0), fill=BLANK)
+    for area in areas:
+        draw.rectangle(_px(area.bbox, scale), fill=AREA)
+
+
+def _invisible_units(units, boxes: list) -> set[str]:
+    """Units of the text layer drawn invisibly in the source (a scan's OCR layer)."""
+    out = set()
+    for unit in units:
+        if unit.locator.kind != "page_block":
+            continue
+        drawn = [b for b in unit.char_boxes if b]
+        inside = sum(any(_inside(b, box, 0.5) for box in boxes) for b in drawn)
+        if inside == len(drawn) and drawn:
+            out.add(unit.unit_id)
+        elif inside:
+            raise LayoutError("visible and invisible text in one block")
+    return out
+
+
+def write_pdf_layout(source: bytes, doc: CanonicalDocument, result: DocumentResult, areas: list[CoveredArea]) -> bytes:
+    """The "pdf" download of a PDF or picture file as real text on the page's look."""
+    import pypdfium2 as pdfium
+
+    from .page_writer import _page_picture
+
+    if result.job_id != doc.job_id:
+        raise ValueError("result does not belong to this document")
+    if not doc.pages:
+        raise LayoutError("no pages")
+    is_pdf = doc.source_type == "pdf"
+    styles = char_styles(source) if is_pdf else {}
+    by_unit: dict[str, list] = {}
+    for f in result.findings:
+        by_unit.setdefault(f.unit_id, []).append(f)
+    with pages._PDFIUM:
+        pdf = pdfium.PdfDocument.new()
+        try:
+            for page in doc.pages:
+                units = [u for u in doc.units if not u.hidden and u.locator.page == page.number and u.char_boxes
+                         and u.locator.kind in ("page_block", "picture")]
+                mine = [a for a in areas if a.page == page.number]
+                if is_pdf:
+                    picture, width, height, invisible_boxes = textless(source, page.number)
+                    scale = OUTPUT_DPI / 72.0
+                    invisible = _invisible_units(units, invisible_boxes)
+                else:
+                    picture, scale = _page_picture(source, doc, page.number, OUTPUT_DPI, MAX_PICTURE_SIDE)
+                    width, height = picture.width * 72.0 / OUTPUT_DPI, picture.height * 72.0 / OUTPUT_DPI
+                    invisible = set()
+                plan = _Plan(width, height, width / page.width if page.width else 1.0, units, by_unit, mine, invisible)
+                for unit in units:
+                    shared = result.redacted_units.get(unit.unit_id)
+                    if shared is None:
+                        raise LayoutError("a unit has no redacted text")
+                    style = None
+                    if unit.locator.kind == "page_block" and unit.unit_id not in invisible:
+                        style = styles.get((page.number, unit.locator.bbox))
+                        if style is None or len(style) != len(unit.char_boxes):
+                            raise LayoutError("the text layer could not be matched")
+                    plan.unit(unit, shared, style)
+                plan.finish()
+                _paint(picture, scale, page, units, by_unit, mine, invisible, plan.moved)
+                out = _Page(pdf, width, height)
+                out.background(picture)
+                out.run(plan.ops)
+                out.close()
+            buffer = io.BytesIO()
+            pdf.save(buffer)
+            return _no_date(buffer.getvalue())
+        finally:
+            pdf.close()
+
+
+# -- reading a download back --------------------------------------------------------------------------------
+def text_layer(data: bytes) -> list[str]:
+    """The text of each page of a PDF, as PDFium reads it."""
+    import pypdfium2 as pdfium
+
+    with pages._PDFIUM:
+        pdf = pdfium.PdfDocument(data)
+        try:
+            out = []
+            for i in range(len(pdf)):
+                textpage = pdf[i].get_textpage()
+                try:
+                    out.append(textpage.get_text_range())
+                finally:
+                    textpage.close()
+            return out
+        finally:
+            pdf.close()
+
+
+def pictures_without_text(data: bytes, dpi: float) -> Iterator[Image.Image]:
+    """Each page of a PDF drawn without its text: what only text recognition can read."""
+    for number in range(1, pages.pdf_page_count(data) + 1):
+        yield textless(data, number, dpi, strict=False)[0]
+
+
+# -- restoring names in a download ------------------------------------------------------------------------
+def _object_text(obj, textpage) -> str:
+    c = _raw()
+    size = c.FPDFTextObj_GetText(obj, textpage, None, 0)
+    if size <= 2:
+        return ""
+    buffer = ctypes.create_string_buffer(size)
+    c.FPDFTextObj_GetText(obj, textpage, ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ushort)), size)
+    return buffer.raw[:size - 2].decode("utf-16-le", "replace")
+
+
+def _base_font(obj) -> str:
+    c = _raw()
+    font = c.FPDFTextObj_GetFont(obj)
+    if not font:
+        return ""
+    size = c.FPDFFont_GetBaseFontName(font, None, 0)
+    buffer = ctypes.create_string_buffer(max(1, size))
+    c.FPDFFont_GetBaseFontName(font, buffer, size)
+    return buffer.value.decode("ascii", "replace")
+
+
+def page_text_objects(data: bytes) -> list[tuple[str, bool]]:
+    """(text, drawn in a built-in font) of every text object placed directly on a page."""
+    import pypdfium2 as pdfium
+
+    c = _raw()
+    out = []
+    with pages._PDFIUM:
+        pdf = pdfium.PdfDocument(data)
+        try:
+            for i in range(len(pdf)):
+                page = pdf[i]
+                textpage = page.get_textpage()
+                try:
+                    for k in range(c.FPDFPage_CountObjects(page.raw)):
+                        obj = c.FPDFPage_GetObject(page.raw, k)
+                        if c.FPDFPageObj_GetType(obj) == c.FPDF_PAGEOBJ_TEXT:
+                            out.append((_object_text(obj, textpage.raw), _base_font(obj) in STANDARD_FONTS))
+                finally:
+                    textpage.close()
+        finally:
+            pdf.close()
+    return out
+
+
+def replace_text(data: bytes, new_text: Callable[[str], str | None]) -> bytes:
+    """A copy of a PDF in which each text object placed directly on a page, in a built-in font, for
+    which `new_text(text)` is not None shows that text instead, squeezed sideways to its old width
+    where it is wider (to no less than half). The rest of the file is written again as it is."""
+    import pypdfium2 as pdfium
+
+    c = _raw()
+    with pages._PDFIUM:
+        pdf = pdfium.PdfDocument(data)
+        try:
+            for i in range(len(pdf)):
+                page = pdf[i]
+                textpage = page.get_textpage()
+                changed = False
+                try:
+                    for k in range(c.FPDFPage_CountObjects(page.raw)):
+                        obj = c.FPDFPage_GetObject(page.raw, k)
+                        if c.FPDFPageObj_GetType(obj) != c.FPDF_PAGEOBJ_TEXT or _base_font(obj) not in STANDARD_FONTS:
+                            continue
+                        replacement = new_text(_object_text(obj, textpage.raw))
+                        if replacement is None:
+                            continue
+                        before = _bounds(obj)
+                        if not c.FPDFText_SetText(obj, ctypes.cast(_wide(drawable(replacement)), c.FPDF_WIDESTRING)):
+                            raise LayoutError("text could not be replaced")
+                        after = _bounds(obj)
+                        old, new = before[2] - before[0], after[2] - after[0]
+                        if new > old > 0:
+                            matrix = c.FS_MATRIX()
+                            c.FPDFPageObj_GetMatrix(obj, ctypes.byref(matrix))
+                            squeeze = max(0.5, old / new)
+                            matrix.a, matrix.b = matrix.a * squeeze, matrix.b * squeeze
+                            c.FPDFPageObj_SetMatrix(obj, ctypes.byref(matrix))
+                        changed = True
+                finally:
+                    textpage.close()
+                if changed and not c.FPDFPage_GenerateContent(page.raw):
+                    raise LayoutError("the page could not be written")
+            buffer = io.BytesIO()
+            pdf.save(buffer)
+            return buffer.getvalue()
+        finally:
+            pdf.close()

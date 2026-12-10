@@ -60,3 +60,23 @@ def runs_of(shared: str, owner_list: list[int], style_of: list[int]) -> list[tup
         else:
             pieces.append((ch, style))
     return pieces
+
+
+def segments(length: int, shared: str, findings: list[Finding]) -> list[tuple] | None:
+    """`shared` cut into what was kept and what was replaced, with the source positions each piece
+    stands for: ("keep", text, start, end) where text has one character per source position, and
+    ("replace", text, start, end, finding). None when the findings do not account for `shared`."""
+    out: list[tuple] = []
+    pos = cursor = 0
+    for f in applied(findings):
+        start, end = min(f.start, length), min(f.end, length)
+        if start > cursor:
+            out.append(("keep", shared[pos:pos + start - cursor], cursor, start))
+            pos += start - cursor
+        out.append(("replace", f.replacement, start, max(start, end), f))
+        pos += len(f.replacement)
+        cursor = max(cursor, end)
+    if cursor < length:
+        out.append(("keep", shared[pos:pos + length - cursor], cursor, length))
+        pos += length - cursor
+    return out if pos == len(shared) else None

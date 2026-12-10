@@ -557,3 +557,80 @@ def _columns(row: list[int], blocks: list, starts: list[float]) -> list[tuple[in
         out.append((i, col))
     return out
 
+
+class _StyleReader(_Reader):
+    """The adapter's own walk, keeping how each character of the text layer is drawn: font name,
+    size, colour and origin (contract 0.7.0, D-45). For the real-text PDF download only; pictures
+    are not read again."""
+
+    def __init__(self, inv: Inventory, document: PDFDocument, data: bytes) -> None:
+        super().__init__(inv, document, data)
+        self.styles: dict[tuple[int, tuple], list] = {}
+        self.number = 0
+
+    def page(self, number: int, layout, annotations) -> None:
+        self.number = number
+        super().page(number, layout, annotations)
+
+    def read_pictures(self, *args, **kwargs) -> list:
+        return []
+
+    def characters(self, box, height: float) -> tuple[str, list]:
+        text, char_boxes = "", []
+        styles: list = []
+        for line in box:
+            for item in line if hasattr(line, "__iter__") else [line]:
+                if isinstance(item, LTChar):
+                    piece = item.get_text()
+                    color = getattr(item.graphicstate, "ncolor", None)
+                    style = (item.fontname or "", float(item.size), _rgb(color), (float(item.matrix[4]), float(item.matrix[5])),
+                             bool(item.upright))
+                    text += piece
+                    char_boxes += [self.position(item.bbox, height)] * len(piece)
+                    styles += [style] * len(piece)
+                elif isinstance(item, LTAnno):
+                    piece = item.get_text()
+                    text += piece
+                    char_boxes += [None] * len(piece)
+                    styles += [None] * len(piece)
+        start = len(text) - len(text.lstrip())
+        end = len(text.rstrip())
+        self.styles[(self.number, self.position(box.bbox, height))] = styles[start:end]
+        return text[start:end], char_boxes[start:end]
+
+
+def _rgb(color) -> tuple[int, int, int]:
+    """A pdfminer fill colour as RGB 0-255: grey, RGB or CMYK; black when unknown."""
+    try:
+        values = [float(v) for v in (color if isinstance(color, (list, tuple)) else [color])]
+    except (TypeError, ValueError):
+        return (0, 0, 0)
+    if len(values) == 1:
+        g = round(255 * min(1.0, max(0.0, values[0])))
+        return (g, g, g)
+    if len(values) == 3:
+        return tuple(round(255 * min(1.0, max(0.0, v))) for v in values)
+    if len(values) == 4:
+        c, m, y, k = (min(1.0, max(0.0, v)) for v in values)
+        return (round(255 * (1 - c) * (1 - k)), round(255 * (1 - m) * (1 - k)), round(255 * (1 - y) * (1 - k)))
+    return (0, 0, 0)
+
+
+def char_styles(data: bytes) -> dict[tuple[int, tuple], list]:
+    """(page, block box) -> one entry per character of that block's unit text: (font name, size,
+    RGB, origin in PDF points from the lower-left corner of the media box, upright) for a drawn
+    character, None for a space or line break the layout added. Keys match `Locator.page` and
+    `Locator.bbox` of the "page_block" units."""
+    inv = Inventory("styles", "pdf", data)
+    document = PDFDocument(PDFParser(io.BytesIO(data)))
+    reader = _StyleReader(inv, document, data)
+    resources = PDFResourceManager()
+    device = PDFPageAggregator(resources, laparams=LAParams(all_texts=True))
+    interpreter = PDFPageInterpreter(resources, device)
+    for number, page in enumerate(PDFPage.create_pages(document), start=1):
+        if number > MAX_PAGES:
+            break
+        interpreter.process_page(page)
+        reader.page(number, device.get_result(), page.annots)
+    return reader.styles
+

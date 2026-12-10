@@ -55,6 +55,7 @@ const FORMAT_NAMES: Record<string, string> = {
 };
 const formatsOf = (j: Job | null): string[] => j?.export_formats?.length ? j.export_formats : ["md"];
 const PAGE_FORMATS = ["pdf", "png", "jpg", "tiff"];
+const PICTURE_FORMATS = ["png", "jpg", "tiff"];      // pictures only; a PDF download is real text on the page's look (D-45)
 const TEXT_ONLY = ["md", "txt"];          // formats that take the optional first line
 const WORD = /[\p{L}\p{N}@._'’-]/u;       // characters a hovered or clicked word is made of
 
@@ -621,19 +622,27 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
                     </select>
                   </label>
                   {format === formatsOf(job)[0] && <p className="muted small">The same type as your file.</p>}
-                  {PAGE_FORMATS.includes(format) && (
+                  {format === "pdf" && (
+                    <p className="muted small">
+                      The same pages and layout, with the shared wording as real text you can select. Each replaced
+                      item shows its code on a grey band, the areas you covered are painted over, and in pictures only
+                      the words that were read stay visible.
+                    </p>
+                  )}
+                  {PICTURE_FORMATS.includes(format) && (
                     <p className="muted small">
                       Built from pictures of the pages: replaced items and the areas you covered are painted over,
                       and in pictures only the words that were read stay visible.
                     </p>
                   )}
-                  {PAGE_FORMATS.includes(format) && (job.page_codes_short ?? 0) > 0 && (
+                  {PICTURE_FORMATS.includes(format) && (job.page_codes_short ?? 0) > 0 && (
                     <p className="banner warn small" role="status">
                       {job.page_codes_short === 1 ? "1 replaced item is" : `${job.page_codes_short} replaced items are`} shown
                       by type only in this download, for example [PATIENT], because the whole code does not fit in
                       {job.page_codes_short === 1 ? " its" : " their"} place on the page at a size that can be read. Names
                       can't be restored later for {job.page_codes_short === 1 ? "that item" : "those items"}.
-                      {formatsOf(job).some((v) => !PAGE_FORMATS.includes(v)) && " The text and Markdown downloads keep every code."}
+                      {formatsOf(job).some((v) => !PICTURE_FORMATS.includes(v)) &&
+                        ` The ${formatsOf(job).includes("pdf") ? "PDF, text and Markdown downloads" : "text and Markdown downloads"} keep every code.`}
                     </p>
                   )}
                   {TEXT_ONLY.includes(format) && (

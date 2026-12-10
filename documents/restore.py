@@ -10,9 +10,12 @@ Everything happens in memory; the result holds patient data and is only returned
 - JSON: in place, each restored value escaped as JSON text.
 - Word and Excel: in every XML part of the package, including a code that Word split over several
   runs (a run of formatting changes inside it); the rest of the file is copied as it is.
-- PDF and pictures: each page is read with OCR; every code found is covered and the stored detail
-  is written in its place. The result has pictures of the pages only, like a page download. A
-  page is read again at another size while a word with the shape of a code is not restored,
+- A PDF whose codes are text (a PDF download of this app, D-45): each code is replaced in the
+  text object that holds it, in the same place, squeezed sideways where the detail is longer; the
+  rest of the file is written again as it is.
+- Other PDFs and pictures: each page is read with OCR; every code found is covered and the stored
+  detail is written in its place. The result has pictures of the pages only, like a page download.
+  A page is read again at another size while a word with the shape of a code is not restored,
   because readings at different sizes miss different codes.
 
 A code that is not on this computer is left as it is and reported by the caller.
@@ -439,9 +442,39 @@ def _look_alikes(read: str, swaps: int) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _restore_text_layer(data: bytes, found: _Lookup) -> bytes | None:
+    """A PDF with its codes as text, restored in its text objects; None when the codes are not all
+    whole in text objects in a built-in font, or a stored detail cannot be drawn in one: then the
+    pages are read with OCR instead."""
+    from .pdf_layout import LayoutError, drawable, page_text_objects, replace_text, text_layer
+
+    try:
+        codes = [m.group(0) for page in text_layer(data) for m in TOKEN.finditer(page)]
+        if not codes:
+            return None
+        objects = page_text_objects(data)
+    except Exception:                               # not a PDF PDFium reads: the pages are read instead
+        return None
+    whole = [m.group(0) for text, standard in objects if standard for m in TOKEN.finditer(text)]
+    if sorted(whole) != sorted(codes):
+        return None                                 # a code split over text objects, or in another font
+    for code in set(codes):
+        value = found.probe(code)
+        if value is not None:
+            try:
+                drawable(value)
+            except LayoutError:
+                return None
+    return replace_text(data, lambda text: found.text(text) if TOKEN.search(text) else None)
+
+
 def _restore_pages(data: bytes, kind: str, found: _Lookup) -> bytes:
     from .page_writer import save_pages
 
+    if kind == "pdf":
+        restored = _restore_text_layer(data, found)
+        if restored is not None:
+            return restored
     if not ocr.available():
         raise ocr.OcrUnavailable("tesseract_missing")
     if kind == "pdf":
