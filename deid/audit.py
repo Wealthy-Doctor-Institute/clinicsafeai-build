@@ -71,6 +71,25 @@ class _StdoutHandler(logging.StreamHandler):
         pass
 
 
+# Libraries whose records can quote document text: presidio-analyzer prints the words around each
+# detection at DEBUG ("Context list is: ..."), Pillow prints a picture's tags (an Artist name), pdfminer
+# and python-multipart quote what they could not parse. Logs never carry PHI (invariant 3, SEC-3), so
+# these loggers write nothing at any level, whatever logging is set up later. Errors still raise.
+DOCUMENT_LOGGERS = ("presidio-analyzer", "presidio-anonymizer", "PIL", "pdfminer", "multipart", "python_multipart",
+                    "gliner", "gliner2", "spacy", "transformers", "huggingface_hub", "pypdfium2", "openpyxl")
+
+
+def silence_document_loggers() -> None:
+    for name in DOCUMENT_LOGGERS:
+        logger = logging.getLogger(name)
+        logger.setLevel(logging.CRITICAL + 1)
+        logger.propagate = False
+        if not logger.handlers:
+            logger.addHandler(logging.NullHandler())
+
+
+silence_document_loggers()
+
 _logger = logging.getLogger("deid.audit")
 if not _logger.handlers:
     _h = _StdoutHandler()

@@ -24,6 +24,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from .context import person_context, word_use
+
 NAME_TYPES = ("PATIENT", "DOCTOR", "PERSON")
 _PRIORITY = {"PATIENT": 3, "DOCTOR": 2, "PERSON": 1}
 
@@ -387,9 +389,11 @@ class NameIndex:
             for m in pattern.finditer(folded):
                 if not text[m.start()].isupper() or not free(m.start(), m.end()):
                     continue
+                if part in COMMON_WORDS and not labelled_context(text, m.start()) and word_use(text, m.start(), m.end()):
+                    continue                     # "Will follow up" after "Will Turner": the word, not the person
                 possessive = text[m.end():m.end() + 3] in ("'s ", "’s ") and any(self._base(k)[0] == part for k in self._parts[part])
                 hits.append((m.start(), m.end(), part in COMMON_WORDS and not possessive
-                             and not labelled_context(text, m.start())))
+                             and not labelled_context(text, m.start()) and not person_context(text, m.start(), m.end())))
         hits.sort()
         joined: list[tuple[int, int, bool]] = []
         for s, e, review in hits:

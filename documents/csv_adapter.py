@@ -9,6 +9,7 @@ import io
 import re
 
 from contracts import CanonicalDocument, Locator
+from contracts.tables import column_categories
 from contracts.tables import header_category as _header_category
 
 from ._text import decode
@@ -60,7 +61,12 @@ class CsvAdapter:
         except csv.Error:
             inv.block("The rows and columns of this file could not be read.")
             return inv.document()
-        categories = [header_category(cell) for cell in rows[0]] if rows else []
+        # One decision per column, from its header, the other headers and its values (contract 0.10.0):
+        # "Name" over a drug list is no person; "fname" or "emergencyContactName" always is.
+        width = max((len(row) for row in rows), default=0)
+        found = column_categories(rows[0], {c: [row[c] for row in rows[1:] if c < len(row)] for c in range(width)}) \
+            if rows else {}
+        categories = [found.get(c) for c in range(len(rows[0]))] if rows else []
         for r, row in enumerate(rows):
             for c, cell in enumerate(row):
                 category = categories[c] if r > 0 and c < len(categories) else None

@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from contracts import CATEGORIES, CanonicalDocument, Cancelled, ContentUnit, DocumentResult, Finding, WordingRefused
-from contracts.tables import find_header_row, known_header, label_like, measure_like
+from contracts.tables import column_categories, find_header_row, known_header, label_like, measure_like
 
 from . import __version__
 from .columns import CLINICAL, SCAN, SKIP, WHOLE, ColumnPlan, header_plan, plan_columns, split_csv_cells
@@ -459,16 +459,18 @@ class ClinicPrivacyEngine:
                         elif r > header and plans.get(c) is not None and plans[c].action != SCAN:
                             job.cell_plans[unit.unit_id] = plans[c]
                 continue
-            for row in rows.values():                # label | value rows
-                if len(row) < 2:
-                    continue
-                first = min(row)
+            # label | value rows: the labels of one table decide together ("Name" beside "MRN" is a person)
+            pairs = [(min(row), row) for row in rows.values() if len(row) >= 2]
+            labels = [row[first].text for first, row in pairs]
+            decided = column_categories(labels, {i: [u.text for c, u in row.items() if c != first]
+                                                 for i, (first, row) in enumerate(pairs)})
+            for i, (first, row) in enumerate(pairs):
                 label = row[first].text
-                if not (label_like(label) and (known_header(label) or _label_text(label))):
+                if not (label_like(label) and (known_header(label) or _label_text(label) or decided.get(i))):
                     continue
                 job.labels.add(row[first].unit_id)
                 others = [u for c, u in row.items() if c != first]
-                plan = header_plan(label, [u.text for u in others])
+                plan = header_plan(label, [u.text for u in others], decided.get(i))
                 for unit in others if plan is not None else []:
                     job.cell_plans[unit.unit_id] = plan
 

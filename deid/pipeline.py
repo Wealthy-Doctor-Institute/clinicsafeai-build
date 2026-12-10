@@ -36,8 +36,9 @@ from spacy.lang.en.stop_words import STOP_WORDS
 from .models import verify_spacy
 from .names import COMMON_WORDS, NameIndex, promotable, relative_context
 from .precision import (clinical_ranges, everyday_word, identifying_details, inside, second_look, table_label, trim_name,
+                        used_as_word,
                         weak_common_word)
-from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer
+from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer, SafeUrlRecognizer
 from .release import release_gate
 from .taxonomy import (CLINICAL_TERMS, COUNTRIES, COUNTRY_CODES, SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, US_STATES,
                        drug_like, to_canonical)
@@ -55,7 +56,8 @@ _DROP_PREDEFINED = {"CryptoRecognizer", "NhsRecognizer", "AuTfnRecognizer", "AuA
                     "InVoterRecognizer", "InPassportRecognizer", "EsNifRecognizer",
                     "EsNieRecognizer", "ItFiscalCodeRecognizer", "ItDriverLicenseRecognizer",
                     "ItVatCodeRecognizer", "ItPassportRecognizer", "ItIdentityCardRecognizer",
-                    "PlPeselRecognizer", "FiPersonalIdentityCodeRecognizer", "UkNinoRecognizer"}
+                    "PlPeselRecognizer", "FiPersonalIdentityCodeRecognizer", "UkNinoRecognizer",
+                    "UrlRecognizer"}      # quadratic on long runs: replaced by SafeUrlRecognizer (SEC-10)
 
 # Tokens that NER models sometimes label as names but are not identifiers.
 _NAME_STOPWORDS = {
@@ -194,6 +196,7 @@ def _analyzer(engines: tuple[str, ...], threshold: float) -> AnalyzerEngine:
             registry.remove_recognizer(rec.name)
     if "rules" in engines:
         registry.add_recognizer(ClinicalRegexRecognizer())
+        registry.add_recognizer(SafeUrlRecognizer())
     for eng in engines:
         if eng in ENGINE_BUILDERS:
             rec = ENGINE_BUILDERS[eng](threshold)
@@ -309,6 +312,13 @@ def retype(entity: str, value: str) -> str:
     return entity
 
 
+def _labelled_field(result) -> bool:
+    """The rules found the value under a label that names a person ("NOK: hope turner",
+    "patient/firstName: will"): its casing says nothing (recognizers.field_hits)."""
+    explanation = getattr(result, "analysis_explanation", None)
+    return getattr(explanation, "pattern", None) == "labelled field"
+
+
 def _plausible(entity: str, value: str, allow_lower: bool = False) -> bool:
     v = value.strip()
     if not v or not any(c.isalnum() for c in v):
@@ -325,6 +335,8 @@ def _plausible(entity: str, value: str, allow_lower: bool = False) -> bool:
         return bool(re.search(r"\d", v) or _SPELLED_OLD_AGE.match(v))
     if entity in _NEEDS_DIGIT and not re.search(r"\d", v):
         return len(_DIGIT_WORDS.findall(v)) >= 7
+    if entity in ("PHONE", "FAX") and len(re.sub(r"\D", "", v)) < 7:
+        return False                           # "at 0800": a time; a phone number has seven digits or more
     if entity in {"PATIENT", "DOCTOR", "PERSON", "USERNAME", "ORGANIZATION", "LOCATION", "CITY"} \
             and " " not in v and drug_like(v):
         return False                           # "palovarotene", "adalimumab": a medicine
@@ -556,8 +568,9 @@ class Deidentifier:
                 continue                  # "Dose", "Temp", a logo monogram (D-45)
             ent = retype(ent, text[s:e])
             span = Span(s, e, ent, float(r.score), {eng}, {eng: float(r.score)})
-            if _plausible(ent, text[s:e]) or _relative_first_name(text, s, e, ent):
-                out.append(span)
+            if _plausible(ent, text[s:e]) or _relative_first_name(text, s, e, ent) or (
+                    _labelled_field(r) and _plausible(ent, text[s:e], allow_lower=True)):
+                out.append(span)              # a value under a person's label, in any casing (contract 0.10.0)
             elif ent in _NAME_TYPES and _plausible(ent, text[s:e], allow_lower=True):
                 lower.append(span)
         return out, lower, errors
@@ -643,6 +656,8 @@ class Deidentifier:
             if e <= s:
                 continue
             ent = retype(ent, output[s:e])       # the same type corrections as detection
+            if ent in _NAME_TYPES or ent in ("ORGANIZATION", "HOSPITAL", "CITY", "LOCATION"):
+                s, e = trim_name(output, s, e)    # "Iris coloboma OS" -> "Iris", as in detection
             if ent in _KEEP_TYPES:
                 continue
             # Keep only the parts of the finding that are not inserted replacements.
@@ -657,7 +672,8 @@ class Deidentifier:
             if not _plausible(ent, outside.strip(), allow_lower=ent in _NAME_TYPES):
                 continue
             if everyday_word(output, s, e, ent) or table_label(output, s, e, ent) or (ent in _NAME_TYPES and r.score < self.config.threshold
-                                                    and weak_common_word(output, s, e)):
+                                                    and weak_common_word(output, s, e)) or (
+                    (ent in _NAME_TYPES or ent == "ORGANIZATION") and used_as_word(output, s, e)):
                 continue                  # "insurance", a pet's name: the same second look as detection
             if ent == "AGE" and (m := re.search(r"\d+", frag)) and int(m.group()) <= 89:
                 continue

@@ -28,8 +28,9 @@ from __future__ import annotations
 import re
 from dataclasses import replace as _replace
 
-from contracts.tables import CLINICAL_HEADERS, normalize_header
+from contracts.tables import CLINICAL_HEADERS, field_label_before, normalize_header
 
+from .context import GIVEN_WORD_NAMES, caps_line, person_after, person_context, word_use
 from .names import COMMON_WORDS, NAME_TYPES
 
 # -- clinical text that is not an identifier ---------------------------------------------------------
@@ -58,6 +59,7 @@ EPONYMS = {
     "ziehl", "neelsen", "wright", "giemsa", "westergren", "friedewald", "cockcroft", "gault", "mdrd",
     "child", "pugh", "meld", "wells", "geneva", "perc", "curb", "chads", "vasc", "hasbled", "timi",
     "grace", "heart", "nyha", "ecog", "karnofsky", "moca", "mmse", "phq", "gad", "audit", "cage",
+    "reed-sternberg", "sternberg", "hunter", "bishop", "fisher", "dawn", "rose",
 }
 _CLINICAL_NOUNS = (r"(?:disease|diseases|syndrome|sign|signs|palsy|cyst|point|phenomenon|test|tests|reflex|"
                    r"maneuver|manoeuvre|triad|law|criteria|score|scale|classification|lymphoma|sarcoma|tumou?r|"
@@ -135,6 +137,8 @@ _CLINICAL_PATTERNS = [
     re.compile(r"\bVA[ \t]*(?:OD|OS|OU)?[ \t]*[:=]?[ \t]*\d{1,2}/\d{1,3}\b"),
     re.compile(r"\b(?i:A&Ox|AOx|A&O x|AAOx)[ \t]*[1-4]\b"),
     re.compile(r"\bCN[ \t]*[IVX]+(?:[ \t]*-[ \t]*[IVX]+)?\b"),
+    # repetition counts: "blood cultures x2", "x3 days", "Q2H x4" (read as licence numbers before 2026-12-09)
+    re.compile(r"(?<![\w-])(?<![:#][ \t])(?<![:#])[xX][ \t]?\d{1,2}(?![\w/-])(?!\.\d)"),
     re.compile(r"\b\d+(?:\.\d+)?[ \t]*(?:mg|mcg|µg|g|kg|mL|ml|L|units?|IU|mEq|mmol|mmHg|bpm|ms|cm|mm|lb|lbs|oz)"
                r"(?:/(?:kg|h|hr|day|d|dL|L|min|m2))*\b"),
 ]
@@ -262,11 +266,43 @@ def _known_people(text: str, spans) -> set[str]:
     return known
 
 
+def _person_by_grammar(text: str, s):
+    """A span the models typed as a date, a place or an organisation, or cut short, that the words around it
+    show to be a person ("June Early returned", "Bill Case returned", "Chase Best returned"): the span as a
+    PERSON, through the surname that follows. None when the grammar says nothing (2026-12-09)."""
+    words = _tokens(text[s.start:s.end])
+    if not words or words[0].lower() not in GIVEN_WORD_NAMES or len(words) > 2:
+        return None
+    if s.entity == "DATE" and len(words) != 1:
+        return None
+    end = person_after(text, s.start, s.end)
+    if end is None:
+        return None
+    if s.entity in NAME_TYPES and end == s.end:
+        return None
+    return _replace(s, end=max(end, s.end), entity=s.entity if s.entity in NAME_TYPES else "PERSON")
+
+
 def second_look(text: str, spans: list, review: list[dict]) -> tuple[list, list[dict]]:
     known = _known_people(text, spans)
     kept, moved = [], []
     for s in spans:
+        if s.entity == "DATE" and text[s.start:s.end].strip(" .").lower() in _MONTHS:
+            label = field_label_before(text[max(0, s.start - 90):s.start])
+            if label:                                    # "Nurse: may", "First name: June": the label decides
+                kept.append(_replace(s, entity=label))
+                continue
+        grammar = _person_by_grammar(text, s) if s.entity in NAME_TYPES or s.entity in (
+            "DATE", "ORGANIZATION", "LOCATION", "CITY", "HOSPITAL") else None
+        if grammar is not None:
+            kept.append(grammar)                         # "Chase Best returned": the whole name
+            continue
         value = text[s.start:s.end]
+        if s.entity in ("ORGANIZATION", "HOSPITAL", "LOCATION", "CITY", *NAME_TYPES) and compound_word(value):
+            continue                                     # "Faith-based", "Penny-sized", "Amber-colored": one word
+        if s.entity in ("ORGANIZATION", "HOSPITAL", "LOCATION", "CITY") and len(_tokens(value)) == 1 \
+                and _tokens(value)[0].lower() in GIVEN_WORD_NAMES and word_use(text, s.start, s.end):
+            continue                                     # "Faith-based support", "Chase pathology results"
         if s.entity in NAME_TYPES:
             words = _tokens(value)
             # An all-capitals line loses the case signal: "PT MAY CHEN MAY NEED" -> "MAY CHEN".
@@ -279,8 +315,18 @@ def second_look(text: str, spans: list, review: list[dict]) -> tuple[list, list[
                 titled = value.split()[0].rstrip(".").lower() in _TITLE_TOKENS
                 if _PET_BEFORE.search(before):
                     continue                             # "Patient's dog Max": the dog's name
-                if not (titled or _BEFORE_EVIDENCE.search(before) or _AFTER_EVIDENCE.match(after)
-                        or words[0].lower() in known):
+                evidence = titled or _BEFORE_EVIDENCE.search(before) or _AFTER_EVIDENCE.match(after) \
+                    or field_label_before(before)
+                if not evidence and person_context(text, s.start, s.end):
+                    if _shape(words[0]) in ("lower", "odd") and not caps_line(text, s.start):
+                        moved.append({"kind": "common_word_name", "entity": s.entity, "start": s.start, "end": s.end,
+                                      "score": round(s.score, 3), "sources": sorted(s.sources)})
+                    else:
+                        kept.append(s)                   # "Will reports", "spoke with Will", "Will's mother"
+                    continue
+                if not evidence and word_use(text, s.start, s.end):
+                    continue                             # "Will follow up", "Drew blood", "MAX ASSIST"
+                if not (evidence or words[0].lower() in known):
                     if _shape(words[0]) in ("lower", "odd"):
                         continue                         # "will", "wIll": a word, left as written
                     moved.append({"kind": "common_word_name", "entity": s.entity, "start": s.start, "end": s.end,
@@ -288,6 +334,8 @@ def second_look(text: str, spans: list, review: list[dict]) -> tuple[list, list[
                     continue
         elif s.entity in ("CITY", "ORGANIZATION", "HOSPITAL", "LOCATION") and any(c.isupper() for c in value):
             start, end = trim_name(text, s.start, s.end)  # "Black tarry" -> "Black"
+            if compound_word(text[start:end]):
+                continue                                 # "Faith-based support group" -> "Faith-based": a word
             words = _tokens(text[start:end])
             if (end, start) != (s.end, s.start) and all(w.lower() in WORD_NAMES | _EVERYDAY for w in words):
                 before = text[max(0, s.start - 60):s.start]
@@ -362,6 +410,27 @@ def table_label(text: str, start: int, end: int, entity: str) -> bool:
     return entity in NAME_TYPES and bool(re.fullmatch(r"[A-Z]{2,3}", value)) and text.strip() == value
 
 
+def compound_word(value: str) -> bool:
+    """A word that is also a name, joined by a hyphen to a lower-case word: "Faith-based", "Penny-sized"."""
+    head = re.match(r"[^\W\d_]+", value)
+    return bool(head and head.group(0).lower() in GIVEN_WORD_NAMES | WORD_NAMES
+                and re.fullmatch(r"[^\W\d_]+-[a-z][a-z-]*", value.strip()))
+
+
+def used_as_word(text: str, start: int, end: int) -> bool:
+    """A one-word name guess on an ordinary word that the words around it show to be used as a word ("Drew
+    blood", "Will follow up", "MAX ASSIST", "Faith-based"), with no title, relative word or name label before it."""
+    if compound_word(text[start:end]):
+        return True
+    words = _tokens(text[start:end])
+    if len(words) != 1 or words[0].lower() not in WORD_NAMES:
+        return False
+    before = text[max(0, start - 60):start]
+    if _BEFORE_EVIDENCE.search(before) or field_label_before(before) or _AFTER_EVIDENCE.match(text[end:end + 60]):
+        return False
+    return word_use(text, start, end)
+
+
 def weak_common_word(text: str, start: int, end: int) -> bool:
     """A one-word name guess on an ordinary word (WORD_NAMES) with nothing around it that marks a person: no
     title, relative word, name label or appositive. Such a low-score guess is not worth a question."""
@@ -373,7 +442,11 @@ def weak_common_word(text: str, start: int, end: int) -> bool:
     if _PET_BEFORE.search(before):
         return True
     titled = value.split()[0].rstrip(".").lower() in _TITLE_TOKENS
-    return not (titled or _BEFORE_EVIDENCE.search(before) or _AFTER_EVIDENCE.match(after))
+    if titled or _BEFORE_EVIDENCE.search(before) or _AFTER_EVIDENCE.match(after) or field_label_before(before):
+        return False
+    if word_use(text, start, end):
+        return True                                      # "Drew blood", "Will follow up": not worth a question
+    return not person_context(text, start, end)
 
 
 # -- details that identify a person without naming them (Safe Harbor R; QA-009) ----------------------

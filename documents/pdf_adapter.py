@@ -43,6 +43,7 @@ from pdfminer.pdftypes import PDFStream, resolve1
 from pdfminer.utils import decode_text
 
 from contracts import CanonicalDocument, Locator, Page
+from contracts.tables import field_category, name_shaped
 
 from . import ocr, pages, picture_checks
 from .inventory import (
@@ -57,6 +58,12 @@ _log.propagate = False
 _log.setLevel(logging.CRITICAL + 1)
 
 MAX_PAGES = 1000
+# Drawing commands one page may hold once unpacked, and the whole file (SEC-10): an 82 KB file whose page
+# unpacks to 40 MB of path commands took 159 s and 5.3 GB to read. An ordinary page holds kilobytes, a
+# dense chart a few megabytes.
+MAX_PAGE_DRAWING = 16 * 1024 * 1024
+MAX_FILE_DRAWING = 128 * 1024 * 1024
+TOO_COMPLEX = "A page of this file holds more drawing than the app checks on one page. It can't be checked or shared."
 MAX_READ_PAGES = 200                   # pages read with OCR in one file
 MIN_SHAPES_FOR_OUTLINED_TEXT = 10      # fewer drawn shapes with no text: a blank page with a rule or border
 SCAN_AREA_SHARE = 0.5                  # a picture covering this share of the page is treated as a scan
@@ -306,8 +313,10 @@ class _Reader:
                 owner = self.field_owner(annotation)
                 if id(owner) not in self.fields_done:
                     self.fields_done.add(id(owner))
+                    category = _field_category(owner)
                     for value in self.field_values(owner.get("V")):
-                        self.inv.add(value, locator)
+                        sure_category = category[0] if category[1] or name_shaped(value) else None
+                        self.inv.add(value, locator, category=sure_category)
                         visible = True
                     self.field_extras(owner)
                 continue
@@ -460,10 +469,17 @@ class PdfAdapter:
         resources = PDFResourceManager()
         device = PDFPageAggregator(resources, laparams=LAParams(all_texts=True))
         interpreter = PDFPageInterpreter(resources, device)
+        total_drawing = 0
         for number, page in enumerate(PDFPage.create_pages(document), start=1):
             if number > MAX_PAGES:
                 inv.units.clear()
                 inv.block(TOO_LARGE)
+                return
+            drawing = _drawing_size(page, MAX_PAGE_DRAWING)
+            total_drawing += drawing
+            if drawing > MAX_PAGE_DRAWING or total_drawing > MAX_FILE_DRAWING:
+                inv.units.clear()
+                inv.block(TOO_COMPLEX)
                 return
             interpreter.process_page(page)
             reader.page(number, device.get_result(), page.annots)
@@ -480,6 +496,78 @@ class PdfAdapter:
         if reader.unclear_pages:
             inv.warn(pictures_not_read_clearly(reader.unclear_pages))
         inv.pages = reader.page_list
+
+
+def _field_category(field: dict) -> tuple[str | None, bool]:
+    """What a form field holds, from its tooltip or its name ("Patient first name", "PatientFirstName",
+    "emergency_contact"): a name field's value is replaced whole in any casing (contract 0.10.0)."""
+    for key in ("TU", "T"):
+        label = _text(field.get(key))
+        if label:
+            found = field_category(label)
+            if found[0] is not None:
+                return found
+    return None, False
+
+
+def _unpacked_size(stream, limit: int) -> int:
+    """How many bytes a content stream unpacks to, counting no further than `limit` + 1: a Flate stream is
+    inflated piece by piece, so a stream that unpacks to gigabytes is never held in memory."""
+    import zlib
+
+    filters = [_name(f) for f, _ in stream.get_filters()]
+    raw = stream.get_rawdata()
+    if raw is None:                                   # already decoded by pdfminer
+        return len(stream.get_data() or b"")
+    if not filters:
+        return len(raw)
+    if all(f in ("FlateDecode", "Fl") for f in filters) and len(filters) == 1:
+        inflate, size = zlib.decompressobj(), 0
+        data = raw
+        while data and size <= limit:
+            out = inflate.decompress(data, 1 << 20)
+            size += len(out)
+            data = inflate.unconsumed_tail
+            if not out and not data:
+                break
+        return size
+    if len(raw) > 1024 * 1024:                       # other filters: only small streams are unpacked to count
+        return limit + 1
+    return len(stream.get_data() or b"")
+
+
+def _drawing_size(page, limit: int) -> int:
+    """Bytes of drawing commands of a page once unpacked: its content streams and the form drawings its
+    resources name, each counted once, up to just past `limit`."""
+    seen: set[int] = set()
+    total = 0
+    pending = [(c, 0) for c in (page.contents or [])]
+    resources = resolve1(page.resources) if page.resources else None
+    pending += [(x, 1) for x in _forms(resources)]
+    while pending and total <= limit:
+        item, depth = pending.pop()
+        stream = resolve1(item)
+        if not isinstance(stream, PDFStream) or id(stream) in seen or depth > 8:
+            continue
+        seen.add(id(stream))
+        total += _unpacked_size(stream, limit - total)
+        if _name(stream.get("Subtype")) == "Form":
+            pending += [(x, depth + 1) for x in _forms(resolve1(stream.get("Resources")))]
+    return total
+
+
+def _forms(resources) -> list:
+    if not isinstance(resources, dict):
+        return []
+    xobjects = resolve1(resources.get("XObject"))
+    if not isinstance(xobjects, dict):
+        return []
+    out = []
+    for value in xobjects.values():
+        obj = resolve1(value)
+        if isinstance(obj, PDFStream) and _name(obj.get("Subtype")) == "Form":
+            out.append(value)
+    return out
 
 
 TURNED = 0.985                         # cos 10 degrees: a character turned further than this is not level

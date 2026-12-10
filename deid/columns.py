@@ -31,7 +31,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from contracts.tables import AMBIGUOUS_NAME_HEADERS, clinical_header, header_category, looks_like_names, measure_like
+from contracts.tables import clinical_header, column_categories, measure_like
 
 SCAN, SKIP, WHOLE, CLINICAL = "scan", "skip", "whole", "clinical"
 
@@ -138,12 +138,14 @@ def plan_columns(header: list[str], columns: dict[int, list[str]],
     """Plans for every column. A column with a header rule (`schema[col]` is a category) keeps it;
     so does a column whose header the shared vocabulary names (`contracts.tables`, D-45)."""
     plans: dict[int, ColumnPlan] = {}
+    width = max([len(header), *(c + 1 for c in columns)], default=0)
+    categories = column_categories([header[c] if c < len(header) else "" for c in range(width)], columns)
     for col, values in columns.items():
         if schema.get(col):
             plans[col] = ColumnPlan(WHOLE, "header", category=schema[col])
             continue
         name = header[col] if col < len(header) else ""
-        named = header_plan(name, values)
+        named = header_plan(name, values, categories.get(col))
         if named is not None and named.action == WHOLE:
             plans[col] = named                  # an identifier column: never weakened
             continue
@@ -152,14 +154,17 @@ def plan_columns(header: list[str], columns: dict[int, list[str]],
     return plans
 
 
-def header_plan(name: str, values: list[str]) -> ColumnPlan | None:
-    """The plan a column header gives on its own: an identifier column replaced whole, or a
-    clinical column whose measurements are kept (D-45). None when the header says neither.
-    "Name" alone is a person only when the values look like people's names: in a medication or
-    test table it is the drug or the test."""
-    category = header_category(name)
-    key = normalize_header(name)
-    if category and (key not in AMBIGUOUS_NAME_HEADERS or looks_like_names(values)):
+_UNDECIDED = object()
+
+
+def header_plan(name: str, values: list[str], category=_UNDECIDED) -> ColumnPlan | None:
+    """The plan a column header gives: an identifier column replaced whole, or a clinical column whose
+    measurements are kept (D-45). None when the header says neither. `category` is the table's own
+    decision for the column (`contracts.tables.column_categories`, contract 0.10.0); without it the
+    header is judged alone: "Name" is then a person only when the values look like people's names."""
+    if category is _UNDECIDED:
+        category = column_categories([name], {0: values}).get(0)
+    if category:
         return ColumnPlan(WHOLE, "header", category=category)
     if clinical_header(name):
         return ColumnPlan(CLINICAL, "clinical_values", shape="measure")

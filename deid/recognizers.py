@@ -80,7 +80,10 @@ _LBL_SEP = r"(?i:\s*(?:id|no\.?|number|num|#)?\s*[:#]?\s*)"
 # Latin-1 and Latin Extended-A letters are included so "José Peña-Álvarez" and "Łukasz" match.
 _UP = "A-ZÀ-ÖØ-ÞĀ-ſΑ-ΩΆ-ΏА-ЯЁ"            # Latin, Greek and Cyrillic capitals
 _LO = "a-zß-öø-ÿĀ-ſα-ωά-ώа-яё"
-_NAME_TOK = rf"(?:[{_UP}][{_LO}][{_UP}{_LO}'-]*|[{_UP}]'[{_UP}][{_LO}]+)"
+_NAME_TOK = rf"(?:[{_UP}][{_LO}][{_UP}{_LO}'-]*|[{_UP}]'[{_UP}][{_LO}][{_UP}{_LO}'-]*)"     # "O'Neil-Watkins" whole
+# A name may start only where a run of name characters starts ("Aa'-Aa'-..." is tried once, not from each
+# capital in it): without this, two credential patterns took quadratic time on such a run (SEC-10).
+_RUN_START = rf"(?<![{_UP}{_LO}'-])"
 _STATE_ABBR = (r"(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|"
                r"MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|"
                r"AS|GU|MP|PR|VI|FM|MH|PW|AA|AE|AP)")      # territories, freely associated states, military
@@ -176,7 +179,9 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("ID", r"\b(?i:patient id|pt id|encounter|visit id|claim|case|accession|specimen)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.85),
     ("ID", r"\b(?i:rx|prescription)" + _LBL_SEP + r"(?P<v>[A-Z]?\d{5,12})\b", 0.9),
     # Contact
-    ("EMAIL", r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", 0.99),
+    # Starts only where a run of address characters starts: a long run without "@" (a base64 picture in a
+    # Markdown file) is then tried once, not from each of its characters (SEC-10).
+    ("EMAIL", r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", 0.99),
     ("URL", r"\b(?:https?://|www\.)[^\s<>\"']+[^\s<>\"'.,;:)]", 0.95),
     ("IP", r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b", 0.9),
     (None, r"(?<![\d-])(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b(?:\s*(?:x|ext\.?)\s*\d{1,5})?", 0.9),  # PHONE / FAX
@@ -262,9 +267,16 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("PATIENT", r"\b(?i:paciente|patiente?|patientin|paziente|nombre|nom|nome)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK
                 + r"(?:,? (?:(?:de la|de los|de las|del|de|la|van der|van|von|di|da|dos|das|do) )?(?:" + _NAME_TOK + r"|[A-Z]\.)){1,4})", 0.9),
     ("DOCTOR", r"\b(?i:attending|provider|physician|pcp|referring(?: physician| provider)?|signed by|electronically signed by|cc)[ \t]*:[ \t]*(?P<v>" + _NAME_TOK + r"(?:,? (?:" + _NAME_TOK + r"|[A-Z]\.)){1,3})", 0.9),
-    ("DOCTOR", r"\b(?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)? " + _NAME_TOK + r"),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
+    ("DOCTOR", _RUN_START + r"(?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)? " + _NAME_TOK + r"),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
+    # "Referred by Ottoline Varga", "seen by Grace Bell", "accompanied by Mark Price": a full name after a
+    # clinician's or a companion's verb and "by", without a colon (found 2026-12-09 on a pasted label).
+    ("DOCTOR", r"\b(?i:referred|seen|examined|evaluated|reviewed|dictated|transcribed|signed|cosigned|treated|"
+               r"followed|operated[ \t]+on|managed|assessed)[ \t]+(?i:by)[ \t]+(?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)? "
+               + _NAME_TOK + r")\b", 0.85),
+    ("PERSON", r"\b(?i:accompanied|brought(?:[ \t]+in)?|driven(?:[ \t]+in)?|visited|picked[ \t]+up)[ \t]+(?i:by)[ \t]+"
+               r"(?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)? " + _NAME_TOK + r")\b", 0.85),
     # "Gallagher, Richard MD": surname first, then the credential (held-out benchmark, D-36).
-    ("DOCTOR", r"\b(?P<v>" + _NAME_TOK + r", " + _NAME_TOK + r"(?: [A-Z]\.?)?),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
+    ("DOCTOR", _RUN_START + r"(?P<v>" + _NAME_TOK + r", " + _NAME_TOK + r"(?: [A-Z]\.?)?),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
     # "Cardiology (Weaver)": a consultant's surname in brackets after a specialty or service.
     ("DOCTOR", r"\b(?i:" + _SERVICE + r")\s*\((?:Dr\.?\s+)?(?P<v>(?!" + _EPONYM_WORDS + r"\))" + _NAME_TOK
                + r"(?: " + _NAME_TOK + r")?)\)", 0.85),
@@ -352,6 +364,134 @@ _TABLE_COLUMNS = [
 _TABLE_CELL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ./-]{2,24}")
 
 
+# -- fields: "label: value" (contract 0.10.0) ---------------------------------------------------------
+# A field starts a line, or follows a tab, a pipe, a semicolon or a wide gap; its label is read in any
+# writing by contracts.tables.field_category ("Emergency contact", "pt_first_nm", "patient/firstName",
+# "contact[0]/name/given[0]"). A label that names a person makes its value a name whatever the value's
+# casing: "NOK: hope turner", "FIRST NAME: WILL", "patient/firstName: will".
+_FIELD = re.compile(r"(?:^|(?<=[\n\t|;])|(?<=\S  ))[ \t]*(?P<label>[^\W\d_][\w /&'’()#.\[\]-]{0,60}?)[ \t]*"
+                    r"(?::|=|[ \t]-[ \t])[ \t]*(?P<rest>[^\n\t|;]*)")
+_FIELD_TITLE = re.compile(r"(?i:dr|mr|mrs|ms|miss|mx|prof|doctor)\.?[ \t]+")
+_FIELD_KIN = re.compile(r"(?i:" + _KIN_WORDS.strip("()?:") + r"|mom|dad|partner|child|guardian|caregiver)s?[ \t]*[,:]?[ \t]+")
+_FIELD_END = re.compile(r"[ \t]{2,}|[ \t]*\(|[ \t]+-[ \t]|\d|@|[;/]|,[ \t]*(?:MD|DO|NP|PA-C|PA|RN|LPN|PhD|FNP|APRN|CNM|DNP)\b")
+_NAME_FIELDS = ("PATIENT", "PERSON", "DOCTOR")
+_CODE_FIELDS = ("MRN", "SSN", "ACCOUNT", "HEALTH_PLAN", "LICENSE", "ID", "DEVICE", "VEHICLE")
+
+
+def field_hits(text: str) -> list[tuple[int, int, str, float]]:
+    """Values of fields whose label names a person or a record number, in any casing."""
+    from contracts.tables import field_category, name_shaped
+
+    from .taxonomy import drug_like
+
+    out = []
+    for m in _FIELD.finditer(text):
+        category, sure = field_category(m.group("label"))
+        if category is None:
+            continue
+        start, rest = m.start("rest"), m.group("rest")
+        if category in _CODE_FIELDS:
+            token = re.match(r"#?[ \t]*([A-Za-z0-9][A-Za-z0-9-]{3,30})", rest)
+            if token and any(ch.isdigit() for ch in token.group(1)):
+                out.append((start + token.start(1), start + token.end(1), category, 0.9))
+            continue
+        if category not in _NAME_FIELDS:
+            continue
+        lead = 0
+        title = _FIELD_TITLE.match(rest)
+        if title:
+            lead = title.end()
+        kin = _FIELD_KIN.match(rest, lead)
+        if kin:
+            lead = kin.end()
+        end = _FIELD_END.search(rest, lead)
+        stop = end.start() if end else len(rest)
+        value = rest[lead:stop].rstrip(" \t.,")
+        colon = value.find(":")
+        if colon >= 0:
+            # "Harriet Vance MRN: 7730215": the words right before the next colon are the next label
+            head = value[:colon].split()
+            cut = next((n for n in range(1, min(3, len(head)) + 1) if _next_label(" ".join(head[-n:]))), None)
+            if cut is None or cut >= len(head):
+                continue
+            kept = " ".join(head[:-cut])
+            if not value.startswith(kept):
+                continue
+            value = kept
+            stop = lead + len(kept)
+        parts = [p.strip() for p in value.split(",")]
+        if len(parts) == 2 and all(name_shaped(p) and len(p.split()) <= 2 for p in parts):
+            pass                                    # "Turner, Grace": surname first
+        elif len(parts) > 1:
+            value = parts[0]
+            stop = lead + len(value)
+        whole_field = not rest[lead + len(value):stop].strip(" \t.,:")
+        if not value or not name_shaped(value) or (len(value.split()) == 1 and drug_like(value)):
+            continue
+        words = value.replace(",", " ").split()
+        if not sure:
+            # "Patient: will return Friday", "PATIENT: EDUCATION PROVIDED": a weak label's value must be the
+            # whole field and none of its words a verb or another stop word (a given name such as "will" may
+            # come first: "Patient: will walker").
+            from .context import GIVEN_WORD_NAMES
+
+            first_ok = (words[0].lower() not in _FIELD_STOP or (words[0].lower() in GIVEN_WORD_NAMES and len(words) > 1)) \
+                and not (len(words) == 1 and words[0].lower() in _ONE_WORD_STOP)
+            if not whole_field or not first_ok or any(w.lower() in _FIELD_STOP for w in words[1:]):
+                continue
+        elif any(w.lower() in _FIELD_STOP for w in words[1:]):
+            continue
+        out.append((start + lead, start + lead + len(value), category, 0.9 if sure else 0.86))
+    return out
+
+
+_FIELD_STOP = (frozenset(_LOWER_NAME_STOP.split("|")) - {"see"}) | frozenset(
+    "provided information instructions summary notes demographics identification copy portal visit care plan status "
+    "new established history consent".split())
+
+
+# One word after a weak label that judges, not names: "Historian: good", "Informant: poor".
+_ONE_WORD_STOP = frozenset("good fair poor limited adequate intact excellent variable".split())
+
+
+def _next_label(words: str) -> bool:
+    """Words that are a field label of their own ("MRN", "DOB", "Phone", "Date of birth")."""
+    from contracts.tables import field_category, known_header
+
+    return known_header(words) or field_category(words)[0] is not None
+
+
+def context_name_hits(text: str) -> list[tuple[int, int, str, float]]:
+    """Given names that are ordinary words, where the words around them show a person (deid/context.py):
+    "SUMMER REPORTS LESS PAIN", "Spoke with Will about", "Hope is a 61 yo", "Will's mother called". The
+    models often miss them in a note written in capitals. Written in lower case outside a capitals line,
+    such a name is only asked about."""
+    from .context import GIVEN_WORD_NAMES, _next, _surname_like, caps_line, person_after, person_before
+
+    out = []
+    for m in _GIVEN_WORD.finditer(text):
+        word = m.group(0)
+        if word.lower() not in GIVEN_WORD_NAMES:
+            continue
+        caps = caps_line(text, m.start())
+        written = word[:1].isupper() and (caps or not word.isupper() or len(word) <= 3)
+        end = person_after(text, m.start(), m.end()) if (written or caps) else None
+        if end is None:
+            if not person_before(text, m.start(), m.end()):
+                continue
+            end = m.end()
+            nxt = _next(text, end)
+            if nxt is not None and _surname_like(nxt.group(0), caps):
+                after = _next(text, nxt.end())
+                if after is None or after.group(0).lower() in ("about", "at", "and", "to", "on", "in", "for", "by"):
+                    end = nxt.end()                  # "spoke with Patience Good about"
+        out.append((m.start(), end, "PERSON", 0.86 if (written or caps) else 0.2))
+    return out
+
+
+_GIVEN_WORD = re.compile(r"(?<![\w'’-])[^\W\d_]+(?![\w-])")
+
+
 def table_hits(text: str) -> list[tuple[int, int, str]]:
     """(start, end, entity) for the cells of identifier columns in a table pasted as text."""
     lines, pos, out = text.split("\n"), 0, []
@@ -410,6 +550,20 @@ class ClinicalRegexRecognizer(EntityRecognizer):
                     analysis_explanation=AnalysisExplanation(recognizer=self.name, original_score=0.95,
                                                              pattern_name=ent, pattern="table column"),
                     recognition_metadata={"recognizer_name": self.name, "engine": "rules"}))
+        for start, end, ent, score in context_name_hits(text):
+            if not entities or ent in entities:
+                out.append(RecognizerResult(
+                    entity_type=ent, start=start, end=end, score=score,
+                    analysis_explanation=AnalysisExplanation(recognizer=self.name, original_score=score,
+                                                             pattern_name=ent, pattern="person by context"),
+                    recognition_metadata={"recognizer_name": self.name, "engine": "rules"}))
+        for start, end, ent, score in field_hits(text):
+            if not entities or ent in entities:
+                out.append(RecognizerResult(
+                    entity_type=ent, start=start, end=end, score=score,
+                    analysis_explanation=AnalysisExplanation(recognizer=self.name, original_score=score,
+                                                             pattern_name=ent, pattern="labelled field"),
+                    recognition_metadata={"recognizer_name": self.name, "engine": "rules"}))
         for entity, rx, score in self._compiled:
             for m in rx.finditer(text):
                 if "v" in rx.groupindex and m.group("v") is not None:
@@ -448,6 +602,63 @@ class ClinicalRegexRecognizer(EntityRecognizer):
                     recognition_metadata={"recognizer_name": self.name, "engine": "rules"},
                 ))
         return out
+
+
+# ---------------------------------------------------------------------------
+# Web addresses in linear time (SEC-10)
+# ---------------------------------------------------------------------------
+def _presidio_tlds() -> frozenset[str]:
+    """The domain endings Presidio's URL recognizer knows, read from its own pattern."""
+    from presidio_analyzer.predefined_recognizers import UrlRecognizer
+
+    return frozenset(re.findall(r"\(\?:([a-z0-9\-]+)\)", UrlRecognizer().patterns[0].regex))
+
+
+_URL_SCHEME = re.compile(r"(?i)\bhttps?://[^\s<>\"'()\[\]{}|\\^`]{1,2048}")
+# A domain may start only where no letter, digit, dot, hyphen or @ comes before it, so a long run such as
+# "a.a.a." has one starting point, not one at each character (Presidio's pattern tries all of them, each
+# with up to 253 characters and 675 endings: about 1 ms per character).
+_URL_DOMAIN = re.compile(r"(?i)(?<![\w@.\-/])((?:www\d{0,3}\.)?(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.){1,8}"
+                         r"([a-z]{2,24}))(?![\w\-])(?:/[^\s()<>\"']{0,2048})?")
+_URL_TRAIL = ".,;:!?)]}'\""
+
+
+class SafeUrlRecognizer(EntityRecognizer):
+    """Web addresses, with or without a scheme, ending in a domain Presidio's URL recognizer knows. Same
+    scores as Presidio's (0.6 with a scheme, 0.5 without), in time linear in the length of the text."""
+
+    def __init__(self) -> None:
+        self._tlds = _presidio_tlds()
+        super().__init__(supported_entities=["URL"], name="SafeUrlRecognizer", supported_language="en")
+
+    def load(self) -> None:  # nothing to load
+        pass
+
+    def analyze(self, text, entities, nlp_artifacts=None):
+        if entities and "URL" not in entities:
+            return []
+        out, taken = [], []
+        for m in _URL_SCHEME.finditer(text):
+            start, end = m.start(), m.end()
+            while end > start and text[end - 1] in _URL_TRAIL:
+                end -= 1
+            if "." in text[start:end]:
+                out.append(self._result(start, end, 0.6))
+                taken.append((start, end))
+        for m in _URL_DOMAIN.finditer(text):
+            if m.group(2).lower() not in self._tlds or any(a <= m.start() < b for a, b in taken):
+                continue
+            start, end = m.start(), m.end()
+            while end > start and text[end - 1] in _URL_TRAIL:
+                end -= 1
+            out.append(self._result(start, end, 0.5))
+        return out
+
+    def _result(self, start: int, end: int, score: float) -> RecognizerResult:
+        return RecognizerResult(entity_type="URL", start=start, end=end, score=score,
+                                analysis_explanation=AnalysisExplanation(recognizer=self.name, original_score=score,
+                                                                         pattern_name="URL", pattern="web address"),
+                                recognition_metadata={"recognizer_name": self.name, "engine": "rules"})
 
 
 # ---------------------------------------------------------------------------

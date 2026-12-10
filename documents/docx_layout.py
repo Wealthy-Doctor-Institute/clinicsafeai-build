@@ -29,10 +29,11 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 from xml.etree import ElementTree as ET
-from xml.sax.saxutils import escape, quoteattr
+from xml.sax.saxutils import escape, quoteattr, unescape
 
 from contracts import CanonicalDocument, DocumentResult
 
+from ._names import builtin_style_name, known_font
 from ._styled import owners
 from .docx_adapter import MAX_PART_BYTES, _local, _parse, _Reader, _Story
 from .inventory import Inventory, classify_docx_part
@@ -83,7 +84,7 @@ LEVEL: dict = {k: None for k in ("start", "numFmt", "lvlRestart", "pStyle", "isL
 LEVEL.update({"pPr": PPR, "rPr": RPR})
 _STYLE_REFS = {"pStyle", "rStyle", "tblStyle", "basedOn", "next", "link", "styleLink", "numStyleLink"}
 # Attributes that hold free text in an allowed element: left out.
-_TEXT_ATTRIBUTES = {"tblCaption", "tblDescription"}
+_TEXT_ATTRIBUTES = {"tblCaption", "tblDescription", "format"}    # "format": a custom list number format
 _PAGE_FIELDS = {"PAGE", "NUMPAGES", "SECTIONPAGES"}
 _LIST_LABEL = re.compile(r"^(?:%[1-9]|[\s.,:;()\[\]/\\\-–—·•▪◦○●■□◆◇➢➤✓✔*>+=~\uf000-\uf0ff]|o)*$")
 _THEME_FONT = re.compile(r"^(minor|major)")
@@ -184,6 +185,9 @@ class _Package:
     def _fonts(self, element: ET.Element, attrs: list[str]) -> list[str]:
         """Theme fonts written out by name, so no theme part is needed."""
         out = [a for a in attrs if not re.match(r" w:(ascii|hAnsi|eastAsia|cs)Theme=", a)]
+        # A font name is free text: only a known family is kept; the run then falls back to the default font.
+        out = [a for a in out if not (m := re.match(r" w:(ascii|hAnsi|eastAsia|cs)=(['\"])(.*)\2$", a))
+               or known_font(unescape(m.group(3), {"&quot;": '"', "&apos;": "'"}))]
         for slot in ("ascii", "hAnsi", "eastAsia", "cs"):
             theme = element.get(_w(f"{slot}Theme"))
             if theme and element.get(_w(slot)) is None:
@@ -451,14 +455,22 @@ def _plain_paragraph(text: str) -> str:
 
 
 def _style_ids(styles: ET.Element | None) -> dict[str, str]:
-    """Custom styles get neutral ids and names (their names are free text)."""
+    """Styles that are not Word's own get neutral ids and names: their names and ids are free text. A
+    style is Word's own when it is not marked custom and both its id and its name are made of words of
+    Word's built-in style names (documents/_names.py); a template from another program may name a
+    style for a person without marking it custom (SEC-11)."""
     out: dict[str, str] = {}
     if styles is None:
         return out
     n = 0
     for style in styles.iter(_w("style")):
         sid = style.get(_w("styleId"))
-        if sid and style.get(_w("customStyle")) in ("1", "true", "on"):
+        if not sid:
+            continue
+        name = style.find(_w("name"))
+        own = (style.get(_w("customStyle")) not in ("1", "true", "on") and builtin_style_name(sid)
+               and builtin_style_name(name.get(_w("val")) if name is not None else sid))
+        if not own:
             n += 1
             out[sid] = f"CustomStyle{n}"
     return out
@@ -471,7 +483,7 @@ def _theme_fonts(theme: ET.Element | None) -> dict[str, str]:
     for slot, tag in (("major", "majorFont"), ("minor", "minorFont")):
         found = theme.find(f".//{{{_A}}}{tag}/{{{_A}}}latin")
         face = found.get("typeface") if found is not None else None
-        if face and re.fullmatch(r"[\w .+-]{1,40}", face):
+        if face and known_font(face):
             out[slot] = face
     return out
 
@@ -498,8 +510,6 @@ def _styles_xml(pkg: _Package, styles: ET.Element | None) -> str:
                 if name == "name":
                     n += custom
                     value = f"Custom style {list(pkg.style_ids).index(sid) + 1}" if custom else child.get(_w("val"), "")
-                    if not custom and not re.fullmatch(r"[\w .()+-]{1,60}", value):
-                        value = sid
                     inner.append(f"<w:name w:val={quoteattr(value)}/>")
                 else:
                     inner.append(pkg.copy(child, STYLE[name]))

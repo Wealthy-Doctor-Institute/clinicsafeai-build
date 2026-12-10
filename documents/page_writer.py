@@ -257,6 +257,16 @@ def _download_scale(doc: CanonicalDocument, page) -> float:
     return min(1.0, MAX_PICTURE_SIDE / max(page.width, page.height, 1.0))
 
 
+def drawable(doc: CanonicalDocument) -> bool:
+    """Every page can be drawn at the size of a page download (SEC-10): a page 200 inches wide, or with no
+    size at all, cannot, and the file is then offered as text only."""
+    for page in doc.pages:
+        scale = _download_scale(doc, page)
+        if page.width <= 0 or page.height <= 0 or page.width * page.height * scale * scale > pages.MAX_PIXELS:
+            return False
+    return True
+
+
 def codes_not_shown(doc: CanonicalDocument, result: DocumentResult) -> int:
     """How many replaced items a page download shows by their type only ("[PATIENT]") because the
     whole code does not fit at a readable size where the item stands. Those cannot be restored from
@@ -278,6 +288,7 @@ def save_pages(frames: list[Image.Image], fmt: str) -> bytes:
     """Pages as one file of pictures only: no text layer, no EXIF, XMP or text chunks, and a fixed
     date in a PDF, so nothing but the pixels is in it."""
     buffer = io.BytesIO()
+    frames = [pages.pixels_only(frame) for frame in frames]   # a picture's own comment or profile stays behind
     if fmt == "png":
         return _png(frames[0])
     if fmt == "jpg":
@@ -294,7 +305,7 @@ def save_pages(frames: list[Image.Image], fmt: str) -> bytes:
 
 def _png(picture: Image.Image) -> bytes:
     buffer = io.BytesIO()
-    picture.save(buffer, format="PNG")            # no text chunks: nothing but the pixels
+    pages.pixels_only(picture).save(buffer, format="PNG")    # no text chunks or profile: nothing but the pixels
     return buffer.getvalue()
 
 
@@ -352,6 +363,9 @@ class PageDownloadWriter:
 
     def codes_not_shown(self, doc: CanonicalDocument, result: DocumentResult) -> int:
         return codes_not_shown(doc, result)
+
+    def drawable(self, doc: CanonicalDocument) -> bool:
+        return drawable(doc)
 
     def page_image(self, source: bytes, doc: CanonicalDocument, result: DocumentResult,
                    areas: list[CoveredArea], page: int, shared: bool) -> bytes:

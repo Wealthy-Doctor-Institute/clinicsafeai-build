@@ -24,6 +24,7 @@ as a date. If the layout cannot be rebuilt, `ExportWriter` falls back to the pla
 from __future__ import annotations
 
 import colorsys
+import copy
 import io
 import re
 import zipfile
@@ -32,6 +33,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from contracts import CanonicalDocument, DocumentResult
 
+from ._names import known_font
 from .inventory import Inventory
 from .xlsx_adapter import _CELL, _column, _local, _Workbook
 
@@ -148,6 +150,27 @@ class _Copier:
         return f"<{tag}{attrs}>{inner}</{tag}>" if inner else f"<{tag}{attrs}/>"
 
 
+# Words of Excel's built-in cell style names ("Normal", "Comma [0]", "20% - Accent1", "Heading 1", "Check Cell").
+_EXCEL_STYLE_WORDS = frozenset("""normal comma currency percent hyperlink followed note warning text title heading
+input output calculation check cell linked total good bad neutral accent explanatory""".split())
+
+
+def _excel_style_name(name: str) -> bool:
+    """A cell style name made of Excel's own words: any other name is free text and is not kept (SEC-11)."""
+    words = re.findall(r"[A-Za-z]+|\d+", name or "")
+    return (bool(words) and len(name) <= 40 and not re.search(r"[^\w %\[\]()-]", name)
+            and all(w.isdigit() or w.lower() in _EXCEL_STYLE_WORDS for w in words))
+
+
+def _known_font_only(font: ET.Element) -> ET.Element:
+    """A font with its name left out unless it is a known family: a font name is free text (SEC-11)."""
+    out = copy.copy(font)
+    for child in list(out):
+        if _local(child.tag) == "name" and not known_font(child.get("val")):
+            out.remove(child)
+    return out
+
+
 def _styles(copier: _Copier, root: ET.Element | None) -> str:
     out = [f'<styleSheet xmlns="{_MAIN}">']
     if root is None:
@@ -167,7 +190,10 @@ def _styles(copier: _Copier, root: ET.Element | None) -> str:
         out.append(f'<numFmts count="{len(items)}">{"".join(items)}</numFmts>')
     for group, item, spec in (("fonts", "font", FONT), ("fills", "fill", FILL), ("borders", "border", BORDER)):
         node = root.find(_m(group))
-        items = [copier.copy(e, spec) for e in (node.findall(_m(item)) if node is not None else [])]
+        found = node.findall(_m(item)) if node is not None else []
+        if group == "fonts":
+            found = [_known_font_only(e) for e in found]
+        items = [copier.copy(e, spec) for e in found]
         if not items:
             items = {"fonts": ["<font/>"], "fills": ['<fill><patternFill patternType="none"/></fill>'],
                      "borders": ["<border/>"]}[group]
@@ -181,7 +207,7 @@ def _styles(copier: _Copier, root: ET.Element | None) -> str:
         items = []
         for n, style in enumerate(styles.findall(_m("cellStyle")), start=1):
             builtin = style.get("builtinId")
-            name = style.get("name", "") if builtin is not None and re.fullmatch(r"[\w .%()-]{1,40}", style.get("name", "")) \
+            name = style.get("name", "") if builtin is not None and _excel_style_name(style.get("name", "")) \
                 else f"Style {n}"
             extra = f' builtinId="{builtin}"' if builtin is not None and builtin.isdigit() else ""
             items.append(f'<cellStyle name={quoteattr(name)} xfId={quoteattr(style.get("xfId", "0"))}{extra}/>')

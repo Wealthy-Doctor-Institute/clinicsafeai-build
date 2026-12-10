@@ -141,11 +141,29 @@ async def _lifespan(app: Starlette):
 _MISSING = object()
 
 
+# A JSON body holds at most a restore text (1,000,000 characters, up to 4 bytes each in UTF-8) or a
+# word list: anything larger is refused before it is read (SEC-10).
+MAX_JSON_BYTES = 8 * 1024 * 1024
+
+
+async def _bounded_body(request: Request) -> bytes:
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_JSON_BYTES:
+        raise Problem("text_too_long")
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_JSON_BYTES:
+            raise Problem("text_too_long")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _json(request: Request, **spec) -> dict:
     """Read a JSON object and check each field: `name=(type or tuple of allowed values, default)`.
     A default of _MISSING makes the field required. Nothing from the body is quoted on failure."""
     try:
-        body = json.loads(await request.body())
+        body = json.loads(await _bounded_body(request))
     except (ValueError, UnicodeDecodeError):
         raise Problem("invalid_request") from None
     if not isinstance(body, dict):
@@ -425,7 +443,7 @@ async def get_preferences(request: Request) -> Response:
 
 async def put_preferences(request: Request) -> Response:
     try:
-        body = json.loads(await request.body())
+        body = json.loads(await _bounded_body(request))
     except (ValueError, UnicodeDecodeError):
         raise Problem("invalid_request") from None
     if not isinstance(body, dict):

@@ -152,8 +152,10 @@ class _Page:
     def background(self, picture: Image.Image) -> None:
         import pypdfium2 as pdfium
 
+        from .pages import pixels_only
+
         buffer = io.BytesIO()
-        picture.convert("RGB").save(buffer, format="JPEG", quality=JPEG_QUALITY)
+        pixels_only(picture.convert("RGB")).save(buffer, format="JPEG", quality=JPEG_QUALITY)
         image = pdfium.PdfImage.new(self.pdf)
         image.load_jpeg(io.BytesIO(buffer.getvalue()), inline=True)
         image.set_matrix(pdfium.PdfMatrix().scale(self.width, self.height))

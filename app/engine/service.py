@@ -70,6 +70,7 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "empty_file": (422, "This file is empty: there is no text in it to check."),
     "nothing_read": (422, "No text could be read in this file, so it can't be checked or shared. A scanned page or "
                           "a picture needs text that can be read; handwriting is not read."),
+    "page_too_large": (413, "This page is too large to show here. It can still be checked and shared as text."),
     "text_too_long": (413, "This is too much text to check in one go: more than 1,000,000 characters. Please "
                            "split it into smaller parts and check each one."),
     "covered_text": (409, "An area you covered holds text. Covered areas are painted over in a PDF or picture "
@@ -444,6 +445,9 @@ class EngineService:
         writer = self.registry.page_writer
         if writer is None or not any(p.number == page for p in job.doc.pages):
             raise Problem("page_not_found")
+        drawable = getattr(writer, "drawable", None)
+        if callable(drawable) and not drawable(job.doc):
+            raise Problem("page_too_large")
         if version == "download":
             return self._download_page(job, page)
         return writer.page_image(job.source, job.doc, job.result, list(job.areas), page, version == "shared")
@@ -859,6 +863,8 @@ class EngineService:
 
     # -- restore -----------------------------------------------------------------------------
     def restore(self, text: str, pin: str | None, log: dict) -> dict:
+        if len(text) > MAX_TEXT_CHARACTERS:
+            raise Problem("text_too_long")
         if self.access is not None:
             self._require_unlocked()
             self._check_pin(pin)
@@ -1063,14 +1069,17 @@ class EngineService:
             raise Problem("wrong_state")         # still being checked (contract 0.8.0)
         return job
 
-    @staticmethod
-    def _formats(job: Job) -> tuple[str, ...]:
+    def _formats(self, job: Job) -> tuple[str, ...]:
         """Download formats for this file, its own type first (D-33). A one-picture format is not
         offered for a file with several pages."""
         kind = job.kind or {"image": "png"}.get(job.source_type, job.source_type)
         formats = FORMATS_BY_KIND.get(kind) or FORMATS_BY_KIND.get(job.source_type, ())
         pages = len(job.doc.pages) if job.doc is not None else 0
-        return tuple(f for f in formats if f not in SINGLE_PAGE_FORMATS or pages == 1)
+        formats = tuple(f for f in formats if f not in SINGLE_PAGE_FORMATS or pages == 1)
+        drawable = getattr(self.registry.page_writer, "drawable", None)     # an optional ability
+        if pages and callable(drawable) and not drawable(job.doc):
+            formats = tuple(f for f in formats if f not in PAGE_FORMATS)     # a page too large to draw (SEC-10)
+        return formats
 
     def _job_json(self, job: Job) -> dict:
         if job.result is None:                   # still being checked (contract 0.8.0, D-46)

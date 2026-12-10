@@ -1,0 +1,115 @@
+"""Security checks of 2026-12-09 (SEC-1, SEC-3, SEC-10): found by tracing every file write, subprocess and
+network call through the whole workflow, by hostile files, and by probing every route. Synthetic data only.
+
+- Presidio's URL recognizer takes about 1 ms for each character of a long run such as "a.a.a.": an
+  80 KB file kept the engine busy for over two minutes, and the 1,000,000-character limit allowed far
+  more. It is replaced by one that takes linear time and finds the same addresses.
+- presidio-analyzer and Pillow print document text in their DEBUG records ("Context list is: ...",
+  a picture's Artist tag). Nothing turns DEBUG on today; the loggers are set so that nothing ever can.
+"""
+import logging
+import time
+
+import pytest
+
+from deid.pipeline import DeidConfig, Deidentifier
+from deid.recognizers import SafeUrlRecognizer
+
+
+@pytest.fixture(scope="module")
+def rules():
+    from deid.vault import InMemoryTokenVault
+    return Deidentifier(DeidConfig(engines=("rules",), threshold=0.3, mode="tokenize", secret="x" * 40,
+                                   vault=InMemoryTokenVault()))
+
+
+URLS = [
+    ("See https://portal.example.org/patients/4482913 for results.", "https://portal.example.org/patients/4482913"),
+    ("Portal: www.lakeviewclinic.com/login", "www.lakeviewclinic.com/login"),
+    ("Visit lakeview-rheum.org today.", "lakeview-rheum.org"),
+    ("Blog at maria-gonzalez.blogspot.com/2026/03", "maria-gonzalez.blogspot.com/2026/03"),
+    ('Link "http://example.net/a?b=1&c=2" sent', "http://example.net/a?b=1&c=2"),
+    ("Old site HTTP://EXAMPLE.ORG/X.", "HTTP://EXAMPLE.ORG/X"),
+    ("Profile https://www.facebook.com/maria.gonzalez.4482", "https://www.facebook.com/maria.gonzalez.4482"),
+    ("Clinic page clinic.example.co.uk/staff", "clinic.example.co.uk/staff"),
+]
+
+
+@pytest.mark.parametrize("text, url", URLS)
+def test_sec10_the_url_recognizer_finds_web_addresses(text, url):
+    found = [text[r.start:r.end] for r in SafeUrlRecognizer().analyze(text, ["URL"])]
+    assert url in found, found
+
+
+@pytest.mark.parametrize("text", ["maria.g@examplemail.com", "Take 2.5 mg q.d. x 3.5 days", "e.g. i.e. a.m. p.m.",
+                                  "Ref range 3.5-5.0 mmol/L", "notes.txt and scan.pdf", "v1.2.3"])
+def test_sec10_the_url_recognizer_leaves_emails_numbers_and_abbreviations(text):
+    assert not SafeUrlRecognizer().analyze(text, ["URL"])
+
+
+@pytest.mark.parametrize("run", ["a." * 60000, "A-" * 60000, "x" * 120000, "a.b-" * 30000, "1." * 60000,
+                                 "www." * 30000, "http://" + "a." * 60000])
+def test_sec10_url_detection_takes_linear_time(run):
+    t0 = time.perf_counter()
+    SafeUrlRecognizer().analyze(run, ["URL"])
+    assert time.perf_counter() - t0 < 1.5
+
+
+def test_sec10_a_long_run_of_dots_is_checked_in_seconds(rules):
+    t0 = time.perf_counter()
+    rules.detect_with_review("a." * 40000)
+    assert time.perf_counter() - t0 < 20
+
+
+def test_sec10_presidio_s_quadratic_url_recognizer_is_not_used(rules):
+    names = {r.__class__.__name__ for r in rules.analyzer.registry.recognizers}
+    assert "UrlRecognizer" not in names and "SafeUrlRecognizer" in names
+
+
+# -- logs ---------------------------------------------------------------------------------------------
+def test_sec3_no_record_at_any_level_carries_document_text(rules):
+    """Even with DEBUG turned on for every logger, no record of a check holds the seeded values."""
+    seen = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            seen.append(record.getMessage())
+
+    root = logging.getLogger()
+    handler, level = Keep(level=logging.DEBUG), root.level
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+    try:
+        rules.process("Patient: Maria Gonzalez  MRN: 4482913\nDOB: 03/14/1961\nDaughter Alicia called.", "g", "d")
+        from PIL import Image
+        import io
+        picture = Image.new("RGB", (40, 20), "white")
+        exif = Image.Exif()
+        exif[0x013B] = "Maria Gonzalez"
+        buffer = io.BytesIO()
+        picture.save(buffer, "TIFF", exif=exif)
+        Image.open(io.BytesIO(buffer.getvalue())).load()
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(level)
+    leaked = [m for m in seen if "Gonzalez" in m or "4482913" in m or "Alicia" in m]
+    assert not leaked, leaked[:3]
+
+
+@pytest.mark.parametrize("run", ["Mr. " + "Aa'-" * 15000, "a." * 30000, "QUJD" * 15000 + "==", "A-" * 30000,
+                                 "data:image/png;base64," + "iVBORw0KGgo" * 6000])
+def test_sec10_the_clinic_patterns_take_linear_time(run):
+    from deid.recognizers import ClinicalRegexRecognizer
+    t0 = time.perf_counter()
+    ClinicalRegexRecognizer().analyze(run, [])
+    assert time.perf_counter() - t0 < 3
+
+
+@pytest.mark.parametrize("text, value", [("Email maria.gonzalez@example.org today", "maria.gonzalez@example.org"),
+                                          ("(m_g+rheum@clinic.example.com)", "m_g+rheum@clinic.example.com"),
+                                          ("Signed: Grace Bell, MD", "Grace Bell"),
+                                          ("Gallagher, Richard MD reviewed", "Gallagher, Richard"),
+                                          ("Seen by O'Neil-Watkins, Dana RN", "O'Neil-Watkins, Dana")])
+def test_sec10_anchored_patterns_still_find_addresses_and_signatures(rules, text, value):
+    spans, _ = rules.detect_with_review(text)
+    assert any(text[s.start:s.end] == value for s in spans), [text[s.start:s.end] for s in spans]

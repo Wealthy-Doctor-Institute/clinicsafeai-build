@@ -25,9 +25,9 @@ from datetime import datetime, timedelta
 from xml.etree import ElementTree as ET
 
 from contracts import CanonicalDocument, Locator
-from contracts.tables import AMBIGUOUS_NAME_HEADERS, find_header_row, looks_like_names, normalize_header
+from contracts.tables import column_categories, find_header_row
 
-from .csv_adapter import MAX_CELLS, TOO_MANY_CELLS, header_category
+from .csv_adapter import MAX_CELLS, TOO_MANY_CELLS
 from .image_adapter import READABLE_PICTURES, read_embedded_picture
 from .inventory import (
     EMBEDDED_OBJECT,
@@ -279,12 +279,11 @@ class _Workbook:
                 rows.setdefault(r, {})[col] = text
             found = find_header_row(rows)
             top = found if found is not None else first
-            header = {}
-            for col, text in rows.get(top, {}).items():
-                below = [t for r, cols in rows.items() if r > top for c, t in cols.items() if c == col]
-                category = header_category(text)
-                ambiguous = normalize_header(text) in AMBIGUOUS_NAME_HEADERS and not looks_like_names(below)
-                header[col] = None if ambiguous else category
+            names = rows.get(top, {})
+            width = max([*names, *(c for cols in rows.values() for c in cols)], default=-1) + 1
+            below = {c: [t for r, cols in rows.items() if r > top for cc, t in cols.items() if cc == c] for c in range(width)}
+            found = column_categories([names.get(c, "") for c in range(width)], below)   # contract 0.10.0
+            header = {col: found.get(col) for col in names}
             for r, col, text in sorted(cells):
                 category = header.get(col) if r > top else None
                 self.inv.add(text, Locator("xlsx_cell", table=index, row=r - first, col=col), category=category)

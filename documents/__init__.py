@@ -6,6 +6,7 @@ an AI-ready file of the same type; FileRestore puts stored details back into a r
 Nothing here imports deid/ or app/, and nothing is written to disk.
 """
 
+from . import _quiet  # noqa: F401  (first: the loggers that can quote a file are silenced, SEC-3)
 from .csv_adapter import CsvAdapter
 from .docx_adapter import DocxAdapter
 from .docx_writer import DocxWriter

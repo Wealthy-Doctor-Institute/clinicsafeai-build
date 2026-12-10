@@ -26,6 +26,13 @@ class PictureTooLarge(Exception):
     pass
 
 
+def pixels_only(picture: Image.Image) -> Image.Image:
+    """A new picture with the same pixels and nothing else: no comment, XMP, EXIF, colour profile or
+    text chunk. Pillow writes a picture's own `info` (a JPEG comment, a colour profile) into every file
+    it saves, so a download is always saved from one of these (R5.2, SEC-11)."""
+    return Image.frombytes(picture.mode, picture.size, picture.tobytes())
+
+
 def pdf_page_count(data: bytes) -> int:
     import pypdfium2 as pdfium
 
@@ -74,7 +81,9 @@ def picture_frames(picture: Image.Image) -> Iterator[Image.Image]:
         raise PictureTooLarge
     for index in range(count):
         picture.seek(index)
-        yield ImageOps.exif_transpose(picture.copy()).convert("RGB")
+        frame = ImageOps.exif_transpose(picture.copy()).convert("RGB")
+        frame.info = {}                              # pixels only: no comment, profile or text (SEC-11)
+        yield frame
 
 
 def picture_frame(data: bytes, number: int) -> Image.Image:
