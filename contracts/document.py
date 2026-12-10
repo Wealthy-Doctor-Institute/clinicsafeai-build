@@ -68,6 +68,13 @@ class Page:
     # They are read with OCR like pictures, but a shape cannot hold anything OCR does not read, so
     # in a download only the replaced words in them are painted over (contract 0.7.0, D-45).
     drawings: tuple[Box, ...] = ()
+    # Contract 0.9.0 (D-47): what the picture checks found on the page, as (kind, box) with kind
+    # "face", "barcode" or "qr". Each is painted over in every page download, whatever was read in
+    # it; a code's content, when it can be read, is a hidden unit of the page (field "barcode").
+    marks: tuple[tuple[str, Box], ...] = ()
+
+
+MARK_KINDS = ("face", "barcode", "qr")
 
 
 @dataclass(frozen=True)
@@ -106,7 +113,8 @@ class CanonicalDocument:
                                      char_boxes=None if boxes is None else
                                      tuple(None if b is None else tuple(b) for b in boxes)))
         pages = [Page(p["number"], p["width"], p["height"], tuple(tuple(b) for b in p.get("pictures", ())),
-                      tuple(tuple(b) for b in p.get("drawings", ())))
+                      tuple(tuple(b) for b in p.get("drawings", ())),
+                      tuple((m[0], tuple(m[1])) for m in p.get("marks", ())))
                  for p in data.get("pages", [])]
         return cls(job_id=data["job_id"], source_type=data["source_type"], sha256=data["sha256"],
                    units=units, unsupported=list(data.get("unsupported", [])),

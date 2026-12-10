@@ -216,7 +216,7 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.8.0"   # 0.6.0: changes from the test plan (D-44)
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.9.0"   # 0.6.0: changes from the test plan (D-44)
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
@@ -368,3 +368,18 @@ def test_contract_0_8_0_changes():
     versions = [p for p in paths["/jobs/{job_id}/pages/{page}"]["parameters"] if p["name"] == "version"][0]
     assert "download" in versions["schema"]["enum"]
     assert any(p["name"] == "wait" for p in paths["/jobs"]["post"]["parameters"])
+
+
+def test_contract_0_9_0_changes():
+    """D-47: picture checks, table risk, the clinic's word lists."""
+    from contracts import MARK_KINDS, CanonicalDocument, ContentUnit, Locator, Page
+    assert MARK_KINDS == ("face", "barcode", "qr")
+    doc = CanonicalDocument("job-m", "pdf", "0" * 64, [ContentUnit("u1", "x", Locator("page_block", page=1))],
+                            pages=[Page(1, 612, 792, marks=(("face", (1, 2, 30, 40)),))])
+    assert CanonicalDocument.from_dict(doc.to_dict()).pages[0].marks == (("face", (1, 2, 30, 40)),)
+    api = _api()
+    schemas, paths = api["components"]["schemas"], api["paths"]
+    assert "marks" in schemas["PageView"]["properties"]
+    assert set(schemas["TableRisk"]["required"]) >= {"applies", "k", "rows", "at_risk", "suggestions"}
+    assert {"get", "post"} <= set(paths["/jobs/{job_id}/risk"]) and {"get", "put"} <= set(paths["/wordlists"])
+    assert paths["/wordlists"]["get"]["x-contains-phi"] is True

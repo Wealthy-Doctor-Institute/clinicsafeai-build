@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.8.0
+  version: 0.9.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -82,6 +82,71 @@ components:
         number: {type: integer, description: "1-based page of a PDF, or frame of a picture file"}
         width: {type: number}
         height: {type: number}
+        marks:
+          type: array
+          description: "Contract 0.9.0 (D-47): faces, barcodes and QR codes found on the page; each is painted over in every page download"
+          items:
+            type: object
+            required: [kind, box]
+            properties:
+              kind: {type: string, enum: [face, barcode, qr]}
+              box: {$ref: "#/components/schemas/Box"}
+    TableRisk:
+      type: object
+      description: >
+        Contract 0.9.0 (D-47): how many rows of a table could point to one person through details that are not
+        replaced on their own (age, sex, three-digit ZIP, year, race or ethnicity, diagnosis), counted on the
+        version to share. A row whose combination of such details is shared by fewer than k rows is at risk.
+      required: [applies, k, rows, at_risk, columns, suggestions]
+      properties:
+        applies: {type: boolean, description: "False for a file that is not a table, or a table without such columns"}
+        k: {type: integer, minimum: 2}
+        rows: {type: integer, minimum: 0}
+        at_risk: {type: integer, minimum: 0}
+        smallest_group: {type: [integer, "null"]}
+        columns:
+          type: array
+          items:
+            type: object
+            required: [sheet, column, name, kind]
+            properties:
+              sheet: {type: integer}
+              column: {type: integer}
+              name: {type: string}
+              kind: {type: string, enum: [age, sex, zip, year, race, diagnosis]}
+        suggestions:
+          type: array
+          items:
+            type: object
+            required: [sheet, column, name, action, at_risk_after]
+            properties:
+              sheet: {type: integer}
+              column: {type: integer}
+              name: {type: string}
+              action: {type: string, enum: [age_band, decade, drop]}
+              at_risk_after: {type: integer, minimum: 0}
+    WordLists:
+      type: object
+      description: >
+        Contract 0.9.0 (D-47): the clinic's own word lists, kept in the encrypted vault. "always": words always
+        replaced, with their type (staff and clinic names the checks may miss); "never": words that are never
+        replaced on their own (clinic terms the checks take for identifiers). Applied to every file checked
+        after they are saved; an item a list leaves as written is shown to the reviewer.
+      required: [always, never]
+      properties:
+        always:
+          type: array
+          maxItems: 2000
+          items:
+            type: object
+            required: [text, category]
+            properties:
+              text: {type: string, minLength: 2, maxLength: 200}
+              category: {type: string}
+        never:
+          type: array
+          maxItems: 2000
+          items: {type: string, minLength: 2, maxLength: 200}
     Box:
       type: array
       items: {type: number}
@@ -392,6 +457,33 @@ paths:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "422": {$ref: "#/components/responses/Problem"}   # wording_has_identifier (reasons: {category: 1}), edit_cuts_item, invalid_selection
+  /jobs/{job_id}/risk:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: "Contract 0.9.0 (D-47): re-identification risk of a table, on the version to share"
+      x-contains-phi: true
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/TableRisk"}}}}
+    post:
+      summary: >
+        Contract 0.9.0 (D-47): coarsen a column of the version to share: ages in ten-year bands, years as
+        decades, or the column left out. Each cell becomes the reviewer's wording (category WORDING).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sheet, column, action]
+              properties:
+                sheet: {type: integer, minimum: 0}
+                column: {type: integer, minimum: 0}
+                action: {type: string, enum: [age_band, decade, drop]}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_request, column_not_found
   /jobs/{job_id}/approve:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
     post:
@@ -667,6 +759,23 @@ paths:
         "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
         "422": {$ref: "#/components/responses/Problem"}   # invalid_token
         "423": {$ref: "#/components/responses/Problem"}   # vault_locked, pin_locked
+  /wordlists:
+    get:
+      summary: "Contract 0.9.0 (D-47): the clinic's word lists, from the vault"
+      x-contains-phi: true
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/WordLists"}}}}
+    put:
+      summary: "Contract 0.9.0 (D-47): replace the clinic's word lists; used for every file checked afterwards"
+      x-contains-phi: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/WordLists"}}}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/WordLists"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_word_lists
   /history:
     get:
       summary: Task history, newest first (contract 0.4.0). Metadata only, never content
