@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { api, ApiError, whenLocked } from "./api.ts";
 import { Brand } from "./components/Brand.tsx";
 import { I18n, translator, type Key } from "./i18n.ts";
+import { scrollMemory } from "./interaction.ts";
 import { Help } from "./screens/Help.tsx";
 import { History } from "./screens/History.tsx";
 import { Home, type OpenFile } from "./screens/Home.tsx";
@@ -103,6 +104,7 @@ export function App({ connected }: { connected: boolean }) {
       setVault((v) => (v ? { ...v, state: "locked", retention_days: null } : v));
       setScreen({ name: "home" });
       setFiles([]);
+      scrollMemory.clear();
       try { sessionStorage.removeItem(OPEN_FILES); } catch { /* nothing kept */ }
       restored.current = false;
       setIdleSecondsLeft(null);
@@ -170,6 +172,7 @@ export function App({ connected }: { connected: boolean }) {
     setIdleSecondsLeft(null);
     setScreen({ name: "home" });
     setFiles((open) => { setClosedByLock(open.length); return []; });
+    scrollMemory.clear();
     setSession({ reminded: [], clipboardNoteSeen: false });
     try {
       setVault(await api.vault.lock());
@@ -306,7 +309,7 @@ export function App({ connected }: { connected: boolean }) {
         <main>
           {idleSecondsLeft !== null && (
             <div className="banner warn" role="alert">
-              <p>{t("lock.idle", { n: idleSecondsLeft })}</p>
+              <p className="figures">{t("lock.idle", { n: idleSecondsLeft })}</p>
             </div>
           )}
           <div className="screen" key={screen.name === "review" ? `review:${screen.jobId}` : screen.name}>

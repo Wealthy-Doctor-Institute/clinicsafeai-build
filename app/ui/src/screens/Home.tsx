@@ -1,8 +1,9 @@
-import { useRef, useState, type DragEvent } from "react";
+import { useId, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { Spinner } from "../components/Spinner.tsx";
 
 import { api, ApiError } from "../api.ts";
 import { useT } from "../i18n.ts";
+import { rovingIndex } from "../interaction.ts";
 import { stateKey } from "../labels.ts";
 import type { Job } from "../types.ts";
 
@@ -15,6 +16,7 @@ export interface OpenFile {
 }
 
 const ACCEPT = ".txt,.md,.csv,.docx,.xlsx,.json,.pdf,.png,.jpg,.jpeg,.tif,.tiff";
+const TABS = ["file", "paste"] as const;
 
 interface Props {
   files: OpenFile[];
@@ -34,6 +36,16 @@ export function Home({ files, onOpened, onSelect, onDismiss }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [added, setAdded] = useState(0);
+  const ids = useId();
+
+  // The two tabs are one stop for Tab; Left and Right (and Home, End) move between them (WAI-ARIA tabs).
+  const tabKeys = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const next = rovingIndex(e.key, TABS.indexOf(tab), TABS.length, { orientation: "horizontal" });
+    if (next === null) return;
+    e.preventDefault();
+    setTab(TABS[next]);
+    (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+  };
 
   /** Every file is checked in the background, one after another (contract 0.8.0): one file opens
    * at once and shows its progress; several stay in the list below, each opened when ready. */
@@ -102,13 +114,15 @@ export function Home({ files, onOpened, onSelect, onDismiss }: Props) {
         </div>
         <div className="intake">
           <div className="tabs" role="tablist">
-            <button role="tab" aria-selected={tab === "file"} className={tab === "file" ? "on" : ""}
-              onClick={() => setTab("file")}>{t("new.tab.file")}</button>
-            <button role="tab" aria-selected={tab === "paste"} className={tab === "paste" ? "on" : ""}
-              onClick={() => setTab("paste")}>{t("new.tab.paste")}</button>
+            {TABS.map((name) => (
+              <button key={name} role="tab" id={`${ids}-tab-${name}`} aria-selected={tab === name} aria-controls={`${ids}-panel`}
+                tabIndex={tab === name ? 0 : -1} className={tab === name ? "on" : ""}
+                onKeyDown={tabKeys} onClick={() => setTab(name)}>{t(name === "file" ? "new.tab.file" : "new.tab.paste")}</button>
+            ))}
           </div>
           {tab === "file" ? (
             <div
+              role="tabpanel" id={`${ids}-panel`} aria-labelledby={`${ids}-tab-file`}
               className={`drop${over ? " over" : ""}${busy ? " busy" : ""}`}
               onDragOver={(e) => { e.preventDefault(); setOver(true); }}
               onDragLeave={() => setOver(false)}
@@ -131,13 +145,13 @@ export function Home({ files, onOpened, onSelect, onDismiss }: Props) {
               <input ref={input} type="file" accept={ACCEPT} multiple hidden onChange={(e) => open(e.target.files)} />
             </div>
           ) : (
-            <div className="paste">
+            <div className="paste" role="tabpanel" id={`${ids}-panel`} aria-labelledby={`${ids}-tab-paste`}>
               <label htmlFor="paste-text"><strong>{t("new.paste.label")}</strong></label>
               <p className="muted small">{t("new.paste.help")}</p>
               <textarea id="paste-text" value={text} spellCheck={false} placeholder={t("new.paste.placeholder")}
                 onChange={(e) => setText(e.target.value)} disabled={busy} />
               <div className="actions between">
-                <span className="muted small">{t("new.paste.chars", { n: Array.from(text).length })}</span>
+                <span className="muted small figures">{t("new.paste.chars", { n: Array.from(text).length })}</span>
                 <span className="actions tight">
                   <button className="link" disabled={busy} onClick={() => void sample()}>{t("new.paste.sample")}</button>
                   <button className="primary" disabled={busy || !text.trim()} onClick={checkText}>

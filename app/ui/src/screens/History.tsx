@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { Spinner } from "../components/Spinner.tsx";
 
 import { api, ApiError, saveFile } from "../api.ts";
 import { categoryName, useT, type Key } from "../i18n.ts";
+import { rovingIndex } from "../interaction.ts";
 import { stateKey } from "../labels.ts";
 import type { HistoryRecord } from "../types.ts";
 
@@ -83,6 +84,21 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
   const open = (task: HistoryRecord) => {
     if (!openTask(task.task_id)) setNotice(t("history.open.gone"));
   };
+
+  // The table is one stop for Tab: Up and Down (Home, End) move to another task and show its details;
+  // Enter or Space shows the details of the task in focus.
+  const rowKeys = (e: KeyboardEvent<HTMLTableRowElement>, at: number) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      setSelected(items[at].task_id);
+      return;
+    }
+    const next = rovingIndex(e.key, at, items.length, { orientation: "vertical", wrap: false });
+    if (next === null) return;
+    e.preventDefault();
+    setSelected(items[next].task_id);
+    (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+  };
   const stateLabel = (r: HistoryRecord) => t(shownState(r));
   const stateBadge = (r: HistoryRecord) => (closed(r) ? "quiet" : badge(r));
 
@@ -127,9 +143,9 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
               </tr>
             </thead>
             <tbody>
-              {items.map((r) => (
-                <tr key={r.task_id} className={current?.task_id === r.task_id ? "on" : ""} tabIndex={0}
-                  onClick={() => setSelected(r.task_id)} onKeyDown={(e) => e.key === "Enter" && setSelected(r.task_id)}>
+              {items.map((r, i) => (
+                <tr key={r.task_id} className={current?.task_id === r.task_id ? "on" : ""} tabIndex={current?.task_id === r.task_id ? 0 : -1}
+                  onClick={() => setSelected(r.task_id)} onKeyDown={(e) => rowKeys(e, i)}>
                   <td className="code">{r.task_id}</td>
                   <td>{when.format(new Date(r.created_at))}</td>
                   <td>{t(`source.${r.source}` as Key)}</td>
@@ -142,7 +158,13 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
             </tbody>
           </table>
           {!loaded && <p className="loading empty" role="status"><Spinner />{t("history.loading")}</p>}
-          {loaded && items.length === 0 && <p className="empty muted">{query || state ? t("history.nomatch") : t("history.empty")}</p>}
+          {loaded && items.length === 0 && (query || state ? (
+            // Nothing matches: say so, and offer the way back to every task.
+            <div className="empty">
+              <p className="muted">{t("history.nomatch")}</p>
+              <button onClick={() => { setQuery(""); setState(""); }}>{t("history.nomatch.clear")}</button>
+            </div>
+          ) : <p className="empty muted">{t("history.empty")}</p>)}
         </div>
 
         <aside className="card details">

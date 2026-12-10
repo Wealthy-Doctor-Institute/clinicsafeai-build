@@ -1,10 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api, ApiError, saveFile } from "../api.ts";
 import { copyText } from "../clipboard.ts";
 import { FilePick } from "../components/FilePick.tsx";
 import { Spinner, Working } from "../components/Spinner.tsx";
+import { useDelayed, useFocusReturn } from "../hooks.ts";
 import type { RestoreResult, RestoredFile } from "../types.ts";
+
+/** After restoring: the result's Copy button, or the PIN field when there is nothing to copy. */
+const AFTER_RESTORE = () => document.querySelector("[data-focus='restored']") ?? document.querySelector("[data-focus='pin']");
 
 const FILE_TYPES = ".txt,.md,.csv,.json,.docx,.xlsx,.pdf,.png,.jpg,.jpeg,.tif,.tiff";
 
@@ -20,11 +24,18 @@ export function Restore() {
   const busy = working !== null;
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  // One restore at a time: Enter pressed twice must not send the PIN twice (each wrong PIN counts
+  // towards the five-try wait), and an older answer must never arrive over a newer one.
+  const inFlight = useRef(false);
+  const focusAfter = useFocusReturn(busy);
+  const slow = useDelayed(busy);
 
   useEffect(() => () => { setText(""); setResult(null); setFile(null); }, []);
 
   const restoreFile = async () => {
-    if (!file) return;
+    if (!file || inFlight.current) return;
+    inFlight.current = true;
+    focusAfter(() => document.querySelector("[data-focus='pin']"));
     setWorking("file");
     setError(null);
     setSaved(null);
@@ -38,12 +49,16 @@ export function Restore() {
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Names could not be restored in this file. Please try again.");
     } finally {
+      inFlight.current = false;
       setPin("");
       setWorking(null);
     }
   };
 
   const restore = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    focusAfter(AFTER_RESTORE);
     setWorking("names");
     setError(null);
     setCopied(false);
@@ -53,6 +68,7 @@ export function Restore() {
       setResult(null);
       setError(e instanceof ApiError ? e.message : "Names could not be restored. Please try again.");
     } finally {
+      inFlight.current = false;
       setPin("");
       setWorking(null);
     }
@@ -94,8 +110,8 @@ export function Restore() {
       <div className="actions">
         <label>
           PIN
-          <input type="password" autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value)}
-                 onKeyDown={(e) => e.key === "Enter" && pin && (text ? void restore() : file && void restoreFile())} />
+          <input type="password" autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value)} data-focus="pin"
+                 onKeyDown={(e) => e.key === "Enter" && !e.repeat && !busy && pin && (text ? void restore() : file && void restoreFile())} />
         </label>
         <button className="primary" disabled={busy || !text.trim() || !pin} aria-busy={working === "names"} onClick={restore}>
           {working === "names" ? <><Spinner />Restoring…</> : "Restore names"}
@@ -106,10 +122,10 @@ export function Restore() {
         <button disabled={busy || (!text && !pin && !file && !result && !saved && !error)} onClick={clear}>Clear</button>
       </div>
       {!busy && !pin && (text.trim() || file) && <p className="muted small">Enter your PIN to restore the names.</p>}
-      {working === "file" && (
+      {slow && working === "file" && (
         <Working>Reading the file and writing the real details back. A PDF or a picture can take up to a minute.</Working>
       )}
-      {working === "names" && <Working>Putting the real details back…</Working>}
+      {slow && working === "names" && <Working>Putting the real details back…</Working>}
       {error && <div className="banner stop" role="alert">{error}</div>}
       {saved && (
         <section className="card" aria-live="polite">
@@ -141,7 +157,7 @@ export function Restore() {
           )}
           <pre className="result" aria-live="polite">{result.text}</pre>
           <div className="actions">
-            <button onClick={async () => {
+            <button data-focus="restored" onClick={async () => {
               if (await copyText(result.text)) setCopied(true);
               else setError("Copying is not available here. Select the text above and copy it yourself.");
             }}>Copy</button>

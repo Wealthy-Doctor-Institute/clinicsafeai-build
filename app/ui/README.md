@@ -36,9 +36,9 @@ Offsets from the engine are Unicode code points; JavaScript strings are UTF-16, 
 ## Checks
 
 ```bash
-npm test          # offset helpers (node --test)
+npm test          # offset helpers, wording, and the pointer and keyboard rules (src/interaction.ts) (node --test)
 npm run build     # type check and production build
-npm run e2e       # e2e/flow.mjs, then e2e/formats.mjs, in Chromium against a real engine
+npm run e2e       # flow, marking, formats, claims, editing and interaction (e2e/*.mjs), in Chromium against a real engine
 E2E_MODELS=1 DEID_MODELS_DIR=../../models npm run e2e   # the same with the verified models
 ```
 
@@ -50,9 +50,14 @@ patient), the five-try lock, recovery with the passphrase, and discard. `e2e/for
 synthetic fixtures from `tests/fixtures/synthetic/generate.py` and a synthetic referral letter with a full address
 (`tests/e2e/synth_letter.py`), checks the release state of each (blocked files have no Approve button and the
 report says so), marks by hand anything the check left (with the models nothing may be left), and checks that no
-gold value is left in any download.
+gold value is left in any download. `e2e/interaction.mjs` checks how the screen answers the hand and the
+keyboard (D-48): figures of one width, where the keyboard focus goes after each decision, Approve and Restore
+names, that a held Enter decides one item only, that Enter pressed twice restores once, a click that slips a few
+pixels, the place in a file kept after the report and another file, the arrow keys in tabs, radio buttons and the
+History table, the way back from an empty History search, a patient code typed in lower case, and boxes drawn on a
+page with Mark text and Cover area (a slip, Escape, a cancelled pointer, past the edge).
 
-Both start `tests/e2e/serve_e2e.py` (an in-memory key store and a vault in a temporary folder, not yet set up)
+All start `tests/e2e/serve_e2e.py` (an in-memory key store and a vault in a temporary folder, not yet set up)
 and need Playwright 1.63 with its Chromium. `SHOTS=<folder>` saves a screenshot of each step.
 `E2E_APP=<path to the built ClinicSafeAI executable> node e2e/formats.mjs` runs the file-type suite against a
 built app (app/launcher) in headless mode instead.

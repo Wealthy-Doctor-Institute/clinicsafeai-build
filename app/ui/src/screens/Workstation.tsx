@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import { Spinner } from "../components/Spinner.tsx";
 
 import { api, ApiError } from "../api.ts";
+import { useFocusReturn } from "../hooks.ts";
 import { useT, type Key } from "../i18n.ts";
+import { rovingIndex } from "../interaction.ts";
 import type { Health, Preferences } from "../types.ts";
 
 /** Download format chosen first, by source type: "same" is the type of the file (D-33), the others
@@ -26,6 +28,7 @@ export function Workstation({ prefs, health, onChange }: Props) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const focusAfter = useFocusReturn(busy);
 
   const save = async () => {
     const n = Number(days);
@@ -33,6 +36,7 @@ export function Workstation({ prefs, health, onChange }: Props) {
       setError(t("prefs.invalid"));
       return;
     }
+    focusAfter();
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -46,6 +50,17 @@ export function Workstation({ prefs, health, onChange }: Props) {
     } finally {
       setBusy(false);
     }
+  };
+
+  // The two languages are one stop for Tab; the arrow keys move between them and choose (WAI-ARIA
+  // radio group), as with any set of radio buttons.
+  const LANGUAGES = ["en", "zh-CN"] as const;
+  const arrows = (e: KeyboardEvent<HTMLButtonElement>, at: number) => {
+    const next = rovingIndex(e.key, at, LANGUAGES.length, { ends: false });
+    if (next === null) return;
+    e.preventDefault();
+    (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+    if (draft.language !== LANGUAGES[next]) void language(LANGUAGES[next]);
   };
 
   // Language takes effect at once, like his: the choice is saved straight away.
@@ -68,8 +83,9 @@ export function Workstation({ prefs, health, onChange }: Props) {
       <div className="field">
         <span className="label">{t("prefs.language")}</span>
         <div className="segmented" role="radiogroup" aria-label={t("prefs.language")}>
-          {(["en", "zh-CN"] as const).map((l) => (
+          {LANGUAGES.map((l, i) => (
             <button key={l} role="radio" aria-checked={draft.language === l} className={draft.language === l ? "on" : ""}
+              tabIndex={i === Math.max(0, LANGUAGES.indexOf(draft.language)) ? 0 : -1} onKeyDown={(e) => arrows(e, i)}
               onClick={() => void language(l)}>{l === "en" ? "English" : "简体中文"}</button>
           ))}
         </div>

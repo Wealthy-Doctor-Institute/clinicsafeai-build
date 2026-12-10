@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 
 import { api } from "../api.ts";
+import { isDrawnArea } from "../interaction.ts";
 import { categoryLabel, family, STATUS_WORDING } from "../labels.ts";
 import type { Box, CoveredArea, Highlight, PageBox, PageInfo } from "../types.ts";
 
@@ -93,6 +94,15 @@ export function PageView(p: Props) {
   const [drawing, setDrawing] = useState<Drawing | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
 
+  // Escape lets go of a box being drawn: nothing is marked or covered when the button comes up.
+  const isDrawing = drawing !== null;
+  useEffect(() => {
+    if (!isDrawing) return undefined;
+    const stop = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") setDrawing(null); };
+    window.addEventListener("keydown", stop);
+    return () => window.removeEventListener("keydown", stop);
+  }, [isDrawing]);
+
   const at = (e: PointerEvent<HTMLDivElement>, page: PageInfo): [number, number] => {
     const r = e.currentTarget.getBoundingClientRect();
     const x = Math.max(0, Math.min(page.width, ((e.clientX - r.left) / r.width) * page.width));
@@ -118,7 +128,9 @@ export function PageView(p: Props) {
       if (!drawing || drawing.page !== page.number || drawing.side !== side) return;
       const box = drawing.box;
       setDrawing(null);
-      if (box[2] - box[0] < MIN_SIDE || box[3] - box[1] < MIN_SIDE) return;
+      // A click whose pointer slipped is not a box, however small a pixel is on a large scan.
+      const r = e.currentTarget.getBoundingClientRect();
+      if (!isDrawnArea(box, MIN_SIDE, r.width / page.width, r.height / page.height)) return;
       if (side === "red") {
         p.onCover(page.number, box);
       } else {
@@ -127,6 +139,8 @@ export function PageView(p: Props) {
         p.onMark(page.number, box, { left, top });
       }
     },
+    // The system took the pointer (a touch turned into scrolling, a window came up): draw nothing.
+    onPointerCancel: () => setDrawing(null),
   });
 
   return (

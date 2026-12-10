@@ -3,6 +3,8 @@ import { PinField } from "../components/PinField.tsx";
 import { Spinner, Working } from "../components/Spinner.tsx";
 
 import { api, ApiError } from "../api.ts";
+import { useDelayed, useFocusReturn } from "../hooks.ts";
+import { canonicalCode } from "../interaction.ts";
 import { daysKept } from "../labels.ts";
 import type { VaultStatus } from "../types.ts";
 
@@ -307,11 +309,18 @@ export function Settings({ status, onChange, before, title = "Settings" }: {
   const [patientPin, setPatientPin] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const focusAfter = useFocusReturn(busy);
+  const saving = useDelayed(busy);
   // QA-033: the result of an action is shown in the panel where it was started, so it is in view.
   type Panel = "pin" | "days" | "patient";
   const [said, setSaid] = useState<{ panel: Panel; text: string; ok: boolean } | null>(null);
+  // A code typed in lower case, with spaces, or with O for 0 is read as that code, the same way
+  // Restore names reads it; the screen says how it was read, so nothing is guessed out of sight.
+  const code = canonicalCode(patient);
+  const readAs = code !== null && code !== patient.trim() ? code : null;
 
   const run = async (panel: Panel, work: () => Promise<string>) => {
+    focusAfter();
     setBusy(true);
     setSaid(null);
     try {
@@ -329,7 +338,7 @@ export function Settings({ status, onChange, before, title = "Settings" }: {
   return (
     <div className="page narrow settings">
       <h1>{title}</h1>
-      {busy && <Working>Saving your change…</Working>}
+      {saving && <Working>Saving your change…</Working>}
       {before}
 
       <section className="card">
@@ -365,14 +374,17 @@ export function Settings({ status, onChange, before, title = "Settings" }: {
           Enter the patient's code, for example [PATIENT-7K3Q9F]. The files and codes that belong to this patient are
           deleted from this computer. This cannot be undone.
         </p>
-        <label className="block">Patient code<input value={patient} onChange={(e) => { setPatient(e.target.value); setConfirmDelete(false); }} spellCheck={false} /></label>
+        <label className="block">Patient code<input value={patient} onChange={(e) => { setPatient(e.target.value); setConfirmDelete(false); }} spellCheck={false}
+          autoComplete="off" autoCapitalize="characters" aria-describedby={readAs ? "patient-read-as" : undefined} />
+          {readAs && <span id="patient-read-as" className="field-note muted" aria-hidden="true">Read as {readAs}.</span>}
+        </label>
         <label className="block">PIN<input type="password" autoComplete="current-password" value={patientPin} onChange={(e) => setPatientPin(e.target.value)} /></label>
         <label className="check">
           <input type="checkbox" checked={confirmDelete} onChange={(e) => setConfirmDelete(e.target.checked)} />
           I understand this permanently deletes this patient's stored records.
         </label>
         <button className="danger-btn" disabled={busy || !patient.trim() || !patientPin || !confirmDelete} onClick={() => run("patient", async () => {
-          const counts = await api.vault.deletePatient(patient.trim(), patientPin);
+          const counts = await api.vault.deletePatient(code ?? patient.trim(), patientPin);
           setPatient("");
           setPatientPin("");
           setConfirmDelete(false);

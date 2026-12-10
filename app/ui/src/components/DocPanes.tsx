@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type UIEvent } from "react";
+import { memo, useMemo, useRef, useState, type UIEvent } from "react";
 
 import { locatorLabel } from "../labels.ts";
 import type { UnitView } from "../types.ts";
@@ -17,10 +17,26 @@ interface Side {
   onPick: (findingId: string) => void;
 }
 
+/** The picked item, for the one unit that holds it, and null for every other unit. With UnitText
+ * memoised, picking an item draws the unit it leaves and the unit it comes into, not every unit of
+ * the file (a 1,500-row spreadsheet has 30,000 cells on screen). */
+function useOwnSelection(units: UnitView[], selected: string | null): (u: UnitView) => string | null {
+  const holder = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const u of units) {
+      for (const h of u.highlights_original) map.set(h.finding_id, u.unit_id);
+      for (const h of u.highlights_redacted) map.set(h.finding_id, u.unit_id);
+    }
+    return map;
+  }, [units]);
+  const unit = selected === null ? undefined : holder.get(selected);
+  return (u: UnitView) => (u.unit_id === unit ? selected : null);
+}
+
 /** One unit as it was written (with its items) or as it will be shared. The original side carries
  * data-unit and data-text, so a selection there marks missed text; the shared side carries
  * data-shared and data-text, so a selection there changes the wording (contract 0.8.0). */
-export function UnitText({ u, shared, selected, onPick }: Side & { u: UnitView; shared: boolean }) {
+export const UnitText = memo(function UnitText({ u, shared, selected, onPick }: Side & { u: UnitView; shared: boolean }) {
   if (!shared) {
     return (
       <span className="u" data-unit={u.unit_id} data-text={u.original}>
@@ -34,7 +50,7 @@ export function UnitText({ u, shared, selected, onPick }: Side & { u: UnitView; 
       <Marked text={u.redacted} highlights={u.highlights_redacted} selected={selected} onPick={onPick} />
     </span>
   );
-}
+});
 
 type Block =
   | { key: string; kind: "caption"; text: string }
@@ -99,9 +115,10 @@ export function blocks(units: UnitView[]): Block[] {
 }
 
 /** A document laid out as written: the original on the left and the version to share on the right,
- * block by block, with tables as tables. */
-export function DocBlocks({ units, ...side }: Side & { units: UnitView[] }) {
+ * block by block, with tables as tables. Drawn again only when its units or the picked item change. */
+export const DocBlocks = memo(function DocBlocks({ units, selected, onPick }: Side & { units: UnitView[] }) {
   const list = useMemo(() => blocks(units), [units]);
+  const own = useOwnSelection(units, selected);
   return (
     <>
       {list.map((b) => {
@@ -116,8 +133,8 @@ export function DocBlocks({ units, ...side }: Side & { units: UnitView[] }) {
         if (b.kind === "para") {
           return (
             <div className="row" key={b.key}>
-              <div className="cell orig"><span className="block"><UnitText u={b.unit} shared={false} {...side} /></span></div>
-              <div className="cell red"><span className="block"><UnitText u={b.unit} shared {...side} /></span></div>
+              <div className="cell orig"><span className="block"><UnitText u={b.unit} shared={false} selected={own(b.unit)} onPick={onPick} /></span></div>
+              <div className="cell red"><span className="block"><UnitText u={b.unit} shared selected={own(b.unit)} onPick={onPick} /></span></div>
             </div>
           );
         }
@@ -126,7 +143,7 @@ export function DocBlocks({ units, ...side }: Side & { units: UnitView[] }) {
             <tbody>
               {b.rows.map((cells, r) => (
                 <tr key={r}>
-                  {cells.map((u, c) => <td key={c}>{u && <UnitText u={u} shared={shared} {...side} />}</td>)}
+                  {cells.map((u, c) => <td key={c}>{u && <UnitText u={u} shared={shared} selected={own(u)} onPick={onPick} />}</td>)}
                 </tr>
               ))}
             </tbody>
@@ -141,7 +158,7 @@ export function DocBlocks({ units, ...side }: Side & { units: UnitView[] }) {
       })}
     </>
   );
-}
+});
 
 const column = (n: number): string => {
   let s = "";
@@ -149,9 +166,23 @@ const column = (n: number): string => {
   return s;
 };
 
+/** One row of a spreadsheet grid. It is drawn again only when its own cells change, or when the
+ * picked item comes into the row or leaves it. */
+const SheetRow = memo(function SheetRow({ r, cells, shared, selected, onPick }: Side & {
+  r: number; cells: (UnitView | undefined)[]; shared: boolean;
+}) {
+  return (
+    <tr>
+      <th scope="row">{r + 1}</th>
+      {cells.map((u, c) => <td key={c}>{u && <UnitText u={u} shared={shared} selected={selected} onPick={onPick} />}</td>)}
+    </tr>
+  );
+});
+
 /** A spreadsheet as a grid: sheets as tabs, column letters and row numbers, the original grid and
- * the grid to share side by side, scrolled together. */
-export function SheetGrid({ units, ...side }: Side & { units: UnitView[] }) {
+ * the grid to share side by side, scrolled together. Drawn again only when its units or the picked
+ * item change, and then only the rows the picked item leaves and comes into. */
+export const SheetGrid = memo(function SheetGrid({ units, selected, onPick }: Side & { units: UnitView[] }) {
   const sheets = useMemo(() => {
     const by = new Map<number, UnitView[]>();
     for (const u of units) {
@@ -173,8 +204,11 @@ export function SheetGrid({ units, ...side }: Side & { units: UnitView[] }) {
       rows = Math.max(rows, r + 1);
       cols = Math.max(cols, c + 1);
     }
-    return { map, rows, cols };
+    const grid = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => map.get(`${r}:${c}`)));
+    return { grid, rows, cols };
   }, [current]);
+  const own = useOwnSelection(current, selected);
+  const pickedRow = cells.grid.findIndex((row) => row.some((u) => u !== undefined && own(u) !== null));
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
   const follow = (e: UIEvent<HTMLDivElement>) => {
@@ -191,14 +225,8 @@ export function SheetGrid({ units, ...side }: Side & { units: UnitView[] }) {
           </tr>
         </thead>
         <tbody>
-          {Array.from({ length: cells.rows }, (_, r) => (
-            <tr key={r}>
-              <th scope="row">{r + 1}</th>
-              {Array.from({ length: cells.cols }, (_, c) => {
-                const u = cells.map.get(`${r}:${c}`);
-                return <td key={c}>{u && <UnitText u={u} shared={shared} {...side} />}</td>;
-              })}
-            </tr>
+          {cells.grid.map((row, r) => (
+            <SheetRow key={r} r={r} cells={row} shared={shared} selected={r === pickedRow ? selected : null} onPick={onPick} />
           ))}
         </tbody>
       </table>
@@ -221,4 +249,4 @@ export function SheetGrid({ units, ...side }: Side & { units: UnitView[] }) {
       </div>
     </>
   );
-}
+});

@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import {
+  useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as KeyEvent,
+  type MouseEvent, type Ref,
+} from "react";
 
 import { api, ApiError, saveFile } from "../api.ts";
 import { copyText } from "../clipboard.ts";
@@ -7,6 +10,8 @@ import { DocBlocks, SheetGrid, UnitText } from "../components/DocPanes.tsx";
 import { PageView, type PageTool, type Show } from "../components/PageView.tsx";
 import { ReportView } from "../components/ReportView.tsx";
 import { Spinner, Working } from "../components/Spinner.tsx";
+import { focusWhenDrawn, useDelayed, useFocusReturn } from "../hooks.ts";
+import { scrollMemory, slippedClick, type Point } from "../interaction.ts";
 import {
   ADDABLE, AI_REMINDER, ATTESTATION, categoryLabel, family, FAMILY_LABEL, GATE, locatorLabel, reasonWording, reviewWording, STATUS_WORDING, type Family, HIDE, SHOW,
 } from "../labels.ts";
@@ -80,6 +85,42 @@ const WORD = /[\p{L}\p{N}@._'’-]/u;       // characters a hovered or clicked w
 const STEPS = ["Check", "Approve", "Share"];
 const RETYPABLE = ["auto", "review", "removed_by_user", "kept_by_user", "added_by_user"];
 const MAX_STEPS = 50;
+
+/** Where the focus goes after a decision: the safe choice for the item now picked, never Show it as
+ * written, or the item's card when the safe choice is already made. */
+const AFTER_DECISION = () => document.querySelector("[data-focus='hide']:not(:disabled)") ?? document.querySelector("[data-focus='item']");
+/** The picked item's card. After its type is changed the focus goes here, not back to the type list:
+ * a list in focus would take the next J, K, H or S as a type to jump to. */
+const ITEM_CARD = () => document.querySelector("[data-focus='item']");
+/** Where the focus goes once the file is approved: the first control of the sharing step. */
+const SHARE_STEP = () => document.querySelector("[data-focus='share']");
+
+/** A held Enter key repeats: on the two choices for a word it must not decide one item after another. */
+const noRepeat = (e: KeyEvent) => {
+  if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+};
+
+interface HoverHandle {
+  show: (rect: DOMRect | null) => void;
+}
+
+const sameRect = (a: DOMRect | null, b: DOMRect | null) =>
+  a === b || (a !== null && b !== null && a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height);
+
+/** The outline under the word a click would mark. It keeps its own state, so following the pointer
+ * draws this outline only, never the document, and only when the pointer reaches another word. It
+ * stays on the page, on a layer of its own, and is moved with a transform and hidden, never taken
+ * out: taking it out and putting it back made the browser paint a large file again each time (a
+ * 1,500-row spreadsheet: up to 100 ms for each word the pointer crossed). */
+function HoverWord({ ref, hidden }: { ref: Ref<HoverHandle>; hidden: boolean }) {
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  useImperativeHandle(ref, () => ({ show: (next) => setRect((now) => (sameRect(now, next) ? now : next)) }), []);
+  const shown = rect !== null && !hidden;
+  return (
+    <div className={`hover-word${shown ? "" : " off"}`} aria-hidden="true"
+      style={rect ? { transform: `translate(${rect.left - 2}px, ${rect.top - 1}px)`, width: rect.width + 4, height: rect.height + 2 } : undefined} />
+  );
+}
 
 /** The text position under the pointer, in browsers with either caret API. */
 function caretAt(x: number, y: number): { node: Node; offset: number } | null {
@@ -167,7 +208,8 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const [addCategory, setAddCategory] = useState("PATIENT");
   const [everywhere, setEverywhere] = useState(true);
   const [wording, setWording] = useState("");
-  const [hover, setHover] = useState<DOMRect | null>(null);
+  const hover = useRef<HoverHandle>(null);
+  const pressAt = useRef<Point | null>(null);   // where the button went down in the document
   const [pages, setPages] = useState<PageInfo[]>([]);
   const [pageBoxes, setPageBoxes] = useState<PageBox[]>([]);
   const [areas, setAreas] = useState<CoveredArea[]>([]);
@@ -199,6 +241,9 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const [risk, setRisk] = useState<TableRisk | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const reviewingRef = useRef(false);
+  const inFlight = useRef(false);           // one piece of work at a time, however fast the clicks
+  const focusAfter = useFocusReturn(busy);
+  const showWorking = useDelayed(busy && working !== null);
 
   const apply = useCallback((j: Job) => {
     setJob(j);
@@ -272,20 +317,46 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const areasRef = useRef<CoveredArea[]>([]);
   areasRef.current = areas;
 
-  const pick = (id: string) => {
+  // The same function for every render, so the document and grid (memoised) are not drawn again for it.
+  const pick = useCallback((id: string) => {
     setSelected(id);
     setPending(null);
     setPendingBox(null);
     requestAnimationFrame(() => {
       scroller.current?.querySelector(`[data-finding="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
     });
+  }, []);
+
+  // Where the reader was in this file, in each layout: the document opens there again after the report,
+  // after the other layout, or after another file. Numbers only, in memory; Lock clears them.
+  const restoredFor = useRef<string | null>(null);
+  const placeKey = `${jobId}:${layout ?? "text"}`;
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) {
+      restoredFor.current = null;
+      return;
+    }
+    if (restoredFor.current === placeKey || units.length === 0) return;
+    restoredFor.current = placeKey;
+    const top = scrollMemory.get(placeKey);
+    if (top) el.scrollTop = top;
+  });
+  const keepPlace = () => {
+    if (scroller.current && restoredFor.current === placeKey) scrollMemory.set(placeKey, scroller.current.scrollTop);
   };
 
-  const runAs = (label: string, work: () => Promise<void>) => {
+  /** Work on the engine, one piece at a time: a second click, a key pressed twice or a shortcut while
+   * work runs does nothing. Afterwards the keyboard focus goes back to the control used, or to `then`. */
+  const runAs = (label: string, work: () => Promise<void>, then?: () => Element | null, options?: { nearby?: boolean }) => {
+    if (inFlight.current) return Promise.resolve();
+    focusAfter(then, options);
     setWorking(label);
     return run(work);
   };
   const run = async (work: () => Promise<void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -295,6 +366,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
       setError(e instanceof ApiError ? e.message : "Something went wrong. Please try again.");
       if (e instanceof ApiError && e.status === 409) await load().catch(() => undefined);
     } finally {
+      inFlight.current = false;
       setBusy(false);
       setWorking(null);
     }
@@ -319,7 +391,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
       setPast((p) => p.slice(0, -1));
       setFuture((f) => [...f, step]);
       setNotice(`Taken back: ${step.label}.`);
-    });
+    }, undefined, { nearby: false });
   };
   const redo = () => {
     const step = future[future.length - 1];
@@ -329,7 +401,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
       setFuture((f) => f.slice(0, -1));
       setPast((p) => [...p, step]);
       setNotice(`Done again: ${step.label}.`);
-    });
+    }, undefined, { nearby: false });
   };
 
   const decideItem = async (id: string, action: "remove" | "keep" | "undo" | "reopen") => {
@@ -354,7 +426,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     // change can be seen and changed back.
     const next = wasReview ? toCheck.find((i) => i.finding_id !== id) : undefined;
     pick(next ? next.finding_id : id);
-  });
+  }, AFTER_DECISION);
 
   const retype = (category: string) => current && category !== current.category && runAs("Changing its type…", async () => {
     const id = current.finding_id;
@@ -374,7 +446,14 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
         }
       } });
     setNotice(`Now replaced as ${categoryLabel(category).toLowerCase()}.`);
-  });
+  }, ITEM_CARD);
+
+  // Cancel and Escape take back the whole gesture: the box closes and the text is no longer selected
+  // (a selection left behind turns the next press on it into dragging the text away).
+  const dismiss = () => {
+    setPending(null);
+    window.getSelection()?.removeAllRanges();
+  };
 
   const addMissed = () => pending && pending.kind === "mark" && runAs("Replacing it in the version to share…", async () => {
     const { unitId, start, end, text } = pending;
@@ -510,12 +589,25 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const trackHover = (e: MouseEvent) => {
     if (!reviewingRef.current || e.buttons) return;
     const range = wordAt(e.clientX, e.clientY);
-    setHover(range ? range.getBoundingClientRect() : null);
+    hover.current?.show(range ? range.getBoundingClientRect() : null);
+  };
+  const pressed = (e: MouseEvent) => {
+    pressAt.current = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
   };
   const released = (e: MouseEvent) => {
     if (!reviewingRef.current) return;
+    const down = pressAt.current;
+    pressAt.current = null;
+    // A click whose pointer slipped a few pixels selects a letter or two: it is still a click. In the
+    // original it marks the word under the press; in the version to share it opens nothing. A double
+    // click, a Shift click and a real drag keep the selection they made.
+    const slipped = e.detail === 1 && !e.shiftKey && slippedClick(down, { x: e.clientX, y: e.clientY });
     const target = e.target as HTMLElement;
     if (target.closest(".cell.red")) {
+      if (slipped) {
+        window.getSelection()?.removeAllRanges();
+        return;
+      }
       const s = selectionIn("data-shared");
       const unit = s && units.find((u) => u.unit_id === s.unitId);
       if (!s || !unit) return;
@@ -526,11 +618,15 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
       setWording(s.text);
       setPopError(null);
       setSelected(null);
-      setHover(null);
+      hover.current?.show(null);
       return;
     }
     const sel = window.getSelection();
-    if (sel && sel.isCollapsed) {
+    if (sel && slipped) {
+      const range = down && wordAt(down.x, down.y);
+      sel.removeAllRanges();
+      if (range) sel.addRange(range);
+    } else if (sel && sel.isCollapsed) {
       const range = wordAt(e.clientX, e.clientY);
       if (range) {
         sel.removeAllRanges();
@@ -542,7 +638,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
       setPending({ kind: "mark", ...p });
       setPopError(null);
       setSelected(null);
-      setHover(null);
+      hover.current?.show(null);
     }
   };
 
@@ -550,7 +646,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     apply(await api.approve(jobId));
     setPast([]);
     setFuture([]);
-  });
+  }, SHARE_STEP);
 
   const download = () => runAs("Preparing the file to share and checking it once more…", async () => {
     const { name, blob } = await api.export(jobId, format, header && TEXT_ONLY.includes(format));
@@ -599,6 +695,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     }
     if (mod || e.altKey) return;
     if (e.key === "Escape") {
+      if (pending) window.getSelection()?.removeAllRanges();
       setPending(null);
       setPendingBox(null);
       setSelected(null);
@@ -773,7 +870,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
             </div>
           )}
           {onPages ? (
-            <div className="scroll" ref={scroller}>
+            <div className="scroll" ref={scroller} onScroll={keepPlace}>
               {reviewing && (
                 <p className="muted small page-hint">
                   {tool === "select" && "Click an item on the page as uploaded to see it and change it. Choose Mark text or Cover area to draw on a page."}
@@ -792,14 +889,12 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
             className={`scroll${reviewing ? " can-mark" : ""}`}
             ref={scroller}
             onMouseMove={trackHover}
-            onMouseLeave={() => setHover(null)}
-            onScroll={() => setHover(null)}
+            onMouseLeave={() => hover.current?.show(null)}
+            onScroll={() => { hover.current?.show(null); keepPlace(); }}
+            onMouseDown={pressed}
             onMouseUp={released}
           >
-            {hover && reviewing && !pending && (
-              <div className="hover-word" aria-hidden="true"
-                style={{ left: hover.left - 2, top: hover.top - 1, width: hover.width + 4, height: hover.height + 2 }} />
-            )}
+            <HoverWord ref={hover} hidden={!reviewing || pending !== null} />
             {reviewing ? (
               <p className="muted small page-hint mark-hint">
                 Missed something? Click a word, or drag over any text, in the Original to replace it. To change the
@@ -815,7 +910,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
         </section>
         )}
 
-        {busy && working && <div className="toast"><Working>{working}</Working></div>}
+        {showWorking && working && <div className="toast"><Working>{working}</Working></div>}
         <aside className="side">
           {error && <div className="banner stop" role="alert">{error}</div>}
           {notice && <div className="banner ok" role="status">{notice}</div>}
@@ -837,7 +932,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
           {pending && pending.kind === "mark" && reviewing && (
             <div className="card floating" role="dialog" aria-label="Mark missed information"
               style={{ left: pending.at.left, top: pending.at.top }}
-              onKeyDown={(e) => { if (e.key === "Escape") setPending(null); }}>
+              onKeyDown={(e) => { if (e.key === "Escape") dismiss(); }}>
               <h3>Mark missed information</h3>
               <p className="quote">“{pending.text}”</p>
               <label>
@@ -852,7 +947,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
               </label>
               <div className="actions">
                 <button className="primary" disabled={busy} onClick={addMissed}>Replace it</button>
-                <button disabled={busy} onClick={() => setPending(null)}>Cancel</button>
+                <button disabled={busy} onClick={dismiss}>Cancel</button>
               </div>
             </div>
           )}
@@ -884,7 +979,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
           {pending && pending.kind === "edit" && reviewing && (
             <div className="card floating wide-pop" role="dialog" aria-label="Change the wording"
               style={{ left: pending.at.left, top: pending.at.top }}
-              onKeyDown={(e) => { if (e.key === "Escape") setPending(null); }}>
+              onKeyDown={(e) => { if (e.key === "Escape") dismiss(); }}>
               <h3>Change the wording</h3>
               <p className="muted small">In place of “{pending.replaces}” in the original. Your wording is checked, and it
                 is refused if it names or numbers a person.</p>
@@ -895,14 +990,14 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
               {popError && <p className="field-error" role="alert">{popError}</p>}
               <div className="actions">
                 <button className="primary" disabled={busy} onClick={saveWording}>Use this wording</button>
-                <button disabled={busy} onClick={() => setPending(null)}>Cancel</button>
+                <button disabled={busy} onClick={dismiss}>Cancel</button>
               </div>
             </div>
           )}
 
           {current && (
             <div className="card">
-              <h3><span className={`dot f-${family(current.category)}`} />{categoryLabel(current.category)}</h3>
+              <h3 tabIndex={-1} data-focus="item"><span className={`dot f-${family(current.category)}`} />{categoryLabel(current.category)}</h3>
               <p className="muted">{current.category === "WORDING" ? "Your wording" : STATUS_WORDING[current.status]}</p>
               {current.status === "review" && <p>{reviewWording(current)}</p>}
               <dl>
@@ -917,9 +1012,9 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
                 return (
                   <div className="actions choice" role="group" aria-label="In the version to share">
                     <button className={hidden ? "chosen" : current.status === "review" ? "primary" : ""} aria-pressed={hidden}
-                      disabled={busy || hidden} onClick={() => decide("remove")}>{hidden && "✓ "}{HIDE}</button>
+                      data-focus="hide" disabled={busy || hidden} onKeyDown={noRepeat} onClick={() => decide("remove")}>{hidden && "✓ "}{HIDE}</button>
                     <button className={shown ? "chosen" : ""} aria-pressed={shown}
-                      disabled={busy || shown} onClick={() => decide("keep")}>{shown && "✓ "}{SHOW}</button>
+                      disabled={busy || shown} onKeyDown={noRepeat} onClick={() => decide("keep")}>{shown && "✓ "}{SHOW}</button>
                   </div>
                 );
               })()}
@@ -1016,13 +1111,16 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
               {!session.reminded.includes(jobId) ? (
                 <>
                   <p>{AI_REMINDER}</p>
-                  <button className="primary wide" onClick={() => onSession({ reminded: [...session.reminded, jobId] })}>I understand</button>
+                  <button className="primary wide" data-focus="share" onClick={() => {
+                    onSession({ reminded: [...session.reminded, jobId] });
+                    focusWhenDrawn(SHARE_STEP);      // the button gives way to the format: the focus follows
+                  }}>I understand</button>
                 </>
               ) : (
                 <>
                   <label>
                     Format
-                    <select value={format} onChange={(e) => { picked.current = true; setFormat(e.target.value); }}>
+                    <select value={format} data-focus="share" onChange={(e) => { picked.current = true; setFormat(e.target.value); }}>
                       {formatsOf(job).map((v) => (
                         <option key={v} value={v} disabled={PAGE_FORMATS.includes(v) && !canReadPictures}>
                           {FORMAT_NAMES[v] ?? v}
