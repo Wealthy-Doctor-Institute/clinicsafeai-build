@@ -288,9 +288,29 @@ try {
   assert.equal(await page.getByRole("searchbox").inputValue(), "", "the search is empty again");
   await shot(page, "history");
 
+  // NFR-008 (plan rerun of 2026-12-10): a 1920×1080 display at 200% gives the screen 960×540. No screen may
+  // scroll sideways or let text run past the window's edge (the Settings word lists did).
+  await page.setViewportSize({ width: 960, height: 540 });
+  for (const name of ["New file", "History", "Restore names", "Test lab", "Settings", "How it works"]) {
+    await nav.getByRole("button", { name }).click();
+    await page.waitForTimeout(400);
+    const wide = await page.evaluate(() => {
+      const w = document.documentElement.clientWidth, out = [];
+      if (document.documentElement.scrollWidth > w + 1) out.push(`page ${document.documentElement.scrollWidth}px wide in ${w}px`);
+      for (const e of document.querySelectorAll("main h1, main h2, main h3, main p, main label, main button, main li, main input, main select")) {
+        const r = e.getBoundingClientRect();
+        if (r.width && r.right > w + 1) out.push(`${e.tagName.toLowerCase()} "${(e.textContent || e.getAttribute("aria-label") || "").trim().slice(0, 30)}"`);
+      }
+      return out;
+    });
+    assert.deepEqual(wide, [], `${name} at 960×540`);
+  }
+  await shot(page, "settings-960");
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   assert.deepEqual(errors, [], "no errors in the page");
   assert.deepEqual(refused, [], "no request was refused");
-  console.log("e2e interaction passed: tabular figures, slipped click, focus after decisions, held Enter, place kept, " +
+  console.log("e2e interaction passed: no screen scrolls sideways at 960×540 (200% of 1920×1080), tabular figures, slipped click, focus after decisions, held Enter, place kept, " +
     "approve by keyboard, one restore per Enter, typed code read as the code, radio and tab arrows, page boxes " +
     "(slip on Mark text and Cover area, Escape, cancel, edge), History arrows and the way back from an empty search");
 } finally {

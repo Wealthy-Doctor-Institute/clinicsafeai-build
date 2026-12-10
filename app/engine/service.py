@@ -462,9 +462,14 @@ class EngineService:
         cached = self._downloads.get(job.job_id)
         if cached is None or cached[0] != state:
             with self._lock:
-                data = self.registry.page_writer.write(job.source, job.doc, job.result, list(job.areas), "pdf")
-            cached = (state, data)
-            self._downloads[job.job_id] = cached
+                # The page view asks for several pages at once after a decision: the first request writes
+                # the download, the others find it here (a 100-page file was written once per page shown,
+                # one after another, and the next decision waited behind them; plan rerun of 2026-12-10).
+                cached = self._downloads.get(job.job_id)
+                if cached is None or cached[0] != state:
+                    data = self.registry.page_writer.write(job.source, job.doc, job.result, list(job.areas), "pdf")
+                    cached = (state, data)
+                    self._downloads[job.job_id] = cached
         picture = page_pictures.render_pdf_page(cached[1], page, PREVIEW_DPI)
         buffer = io.BytesIO()
         picture.save(buffer, format="PNG")

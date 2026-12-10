@@ -176,3 +176,30 @@ def test_d46_a_file_refused_in_the_background_says_why(client):
     assert client.get(f"/v1/jobs/{jid}").json()["code"] == "empty_file"     # said until it is removed
     assert client.delete(f"/v1/jobs/{jid}").status_code == 204
     assert client.get(f"/v1/jobs/{jid}").status_code == 404
+
+
+@needs_ocr
+def test_d46_pages_asked_for_together_write_the_pdf_download_once(make_client, monkeypatch):
+    """R2.5 (plan rerun of 2026-12-10, NFR-002): after a decision the page view asks for several pages of
+    the PDF download at once. Each request wrote the whole download again under the service lock, so on a
+    100-page file the next decision waited behind several full writes."""
+    registry = default_registry()
+    client = make_client(registry=registry)
+    jid = send(client, generate.pdf_note()).json()["job_id"]
+    real, calls = registry.page_writer.write, []
+
+    def slow_write(*args, **kwargs):
+        calls.append(1)
+        time.sleep(0.4)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(registry.page_writer, "write", slow_write)
+    answers = []
+    threads = [threading.Thread(target=lambda: answers.append(client.get(f"/v1/jobs/{jid}/pages/1?version=download").status_code))
+               for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert answers == [200] * 4
+    assert len(calls) == 1

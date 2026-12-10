@@ -714,17 +714,18 @@ label.retype { margin-top: 0.75rem; }
 .risk-steps { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.4rem; }
 .risk-steps li { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
 .risk-steps button { font-size: 0.85rem; padding: 0.35rem 0.7rem; }
-.word-lists .lists { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin: 0.75rem 0; }
+/* Side by side only where each list gets 22rem: the panel sits beside the sidebar, so the window's width
+   says too little (NFR-008, a 1920×1080 display at 200%). */
+.word-lists .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1.5rem; margin: 0.75rem 0; }
 .word-lists h3 { margin-bottom: 0.2rem; }
 .list-rows { list-style: none; padding: 0; margin: 0.5rem 0; display: grid; gap: 0.3rem; max-height: 14rem; overflow: auto; }
 .list-rows li { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0.5rem; border: 1px solid var(--line-2); border-radius: 6px; }
 .list-rows .word { font-weight: 600; flex: 1; }
 .list-rows button.link.danger { margin: 0; font-size: 0.82rem; }
-.add-row { display: flex; gap: 0.4rem; align-items: stretch; }
-.settings .add-row input, .add-row input { flex: 1 1 auto; width: auto; min-width: 0; border: 1px solid var(--line); border-radius: 7px; padding: 0.45rem 0.6rem; }
+.add-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: stretch; }
+.settings .add-row input, .add-row input { flex: 1 1 10rem; width: auto; min-width: 0; border: 1px solid var(--line); border-radius: 7px; padding: 0.45rem 0.6rem; }
 .settings .add-row select, .add-row select { flex: 0 0 9.5rem; width: 9.5rem; }
 .add-row button { flex: 0 0 auto; }
-@media (max-width: 900px) { .word-lists .lists { grid-template-columns: 1fr; } }
 
 /* ---- How the screen answers the hand and the eye (2026-12-09). ---- */
 /* Figures that change in place or line up in columns keep one width per digit, so a count that runs
