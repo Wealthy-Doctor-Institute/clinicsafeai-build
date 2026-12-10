@@ -35,6 +35,7 @@ const CATEGORY: Record<string, [label: string, family: Family]> = {
   URL: ["Web address", "contact"],
   IP: ["IP address", "contact"],
   PROFESSION: ["Occupation", "other"],
+  WORDING: ["Your wording", "other"],
 };
 
 export const FAMILY_LABEL: Record<Family, string> = {
@@ -49,7 +50,7 @@ export const FAMILY_LABEL: Record<Family, string> = {
 /** Categories offered when the physician marks missed text, most common first. */
 export const ADDABLE = [
   "PATIENT", "PERSON", "DOCTOR", "DATE", "MRN", "PHONE", "EMAIL", "STREET", "CITY", "ZIP",
-  "HOSPITAL", "ORGANIZATION", "SSN", "HEALTH_PLAN", "ACCOUNT", "FAX", "URL", "AGE", "ID",
+  "HOSPITAL", "LOCATION", "ORGANIZATION", "SSN", "HEALTH_PLAN", "ACCOUNT", "FAX", "URL", "AGE", "ID",
 ];
 
 export const categoryLabel = (c: string) => CATEGORY[c]?.[0] ?? "Identifying information";

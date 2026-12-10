@@ -1,7 +1,7 @@
-// Shapes from contracts/api/openapi.yaml (contract 0.6.0). Field names are binding.
+// Shapes from contracts/api/openapi.yaml (contract 0.8.0). Field names are binding.
 
 export type GateState = "PASS" | "REVIEW" | "BLOCK";
-export type JobState = "DRAFT" | "DETECTED" | "NEEDS_REVIEW" | "APPROVED" | "EXPORTED" | "BLOCKED";
+export type JobState = "DRAFT" | "PROCESSING" | "DETECTED" | "NEEDS_REVIEW" | "APPROVED" | "EXPORTED" | "BLOCKED";
 export type SourceType = "txt" | "csv" | "docx" | "pdf" | "xlsx" | "json" | "image";
 export type ItemStatus = "auto" | "review" | "removed_by_user" | "kept_by_user" | "added_by_user";
 
@@ -19,6 +19,8 @@ export interface Job {
   task_id?: string | null; // history task code (D-35)
   /** Replaced items a page download shows by their type only, because the code does not fit (0.6.0). */
   page_codes_short?: number;
+  /** While the file is checked in the background (contract 0.8.0, D-46). */
+  progress?: { done: number; total: number; queued?: number };
 }
 
 /** A file with the names put back (contract 0.4.0): patient data, saved by the browser only. */
@@ -66,6 +68,25 @@ export interface PageInfo {
   number: number;
   width: number;
   height: number;
+  /** Faces, barcodes and QR codes found on the page; each is painted over in page downloads (0.9.0). */
+  marks?: { kind: "face" | "barcode" | "qr"; box: Box }[];
+}
+
+/** Re-identification risk of a table, on the version to share (contract 0.9.0). */
+export interface TableRisk {
+  applies: boolean;
+  k: number;
+  rows: number;
+  at_risk: number;
+  smallest_group?: number | null;
+  columns: { sheet: number; column: number; name: string; kind: string }[];
+  suggestions: { sheet: number; column: number; name: string; action: "age_band" | "decade" | "drop"; at_risk_after: number }[];
+}
+
+/** The clinic's word lists, kept in the vault (contract 0.9.0). */
+export interface WordLists {
+  always: { text: string; category: string }[];
+  never: string[];
 }
 
 export interface PageBox {

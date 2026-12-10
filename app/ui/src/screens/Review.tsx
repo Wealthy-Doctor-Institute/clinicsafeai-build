@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { Spinner, Working } from "../components/Spinner.tsx";
 
 import { api, ApiError, saveFile } from "../api.ts";
 import { copyText } from "../clipboard.ts";
 import { CountUp } from "../components/CountUp.tsx";
-import { Marked } from "../components/Marked.tsx";
-import { PageView } from "../components/PageView.tsx";
+import { DocBlocks, SheetGrid, UnitText } from "../components/DocPanes.tsx";
+import { PageView, type PageTool, type Show } from "../components/PageView.tsx";
 import { ReportView } from "../components/ReportView.tsx";
+import { Spinner, Working } from "../components/Spinner.tsx";
 import {
   ADDABLE, AI_REMINDER, ATTESTATION, categoryLabel, family, FAMILY_LABEL, GATE, locatorLabel, reasonWording, reviewWording, STATUS_WORDING, type Family, HIDE, SHOW,
 } from "../labels.ts";
 import { sliceCodePoints, trimSelection, utf16ToCodePoints } from "../text.ts";
-import type { Box, CoveredArea, Highlight, Job, PageBox, PageInfo, Report, UnitView } from "../types.ts";
+import type { Box, CoveredArea, Highlight, Job, PageBox, PageInfo, Report, TableRisk, UnitView } from "../types.ts";
+
+export { UNCHECKED, unchecked } from "../components/DocPanes.tsx";
 
 const NOT_SAVED = "Not saved: the save window was closed. Press the button again to save the file.";
 
@@ -32,12 +34,29 @@ interface Item extends Highlight {
   replacement: string;
 }
 
+/** Text selected in the original (to mark it) or in the version to share (to change its wording). */
 interface Pending {
+  kind: "mark" | "edit";
   unitId: string;
-  start: number;
+  start: number;          // code points of the original text
   end: number;
-  text: string;
-  at: { left: number; top: number };   // where the box opens, next to the selection
+  text: string;           // the original text selected (mark), or the shared text selected (edit)
+  replaces?: string;      // edit: the original text the new wording takes the place of
+  at: { left: number; top: number };
+}
+
+/** A box drawn on a page to mark text the check missed (contract 0.8.0). */
+interface PendingBox {
+  page: number;
+  box: Box;
+  at: { left: number; top: number };
+}
+
+/** One step the reviewer took, with how to take it back and do it again (D-46). */
+interface Step {
+  label: string;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
 }
 
 // Names of the download formats; the engine says which ones a file has, its own type first (D-33).
@@ -48,7 +67,7 @@ const FORMAT_NAMES: Record<string, string> = {
   xlsx: "Excel workbook (.xlsx)",
   docx: "Word document (.docx)",
   json: "Same structure as your file (.json)",
-  pdf: "PDF, looks like the pages (.pdf)",
+  pdf: "PDF, the same pages and layout (.pdf)",
   png: "Picture (.png)",
   jpg: "Picture (.jpg)",
   tiff: "Picture (.tiff)",
@@ -58,32 +77,9 @@ const PAGE_FORMATS = ["pdf", "png", "jpg", "tiff"];
 const PICTURE_FORMATS = ["png", "jpg", "tiff"];      // pictures only; a PDF download is real text on the page's look (D-45)
 const TEXT_ONLY = ["md", "txt"];          // formats that take the optional first line
 const WORD = /[\p{L}\p{N}@._'’-]/u;       // characters a hovered or clicked word is made of
-
-/** Same table row: cells of one spreadsheet row, or of one row of a Word table. */
 const STEPS = ["Check", "Approve", "Share"];
-
-function sameRow(a: UnitView, b: UnitView): boolean {
-  const x = a.locator;
-  const y = b.locator;
-  if (x.kind === "csv_cell" && y.kind === "csv_cell") return x.row === y.row;
-  if (x.kind === "xlsx_cell" && y.kind === "xlsx_cell") return x.table === y.table && x.row === y.row;
-  return x.kind === "docx_part" && y.kind === "docx_part" && x.part === y.part && x.table != null &&
-    x.table === y.table && x.row != null && x.row === y.row;
-}
-
-/** Rows of the side-by-side view: one per text block, or one per table row. */
-function groupUnits(units: UnitView[]): { key: string; label: string; units: UnitView[] }[] {
-  const rows: { key: string; label: string; units: UnitView[] }[] = [];
-  for (const u of units) {
-    const last = rows[rows.length - 1];
-    if (last && sameRow(last.units[0], u)) {
-      last.units.push(u);
-    } else {
-      rows.push({ key: u.unit_id, label: locatorLabel(u.locator), units: [u] });
-    }
-  }
-  return rows;
-}
+const RETYPABLE = ["auto", "review", "removed_by_user", "kept_by_user", "added_by_user"];
+const MAX_STEPS = 50;
 
 /** The text position under the pointer, in browsers with either caret API. */
 function caretAt(x: number, y: number): { node: Node; offset: number } | null {
@@ -119,17 +115,18 @@ function wordAt(x: number, y: number): Range | null {
   return rect.left <= x + 2 && x - 2 <= rect.right && rect.top <= y + 2 && y - 2 <= rect.bottom ? range : null;
 }
 
-function selectionInUnit(): Pending | null {
+/** The selection, if it lies within one unit of one side: (unit, code-point range, where to open). */
+function selectionIn(attr: "data-unit" | "data-shared") {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
   const where = (node: Node, offset: number) => {
     const el = (node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element))?.closest("[data-start]");
-    const unit = el?.closest("[data-unit]");
+    const unit = el?.closest(`[${attr}]`);
     if (!el || !unit) return null;
     const base = Number(el.getAttribute("data-start"));
     const inside = node.nodeType === Node.TEXT_NODE ? utf16ToCodePoints(node.textContent ?? "", offset) : 0;
-    return { unit: unit.getAttribute("data-unit") ?? "", text: unit.getAttribute("data-text") ?? "", at: base + inside };
+    return { unit: unit.getAttribute(attr) ?? "", text: unit.getAttribute("data-text") ?? "", at: base + inside };
   };
   const a = where(range.startContainer, range.startOffset);
   const b = where(range.endContainer, range.endOffset);
@@ -137,17 +134,28 @@ function selectionInUnit(): Pending | null {
   const [start, end] = trimSelection(a.text, Math.min(a.at, b.at), Math.max(a.at, b.at));
   if (end <= start) return null;
   const rect = range.getBoundingClientRect();
-  const left = Math.max(12, Math.min(rect.left, window.innerWidth - 340));
-  const top = rect.bottom + 270 < window.innerHeight ? rect.bottom + 8 : Math.max(12, rect.top - 270);
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - 380));
+  const top = rect.bottom + 300 < window.innerHeight ? rect.bottom + 8 : Math.max(12, rect.top - 300);
   return { unitId: a.unit, start, end, text: sliceCodePoints(a.text, start, end), at: { left, top } };
 }
 
-/** Shown in place of a part the checks could not finish on: nothing of it is shared (fail closed). */
-export const UNCHECKED = "This part couldn't be checked, so it is hidden.";
-
-/** A part with text whose shared version is empty: the engine withheld it after a checking error. */
-export function unchecked(u: { original: string; redacted: string; hidden?: boolean }): boolean {
-  return u.original.trim() !== "" && u.redacted === "";
+/** Code points of the shared text start..end as code points of the original text: plain text
+ * between items is the same on both sides; an item cut by the selection is taken whole. */
+export function sharedToOriginal(u: UnitView, start: number, end: number): [number, number] {
+  const pairs = u.highlights_redacted
+    .map((r) => ({ r, o: u.highlights_original.find((h) => h.finding_id === r.finding_id) }))
+    .filter((p): p is { r: Highlight; o: Highlight } => p.o !== undefined)
+    .sort((a, b) => a.r.start - b.r.start);
+  const map = (pos: number, isEnd: boolean): number => {
+    let shift = 0;
+    for (const { r, o } of pairs) {
+      if (pos < r.start || (isEnd && pos === r.start)) break;
+      if (pos < r.end || (isEnd && pos === r.end)) return isEnd ? o.end : o.start;
+      shift = o.end - r.end;
+    }
+    return pos + shift;
+  };
+  return [map(start, false), map(end, true)];
 }
 
 export function Review({ jobId, fileName, session, preferredFormat, clipboardWarning = true, onSession, onJob, onClose }: Props) {
@@ -155,17 +163,23 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const [units, setUnits] = useState<UnitView[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [pendingBox, setPendingBox] = useState<PendingBox | null>(null);
   const [addCategory, setAddCategory] = useState("PATIENT");
   const [everywhere, setEverywhere] = useState(true);
+  const [wording, setWording] = useState("");
   const [hover, setHover] = useState<DOMRect | null>(null);
   const [pages, setPages] = useState<PageInfo[]>([]);
   const [pageBoxes, setPageBoxes] = useState<PageBox[]>([]);
   const [areas, setAreas] = useState<CoveredArea[]>([]);
-  const [layout, setLayout] = useState<"text" | "pages">("text");
+  const [layout, setLayout] = useState<"text" | "pages" | null>(null);
+  const [show, setShow] = useState<Show>("both");
+  const [tool, setTool] = useState<PageTool>("select");
   const [revision, setRevision] = useState(0);
   const [canReadPictures, setCanReadPictures] = useState(true);
   const [attest, setAttest] = useState(false);
   const [format, setFormat] = useState("");
+  const [past, setPast] = useState<Step[]>([]);
+  const [future, setFuture] = useState<Step[]>([]);
   const picked = useRef(false);            // the physician chose a format: keep it when the file reloads
   useEffect(() => {
     if (!canReadPictures && PAGE_FORMATS.includes(format)) {
@@ -178,8 +192,11 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const [busy, setBusy] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [popError, setPopError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showHidden, setShowHidden] = useState(false);
+  const [stopped, setStopped] = useState<string | null>(null);
+  const [risk, setRisk] = useState<TableRisk | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const reviewingRef = useRef(false);
 
@@ -188,19 +205,23 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     onJob(j);
   }, [onJob]);
 
-  const load = useCallback(async () => {
-    const [j, v] = await Promise.all([api.job(jobId), api.view(jobId)]);
+  const load = useCallback(async (): Promise<{ units: UnitView[]; areas: CoveredArea[] } | null> => {
+    const j = await api.job(jobId);
     apply(j);
+    if (j.state === "PROCESSING") return null;
+    const v = await api.view(jobId);
     setUnits(v.units);
     setPages(v.pages ?? []);
     setPageBoxes(v.page_boxes ?? []);
     setAreas(v.areas ?? []);
     setRevision((r) => r + 1);
+    setLayout((l) => l ?? ((v.pages ?? []).length > 0 ? "pages" : "text"));
+    if (j.source_type === "csv" || j.source_type === "xlsx") api.risk(jobId).then(setRisk).catch(() => setRisk(null));
     // The file's own type first (D-33), unless Settings names another format this file can have (D-35).
     const first = preferredFormat && preferredFormat !== "same" && formatsOf(j).includes(preferredFormat)
       ? preferredFormat : formatsOf(j)[0];
     setFormat((f) => (picked.current && formatsOf(j).includes(f) ? f : first));
-    return v.units;
+    return { units: v.units, areas: v.areas ?? [] };
   }, [jobId, apply, preferredFormat]);
 
   useEffect(() => {
@@ -209,6 +230,21 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     // patient data stays in memory only while this screen is open
     return () => { setUnits([]); setPages([]); setPageBoxes([]); setAreas([]); };
   }, [load]);
+
+  // A file still being checked (contract 0.8.0): follow its progress, then open it.
+  const processing = job?.state === "PROCESSING";
+  useEffect(() => {
+    if (!processing) return undefined;
+    let live = true;
+    const timer = window.setInterval(() => {
+      load().catch((e: unknown) => {
+        if (!live) return;
+        window.clearInterval(timer);
+        setStopped(e instanceof ApiError ? e.message : "This file could not be checked.");
+      });
+    }, 450);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [processing, load]);
 
   const items: Item[] = useMemo(() => units.flatMap((u) => u.highlights_original.map((h) => {
     const r = u.highlights_redacted.find((x) => x.finding_id === h.finding_id);
@@ -221,17 +257,25 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const current = items.find((i) => i.finding_id === selected) ?? null;
   const counts = useMemo(() => {
     const c = new Map<Family, number>();
-    for (const i of items) if (i.status !== "review" && i.status !== "kept_by_user") c.set(family(i.category), (c.get(family(i.category)) ?? 0) + 1);
+    for (const i of items) {
+      if (i.status !== "review" && i.status !== "kept_by_user" && i.category !== "WORDING") c.set(family(i.category), (c.get(family(i.category)) ?? 0) + 1);
+    }
     return [...c.entries()];
   }, [items]);
+  const edits = items.filter((i) => i.category === "WORDING").length;
   const byId = useMemo(() => new Map(items.map((i) => [i.finding_id, i as Highlight])), [items]);
-  const visibleRows = useMemo(() => groupUnits(units.filter((u) => !u.hidden)), [units]);
-  const hiddenRows = useMemo(() => groupUnits(units.filter((u) => u.hidden)), [units]);
-  const hiddenCount = units.filter((u) => u.hidden).length;
+  const visible = useMemo(() => units.filter((u) => !u.hidden), [units]);
+  const hiddenUnits = useMemo(() => units.filter((u) => u.hidden), [units]);
+  const isSheet = job?.source_type === "csv" || job?.source_type === "xlsx";
+  const itemsRef = useRef<Item[]>([]);
+  itemsRef.current = items;
+  const areasRef = useRef<CoveredArea[]>([]);
+  areasRef.current = areas;
 
   const pick = (id: string) => {
     setSelected(id);
     setPending(null);
+    setPendingBox(null);
     requestAnimationFrame(() => {
       scroller.current?.querySelector(`[data-finding="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
     });
@@ -256,12 +300,54 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     }
   };
 
-  const decide = (action: "remove" | "keep") => current && runAs("Updating the version to share…", async () => {
-    const id = current.finding_id;
-    const wasReview = current.status === "review";
-    const word = current.original;
+  /** Remember a step so it can be taken back (Ctrl+Z) and done again (Ctrl+Shift+Z). */
+  const record = (step: Step) => {
+    setPast((p) => [...p.slice(-(MAX_STEPS - 1)), step]);
+    setFuture([]);
+  };
+  const newIds = (before: Set<string>, after: UnitView[] | undefined, keep: (h: Highlight) => boolean) =>
+    (after ?? []).flatMap((u) => u.highlights_original)
+      .filter((h) => !before.has(h.finding_id) && keep(h)).map((h) => h.finding_id);
+  const addedByYou = (h: Highlight) => h.status === "added_by_user" && h.category !== "WORDING";
+  const ids = () => new Set(itemsRef.current.map((i) => i.finding_id));
+
+  const undo = () => {
+    const step = past[past.length - 1];
+    if (!step || busy) return;
+    void runAs(`Taking back: ${step.label}…`, async () => {
+      await step.undo();
+      setPast((p) => p.slice(0, -1));
+      setFuture((f) => [...f, step]);
+      setNotice(`Taken back: ${step.label}.`);
+    });
+  };
+  const redo = () => {
+    const step = future[future.length - 1];
+    if (!step || busy) return;
+    void runAs(`Doing again: ${step.label}…`, async () => {
+      await step.redo();
+      setFuture((f) => f.slice(0, -1));
+      setPast((p) => [...p, step]);
+      setNotice(`Done again: ${step.label}.`);
+    });
+  };
+
+  const decideItem = async (id: string, action: "remove" | "keep" | "undo" | "reopen") => {
     apply(await api.decide(jobId, id, action));
     await load();
+  };
+  /** The decision that gives an item back the state it had (D-46). */
+  const restoreState = (id: string, status: string) =>
+    decideItem(id, status === "removed_by_user" ? "remove" : status === "kept_by_user" ? "keep" : "reopen");
+
+  const decide = (action: "remove" | "keep") => current && runAs("Updating the version to share…", async () => {
+    const id = current.finding_id;
+    const before = current.status;
+    const wasReview = before === "review";
+    const word = current.original;
+    await decideItem(id, action);
+    record({ label: action === "remove" ? `“${word}” hidden` : `“${word}” shown as written`,
+      undo: () => restoreState(id, before), redo: () => decideItem(id, action) });
     setNotice(action === "remove" ? `“${word}” stays hidden in the version to share.`
       : `“${word}” is now shown as written in the version to share.`);
     // A review item is settled (D-25): the next one is shown. Any other word stays picked, so the
@@ -270,27 +356,154 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     pick(next ? next.finding_id : id);
   });
 
-  const addMissed = () => pending && runAs("Replacing it in the version to share…", async () => {
-    apply(await api.add(jobId, pending.unitId, pending.start, pending.end, addCategory, everywhere));
+  const retype = (category: string) => current && category !== current.category && runAs("Changing its type…", async () => {
+    const id = current.finding_id;
+    const { status, category: before } = current;
+    const doIt = async () => {
+      apply(await api.retype(jobId, id, category));
+      await load();
+    };
+    await doIt();
+    record({ label: `type changed to ${categoryLabel(category).toLowerCase()}`, redo: doIt,
+      undo: async () => {
+        if (status === "auto" || status === "review") {
+          await decideItem(id, "reopen");
+        } else {
+          apply(await api.retype(jobId, id, before));
+          await load();
+        }
+      } });
+    setNotice(`Now replaced as ${categoryLabel(category).toLowerCase()}.`);
+  });
+
+  const addMissed = () => pending && pending.kind === "mark" && runAs("Replacing it in the version to share…", async () => {
+    const { unitId, start, end, text } = pending;
+    const category = addCategory;
+    const all = everywhere;
+    let added: string[] = [];
+    const doIt = async () => {
+      const before = ids();
+      apply(await api.add(jobId, unitId, start, end, category, all));
+      added = newIds(before, (await load())?.units, addedByYou);
+    };
+    await doIt();
+    record({ label: `“${text}” marked`, redo: doIt,
+      undo: async () => { for (const id of [...added].reverse()) await decideItem(id, "undo"); } });
     setPending(null);
     window.getSelection()?.removeAllRanges();
-    await load();
+  });
+
+  const addOnPage = () => pendingBox && runAs("Replacing it in the version to share…", async () => {
+    const { page, box } = pendingBox;
+    const category = addCategory;
+    const all = everywhere;
+    let added: string[] = [];
+    const doIt = async () => {
+      const before = ids();
+      apply(await api.addOnPage(jobId, page, box, category, all));
+      added = newIds(before, (await load())?.units, addedByYou);
+    };
+    try {
+      await doIt();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 422) {
+        setPopError(e.message);
+        return;
+      }
+      throw e;
+    }
+    record({ label: "text marked on the page", redo: doIt,
+      undo: async () => { for (const id of [...added].reverse()) await decideItem(id, "undo"); } });
+    setPendingBox(null);
+  });
+
+  const saveWording = () => pending && pending.kind === "edit" && run(async () => {
+    setWorking("Changing the wording…");
+    const { unitId, start, end } = pending;
+    const text = wording;
+    let made: string[] = [];
+    const doIt = async () => {
+      const before = ids();
+      apply(await api.edit(jobId, unitId, start, end, text));
+      made = newIds(before, (await load())?.units, (h) => h.category === "WORDING");
+    };
+    try {
+      await doIt();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 422) {
+        setPopError(e.message);
+        return;
+      }
+      throw e;
+    }
+    record({ label: "wording changed", redo: doIt,
+      undo: async () => { for (const id of made) await decideItem(id, "undo"); } });
+    setPending(null);
+    window.getSelection()?.removeAllRanges();
+    setNotice("Your wording is used in the version to share.");
   });
 
   const takeBack = () => current && runAs("Updating the version to share…", async () => {
-    apply(await api.decide(jobId, current.finding_id, "undo"));
+    const it = current;
+    let id = it.finding_id;
+    await decideItem(id, "undo");
+    if (it.category !== "WORDING") {
+      record({ label: `“${it.original}” taken back`,
+        undo: async () => {
+          const before = ids();
+          apply(await api.add(jobId, it.unit_id, it.start, it.end, it.category, false));
+          id = newIds(before, (await load())?.units, addedByYou)[0] ?? id;
+        },
+        redo: () => decideItem(id, "undo") });
+    }
     setSelected(null);
-    await load();
   });
 
   const cover = (page: number, box: Box) => runAs("Covering that area…", async () => {
-    apply(await api.cover(jobId, page, box));
-    await load();
+    let made: string | null = null;
+    const doIt = async () => {
+      const before = new Set(areasRef.current.map((a) => a.area_id));
+      apply(await api.cover(jobId, page, box));
+      made = ((await load())?.areas ?? []).find((a) => !before.has(a.area_id))?.area_id ?? null;
+    };
+    await doIt();
+    record({ label: "area covered", redo: doIt,
+      undo: async () => { if (made) { apply(await api.uncover(jobId, made)); await load(); } } });
   });
 
   const uncover = (areaId: string) => runAs("Uncovering that area…", async () => {
-    apply(await api.uncover(jobId, areaId));
-    await load();
+    const area = areasRef.current.find((a) => a.area_id === areaId);
+    let id = areaId;
+    const doIt = async () => { apply(await api.uncover(jobId, id)); await load(); };
+    await doIt();
+    if (area) {
+      record({ label: "area uncovered", redo: doIt,
+        undo: async () => {
+          const before = new Set(areasRef.current.map((a) => a.area_id));
+          apply(await api.cover(jobId, area.page, area.box));
+          id = ((await load())?.areas ?? []).find((a) => !before.has(a.area_id))?.area_id ?? id;
+        } });
+    }
+  });
+
+  const ACTION_WORDING: Record<string, (name: string) => string> = {
+    age_band: (name) => `Group “${name}” in ten-year bands`,
+    decade: (name) => `Show “${name}” as decades`,
+    drop: (name) => `Leave “${name}” out`,
+  };
+  const coarsen = (sheet: number, column: number, action: string, name: string) => runAs("Changing that column…", async () => {
+    let made: string[] = [];
+    const doIt = async () => {
+      const before = ids();
+      apply(await api.coarsen(jobId, sheet, column, action));
+      made = newIds(before, (await load())?.units, (h) => h.category === "WORDING");
+    };
+    await doIt();
+    if (made.length <= 200) {
+      record({ label: ACTION_WORDING[action](name).toLowerCase(), redo: doIt,
+        undo: async () => { for (const id of made) apply(await api.decide(jobId, id, "undo")); await load(); } });
+    }
+    setNotice(`${ACTION_WORDING[action](name)}: done in the version to share.`);
   });
 
   /** Hovering the original shows which word a click would mark; a click marks that word. */
@@ -299,8 +512,23 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     const range = wordAt(e.clientX, e.clientY);
     setHover(range ? range.getBoundingClientRect() : null);
   };
-  const markClicked = (e: MouseEvent) => {
+  const released = (e: MouseEvent) => {
     if (!reviewingRef.current) return;
+    const target = e.target as HTMLElement;
+    if (target.closest(".cell.red")) {
+      const s = selectionIn("data-shared");
+      const unit = s && units.find((u) => u.unit_id === s.unitId);
+      if (!s || !unit) return;
+      const [start, end] = sharedToOriginal(unit, s.start, s.end);
+      if (end <= start) return;
+      setPending({ kind: "edit", unitId: s.unitId, start, end, text: s.text,
+        replaces: sliceCodePoints(unit.original, start, end), at: s.at });
+      setWording(s.text);
+      setPopError(null);
+      setSelected(null);
+      setHover(null);
+      return;
+    }
     const sel = window.getSelection();
     if (sel && sel.isCollapsed) {
       const range = wordAt(e.clientX, e.clientY);
@@ -309,9 +537,10 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
         sel.addRange(range);
       }
     }
-    const p = selectionInUnit();
+    const p = selectionIn("data-unit");
     if (p) {
-      setPending(p);
+      setPending({ kind: "mark", ...p });
+      setPopError(null);
       setSelected(null);
       setHover(null);
     }
@@ -319,6 +548,8 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
 
   const approve = () => runAs("Approving…", async () => {
     apply(await api.approve(jobId));
+    setPast([]);
+    setFuture([]);
   });
 
   const download = () => runAs("Preparing the file to share and checking it once more…", async () => {
@@ -352,11 +583,77 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     onClose(true);
   });
 
+  // Keyboard (D-46): J and K move between items, H hides and S shows the picked one, Ctrl+Z takes a
+  // step back and Ctrl+Shift+Z (or Ctrl+Y) does it again, Escape closes what is open.
+  const keys = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  keys.current = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.closest("input, textarea, select, [contenteditable=true]"))) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")) {
+      if (!reviewingRef.current) return;
+      e.preventDefault();
+      if (e.key.toLowerCase() === "y" || e.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if (mod || e.altKey) return;
+    if (e.key === "Escape") {
+      setPending(null);
+      setPendingBox(null);
+      setSelected(null);
+      return;
+    }
+    const list = itemsRef.current;
+    if (!list.length) return;
+    const at = list.findIndex((i) => i.finding_id === selected);
+    if (e.key === "j" || e.key === "k") {
+      e.preventDefault();
+      const next = e.key === "j" ? (at + 1) % list.length : (at <= 0 ? list.length - 1 : at - 1);
+      pick(list[next].finding_id);
+    } else if ((e.key === "h" || e.key === "s") && current && reviewingRef.current && current.status !== "added_by_user") {
+      e.preventDefault();
+      const already = e.key === "h" ? ["auto", "removed_by_user"].includes(current.status) : current.status === "kept_by_user";
+      if (!already && !busy) void decide(e.key === "h" ? "remove" : "keep");
+    }
+  };
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, []);
+
   reviewingRef.current = job?.state === "NEEDS_REVIEW";
-  if (!job) {
+  if (!job || stopped) {
     return (
       <div className="page">
-        {error ? <p className="muted">{error}</p> : <p className="loading" role="status"><Spinner />Opening the file…</p>}
+        {stopped || error ? (
+          <div className="banner stop" role="alert">
+            <p>{stopped ?? error}</p>
+            <button onClick={() => onClose(Boolean(stopped))}>Back to files</button>
+          </div>
+        ) : <p className="loading" role="status"><Spinner />Opening the file…</p>}
+      </div>
+    );
+  }
+  if (job.state === "PROCESSING") {
+    const { done = 0, total = 0, queued = 0 } = job.progress ?? {};
+    const share = total ? Math.round((done / total) * 100) : 0;
+    return (
+      <div className="page">
+        <div className="card progress-card" role="status" aria-live="polite">
+          <h2><Spinner />{queued ? "Waiting to be checked" : "Checking the file"}</h2>
+          <p><strong title="Shown only on this computer">{fileName}</strong></p>
+          <div className="bar" aria-hidden="true"><span style={{ width: `${queued ? 0 : Math.max(3, share)}%` }} /></div>
+          <p className="muted">
+            {queued ? `${queued === 1 ? "1 file is" : `${queued} files are`} checked first.`
+              : total ? `${share}% done. Reading and checking every part of the file, on this computer only.` : "Reading the file…"}
+          </p>
+          <div className="actions">
+            <button onClick={() => onClose(false)}>Check another file meanwhile</button>
+            <button className="link danger" onClick={discard}>Stop and discard</button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -367,27 +664,30 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   // QA-013: after a stopped download with nothing left to decide, reading the file again and
   // confirming once more is what lets the reviewer go on (the next download is checked again).
   const canApprove = job.gate === "PASS" || (job.gate === "REVIEW" && reasons.length === 1 && reasons[0][0] === "export_rescan");
+  const onPages = layout === "pages" && pages.length > 0;
+  const sharedVersion = job.source_type === "pdf" ? "download" : "shared";
+  const side = { selected, onPick: pick };
 
-  const row = (r: { key: string; label: string; units: UnitView[] }) => (
-    <div className="row" key={r.key}>
+  const hiddenRow = (u: UnitView) => (
+    <div className="row" key={u.unit_id}>
       <div className="cell orig">
-        {r.label && <div className="marker">{r.label}</div>}
-        {r.units.map((u) => (
-          <span key={u.unit_id} className={r.units.length > 1 ? "csvcell" : "block"} data-unit={u.unit_id} data-text={u.original}>
-            <Marked text={u.original} highlights={u.highlights_original} selected={selected} onPick={pick} />
-          </span>
-        ))}
+        {locatorLabel(u.locator) && <div className="marker">{locatorLabel(u.locator)}</div>}
+        <span className="block"><UnitText u={u} shared={false} {...side} /></span>
       </div>
       <div className="cell red">
-        {r.label && <div className="marker">{r.label}</div>}
-        {r.units.map((u) => (
-          <span key={u.unit_id} className={r.units.length > 1 ? "csvcell" : "block"}>
-            {unchecked(u)
-              ? <span className="unchecked" role="note">{UNCHECKED}</span>
-              : <Marked text={u.redacted} highlights={u.highlights_redacted} selected={selected} onPick={pick} />}
-          </span>
-        ))}
+        {locatorLabel(u.locator) && <div className="marker">{locatorLabel(u.locator)}</div>}
+        <span className="block"><UnitText u={u} shared {...side} /></span>
       </div>
+    </div>
+  );
+
+  const hiddenSection = hiddenUnits.length > 0 && (
+    <div className="hidden-section">
+      <button className="link" onClick={() => setShowHidden(!showHidden)}>
+        {showHidden ? "Hide" : "Show"} hidden content ({hiddenUnits.length}): comments, tracked changes, document and picture
+        details. Not included in the download.
+      </button>
+      {showHidden && hiddenUnits.map(hiddenRow)}
     </div>
   );
 
@@ -433,29 +733,59 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
             <div className="scroll"><ReportView report={report} /></div>
           </section>
         ) : (
-        <section className="panes" aria-label="Original and shared version side by side">
-          <div className="row head">
-            <div className="cell head-orig">
-              Original <span className="muted">stays on this computer</span>
-              {pages.length > 0 && (
-                <span className="layout" role="group" aria-label="Show">
-                  <button className={layout === "text" ? "on" : ""} aria-pressed={layout === "text"} onClick={() => setLayout("text")}>Text</button>
-                  <button className={layout === "pages" ? "on" : ""} aria-pressed={layout === "pages"} onClick={() => setLayout("pages")}>Pages</button>
-                </span>
-              )}
-            </div>
-            <div className="cell head-red">Version to share</div>
+        <section className={`panes show-${show}${isSheet ? " is-sheet" : ""}`} aria-label="Original and shared version side by side">
+          <div className="toolbar" role="toolbar" aria-label="View and tools">
+            {pages.length > 0 && (
+              <span className="seg" role="group" aria-label="Layout">
+                <button className={!onPages ? "on" : ""} aria-pressed={!onPages} onClick={() => setLayout("text")}>Text</button>
+                <button className={onPages ? "on" : ""} aria-pressed={onPages} onClick={() => setLayout("pages")}>Pages</button>
+              </span>
+            )}
+            <span className="seg" role="group" aria-label="Show">
+              <button className={show === "both" ? "on" : ""} aria-pressed={show === "both"} onClick={() => setShow("both")}>Side by side</button>
+              <button className={show === "orig" ? "on" : ""} aria-pressed={show === "orig"} onClick={() => setShow("orig")}>Original</button>
+              <button className={show === "red" ? "on" : ""} aria-pressed={show === "red"} onClick={() => setShow("red")}>To share</button>
+            </span>
+            {onPages && reviewing && (
+              <span className="seg tools" role="group" aria-label="Tool">
+                <button className={tool === "select" ? "on" : ""} aria-pressed={tool === "select"} onClick={() => setTool("select")}
+                  title="Click an item on the page to see and change it">Select</button>
+                <button className={tool === "mark" ? "on" : ""} aria-pressed={tool === "mark"} onClick={() => setTool("mark")}
+                  title="Draw a box round words the check missed, on the page as uploaded">Mark text</button>
+                <button className={tool === "cover" ? "on" : ""} aria-pressed={tool === "cover"} onClick={() => setTool("cover")}
+                  title="Draw a box over a signature, a photo or handwriting, on the page to share">Cover area</button>
+              </span>
+            )}
+            <span className="spacer" />
+            {reviewing && (
+              <span className="seg history" role="group" aria-label="Undo and redo">
+                <button disabled={busy || past.length === 0} onClick={undo}
+                  title={past.length ? `Take back: ${past[past.length - 1].label} (Ctrl+Z)` : "Nothing to take back"}>↶ Undo</button>
+                <button disabled={busy || future.length === 0} onClick={redo}
+                  title={future.length ? `Do again: ${future[future.length - 1].label} (Ctrl+Shift+Z)` : "Nothing to do again"}>↷ Redo</button>
+              </span>
+            )}
           </div>
-          {layout === "pages" && pages.length > 0 ? (
+          {!onPages && (
+            <div className="row head">
+              <div className="cell head-orig">Original <span className="muted">stays on this computer</span></div>
+              <div className="cell head-red">Version to share</div>
+            </div>
+          )}
+          {onPages ? (
             <div className="scroll" ref={scroller}>
               {reviewing && (
                 <p className="muted small page-hint">
-                  To replace a word, use the Text view. Here, drag over anything on the right that must not be shared, such as a signature, a photo or
-                  handwriting, to cover it. Click a covered area to uncover it.
+                  {tool === "select" && "Click an item on the page as uploaded to see it and change it. Choose Mark text or Cover area to draw on a page."}
+                  {tool === "mark" && "Draw a box round words the check missed on the page as uploaded. They are replaced everywhere they are shared."}
+                  {tool === "cover" && "Draw a box over anything on the page to share that must not be shared, such as a signature, a photo or handwriting. Click a covered area to uncover it."}
                 </p>
               )}
               <PageView jobId={jobId} pages={pages} boxes={pageBoxes} areas={areas} items={byId} selected={selected}
-                reviewing={reviewing && !busy} revision={revision} onPick={pick} onCover={cover} onUncover={uncover} />
+                reviewing={reviewing && !busy} revision={revision} tool={reviewing ? tool : "select"} show={show}
+                sharedVersion={sharedVersion} onPick={pick} onCover={cover} onUncover={uncover}
+                onMark={(page, box, at) => { setPendingBox({ page, box, at }); setPopError(null); setPending(null); }} />
+              {hiddenSection}
             </div>
           ) : (
           <div
@@ -464,7 +794,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
             onMouseMove={trackHover}
             onMouseLeave={() => setHover(null)}
             onScroll={() => setHover(null)}
-            onMouseUp={markClicked}
+            onMouseUp={released}
           >
             {hover && reviewing && !pending && (
               <div className="hover-word" aria-hidden="true"
@@ -472,21 +802,14 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
             )}
             {reviewing ? (
               <p className="muted small page-hint mark-hint">
-                Missed something? Click a word, or drag over any text, in the Original column to replace it.
+                Missed something? Click a word, or drag over any text, in the Original to replace it. To change the
+                wording that is shared, select it in the Version to share.
               </p>
             ) : job.state === "BLOCKED" ? (
               <p className="muted small page-hint mark-hint">Marking is off while this file can't be shared.</p>
             ) : null}
-            {visibleRows.map(row)}
-            {hiddenCount > 0 && (
-              <div className="hidden-section">
-                <button className="link" onClick={() => setShowHidden(!showHidden)}>
-                  {showHidden ? "Hide" : "Show"} hidden content ({hiddenCount}): comments, tracked changes, document and picture
-                  details. Not included in the download.
-                </button>
-                {showHidden && hiddenRows.map(row)}
-              </div>
-            )}
+            {isSheet ? <SheetGrid units={visible} {...side} /> : <DocBlocks units={visible} {...side} />}
+            {hiddenSection}
           </div>
           )}
         </section>
@@ -508,9 +831,10 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
                 {counts.map(([f, n]) => <li key={f}><span className={`dot f-${f}`} />{FAMILY_LABEL[f]}: {n} replaced</li>)}
               </ul>
             )}
+            {edits > 0 && <p className="muted small">{edits === 1 ? "1 passage" : `${edits} passages`} in your own wording.</p>}
           </div>
 
-          {pending && reviewing && (
+          {pending && pending.kind === "mark" && reviewing && (
             <div className="card floating" role="dialog" aria-label="Mark missed information"
               style={{ left: pending.at.left, top: pending.at.top }}
               onKeyDown={(e) => { if (e.key === "Escape") setPending(null); }}>
@@ -533,15 +857,59 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
             </div>
           )}
 
+          {pendingBox && reviewing && (
+            <div className="card floating" role="dialog" aria-label="Mark missed information"
+              style={{ left: pendingBox.at.left, top: pendingBox.at.top }}
+              onKeyDown={(e) => { if (e.key === "Escape") setPendingBox(null); }}>
+              <h3>Mark missed information</h3>
+              <p className="muted small">The words inside the box you drew on page {pendingBox.page}.</p>
+              <label>
+                Type
+                <select value={addCategory} autoFocus onChange={(e) => setAddCategory(e.target.value)}>
+                  {ADDABLE.map((c) => <option key={c} value={c}>{categoryLabel(c)}</option>)}
+                </select>
+              </label>
+              <label className="check small">
+                <input type="checkbox" checked={everywhere} onChange={(e) => setEverywhere(e.target.checked)} />
+                Also replace it everywhere else in this file
+              </label>
+              {popError && <p className="field-error" role="alert">{popError}</p>}
+              <div className="actions">
+                <button className="primary" disabled={busy} onClick={addOnPage}>Replace it</button>
+                <button disabled={busy} onClick={() => setPendingBox(null)}>Cancel</button>
+              </div>
+            </div>
+          )}
+
+          {pending && pending.kind === "edit" && reviewing && (
+            <div className="card floating wide-pop" role="dialog" aria-label="Change the wording"
+              style={{ left: pending.at.left, top: pending.at.top }}
+              onKeyDown={(e) => { if (e.key === "Escape") setPending(null); }}>
+              <h3>Change the wording</h3>
+              <p className="muted small">In place of “{pending.replaces}” in the original. Your wording is checked, and it
+                is refused if it names or numbers a person.</p>
+              <label>
+                New wording
+                <textarea value={wording} autoFocus rows={3} maxLength={2000} onChange={(e) => { setWording(e.target.value); setPopError(null); }} />
+              </label>
+              {popError && <p className="field-error" role="alert">{popError}</p>}
+              <div className="actions">
+                <button className="primary" disabled={busy} onClick={saveWording}>Use this wording</button>
+                <button disabled={busy} onClick={() => setPending(null)}>Cancel</button>
+              </div>
+            </div>
+          )}
+
           {current && (
             <div className="card">
               <h3><span className={`dot f-${family(current.category)}`} />{categoryLabel(current.category)}</h3>
-              <p className="muted">{STATUS_WORDING[current.status]}</p>
+              <p className="muted">{current.category === "WORDING" ? "Your wording" : STATUS_WORDING[current.status]}</p>
               {current.status === "review" && <p>{reviewWording(current)}</p>}
               <dl>
                 <dt>Original</dt><dd className="quote">“{current.original}”</dd>
                 <dt>Shared as</dt><dd className="quote">{current.status === "review" ? "(hidden until you decide)"
-                  : current.status === "kept_by_user" ? "(shown as written)" : current.replacement}</dd>
+                  : current.status === "kept_by_user" ? "(shown as written)"
+                    : current.category === "WORDING" && !current.replacement ? "(left out)" : current.replacement}</dd>
               </dl>
               {reviewing && ["auto", "review", "removed_by_user", "kept_by_user"].includes(current.status) && (() => {
                 const hidden = current.status === "auto" || current.status === "removed_by_user";
@@ -555,6 +923,17 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
                   </div>
                 );
               })()}
+              {reviewing && current.category !== "WORDING" && RETYPABLE.includes(current.status) && (
+                <label className="retype">
+                  Replace it as
+                  <select aria-label="Type of this item" value={current.category} disabled={busy}
+                    onChange={(e) => void retype(e.target.value)}>
+                    {(ADDABLE.includes(current.category) ? ADDABLE : [current.category, ...ADDABLE]).map((c) => (
+                      <option key={c} value={c}>{categoryLabel(c)}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {reviewing && current.status === "auto" && (
                 <p className="muted small">Not identifying, such as a common word? Choose {SHOW}.</p>
               )}
@@ -562,6 +941,36 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
                 <div className="actions">
                   <button disabled={busy} onClick={takeBack}>Take back</button>
                 </div>
+              )}
+              {reviewing && <p className="muted small keys">J and K: next and previous item · H: hide · S: show as written</p>}
+            </div>
+          )}
+
+          {risk?.applies && (
+            <div className="card risk">
+              <h3>Rows that could point to one person</h3>
+              {risk.at_risk === 0 ? (
+                <p className="muted">Every row shares its {risk.columns.map((c) => c.name).join(", ")} with at least {risk.k - 1} other rows.</p>
+              ) : (
+                <>
+                  <p>
+                    <strong>{risk.at_risk} of {risk.rows} rows</strong> have a combination of {risk.columns.map((c) => c.name).join(", ")} that
+                    fewer than {risk.k} rows share, so someone who knows those details could tell who they are.
+                  </p>
+                  <p className="muted small">Safe Harbor does not require this, but it lowers the chance of recognising a patient.</p>
+                  {reviewing && risk.suggestions.length > 0 && (
+                    <ul className="risk-steps">
+                      {risk.suggestions.slice(0, 3).map((g) => (
+                        <li key={`${g.sheet}-${g.column}-${g.action}`}>
+                          <button disabled={busy} onClick={() => void coarsen(g.sheet, g.column, g.action, g.name)}>
+                            {ACTION_WORDING[g.action](g.name)}
+                          </button>
+                          <span className="muted small">{g.at_risk_after === 0 ? "no row stands alone after" : `${g.at_risk_after} left`}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -590,7 +999,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
               ) : (
                 <p className="muted">
                   Read the version to share. Click a word or select any text the check missed to replace it
-                  {pages.length > 0 ? "; in Pages, drag over anything else that must not be shared." : "."}
+                  {pages.length > 0 ? "; on the pages, mark text or cover anything else that must not be shared." : "."}
                 </p>
               )}
               <label className="check">
@@ -627,6 +1036,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
                       The same pages and layout, with the shared wording as real text you can select. Each replaced
                       item shows its code on a grey band, the areas you covered are painted over, and in pictures only
                       the words that were read stay visible.
+                      {pages.length > 0 && job.source_type === "pdf" && " The Pages view shows each page of it as it will be saved."}
                     </p>
                   )}
                   {PICTURE_FORMATS.includes(format) && (

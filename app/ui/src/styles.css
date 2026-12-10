@@ -633,3 +633,95 @@ mark.m.flash { animation: flash 900ms ease-out; }
 .side .counts li { justify-content: flex-start; align-items: center; gap: 0.55rem; }
 /* A code in the version to share is one word: it never breaks across lines. */
 .cell.red mark.m { white-space: nowrap; }
+
+/* -- Review in the document's own layout (D-46) -------------------------------------------------- */
+.panes .toolbar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem 0.75rem; padding: 0.55rem 1rem;
+  border-bottom: 1px solid var(--line); background: #fbfcfc; border-radius: 10px 10px 0 0; font-family: var(--sans);
+}
+.panes .toolbar .spacer { flex: 1; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--paper); }
+.seg button { border: 0; border-radius: 0; padding: 0.28rem 0.7rem; font-size: 0.82rem; font-weight: 600; background: transparent; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--pine); color: #fff; }
+.seg button:hover:not(:disabled):not(.on) { background: var(--pine-soft); }
+.seg.tools button.on { background: var(--ink); }
+.seg.history button { color: var(--ink-2); }
+.panes .row.head { top: 0; border-radius: 0; }
+
+.row > .cell { min-width: 0; }
+
+/* Both sides, the original only, or the version to share only. */
+.panes.show-orig .row, .panes.show-red .row { grid-template-columns: 1fr; }
+.panes.show-orig .cell.red, .panes.show-orig .head-red { display: none; }
+.panes.show-red .cell.orig, .panes.show-red .head-orig { display: none; }
+.panes.show-orig .cell.orig, .panes.show-red .cell.red { border-right: 0; max-width: 52rem; margin: 0 auto; width: 100%; }
+
+/* A document set as paper: a caption where a page, header or footer starts; tables as tables. */
+.row.caption .cell { padding-top: 0.9rem; padding-bottom: 0.1rem; }
+.row.caption .marker { display: inline-block; margin: 0; padding: 0.05rem 0.45rem; border-radius: 4px; background: var(--line-2); color: var(--ink-2); }
+.cell .u { white-space: pre-wrap; }
+.doc-table { border-collapse: collapse; width: 100%; margin: 0.45rem 0 0.6rem; font-size: 0.95rem; line-height: 1.45; }
+.doc-table td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; }
+.doc-table tr:first-child td { background: #f6f8f8; font-weight: 600; }
+.cell.red .doc-table tr:first-child td { background: #f2f8f6; }
+
+/* A spreadsheet as a grid, both grids scrolled together. */
+.sheet-tabs { display: flex; gap: 0.25rem; padding: 0.6rem 1.4rem 0; font-family: var(--sans); }
+.sheet-tabs button { font-size: 0.82rem; padding: 0.25rem 0.8rem; border-radius: 6px 6px 0 0; border-bottom-color: transparent; }
+.sheet-tabs button.on { background: var(--pine-soft); border-color: var(--pine); color: var(--pine-ink); }
+.sheet-row .cell { padding: 0.75rem 0.8rem 1rem; white-space: normal; }
+.sheet-scroll { overflow: auto; max-width: 100%; border: 1px solid var(--line); border-radius: 6px; }
+table.sheet { border-collapse: collapse; font-family: var(--sans); font-size: 0.86rem; line-height: 1.35; }
+table.sheet th { position: sticky; top: 0; background: #eef2f1; color: var(--muted); font-weight: 600; font-size: 0.75rem;
+  padding: 0.2rem 0.45rem; border: 1px solid var(--line); text-align: center; }
+table.sheet tbody th { position: sticky; left: 0; z-index: 1; min-width: 2.2rem; }
+table.sheet th.corner { left: 0; z-index: 2; }
+table.sheet td { border: 1px solid var(--line-2); padding: 0.28rem 0.5rem; min-width: 5.5rem; max-width: 15rem; vertical-align: top; white-space: pre-wrap; word-break: break-word; }
+table.sheet tbody tr:nth-child(even) td { background: #fbfcfc; }
+.panes.is-sheet .cell.red mark.m { white-space: normal; }
+
+/* Pages: tools draw on the side they belong to. */
+.page-side { min-width: 0; }
+.page-side .side-label { margin: 0 0 0.3rem; }
+.page-frame.orig.can-draw { cursor: crosshair; }
+.pdraw.mark { border-color: var(--name); background: rgba(107, 63, 191, 0.12); }
+.pages.show-orig .page-pair, .pages.show-red .page-pair { grid-template-columns: 1fr; max-width: 56rem; margin: 0 auto; }
+
+/* Popovers and item card. */
+.card.floating.wide-pop { width: 380px; }
+.card.floating textarea { width: 100%; resize: vertical; min-height: 4.5rem; font-family: var(--serif); font-size: 0.98rem; }
+.field-error { color: var(--stop); background: var(--stop-soft); border-radius: 6px; padding: 0.4rem 0.55rem; font-size: 0.85rem; margin: 0.5rem 0 0; }
+label.retype { margin-top: 0.75rem; }
+.keys { margin: 0.75rem 0 0; font-size: 0.76rem; }
+
+/* A file still being checked. */
+.progress-card { max-width: 34rem; margin: 3rem auto; padding: 1.4rem 1.5rem; }
+.progress-card h2 { margin-top: 0; display: flex; align-items: center; gap: 0.55rem; }
+.bar { height: 8px; border-radius: 99px; background: var(--line-2); overflow: hidden; margin: 0.6rem 0 0.75rem; }
+.bar span { display: block; height: 100%; background: var(--pine); border-radius: 99px; transition: width 300ms ease; }
+.badge.busy { display: inline-flex; align-items: center; gap: 0.4rem; background: var(--pine-soft); color: var(--pine-ink); }
+.minibar { width: 3.2rem; height: 5px; border-radius: 99px; background: rgba(11, 95, 87, 0.18); overflow: hidden; display: inline-block; }
+.minibar span { display: block; height: 100%; background: var(--pine); transition: width 300ms ease; }
+.recent li.refused .item { border-color: var(--stop-soft); }
+@media (prefers-reduced-motion: reduce) { .bar span, .minibar span { transition: none; } }
+
+/* Picture checks, table risk, word lists (D-47). */
+.pmark { position: absolute; border: 2px dashed var(--stop); background: rgba(176, 38, 29, 0.08); pointer-events: none; }
+.pmark span { position: absolute; left: -2px; top: -1.35rem; font-family: var(--sans); font-size: 0.7rem; font-weight: 700;
+  color: #fff; background: var(--stop); border-radius: 4px; padding: 0.05rem 0.4rem; white-space: nowrap; }
+.card.risk p strong { color: var(--warn); }
+.risk-steps { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.4rem; }
+.risk-steps li { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.risk-steps button { font-size: 0.85rem; padding: 0.35rem 0.7rem; }
+.word-lists .lists { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin: 0.75rem 0; }
+.word-lists h3 { margin-bottom: 0.2rem; }
+.list-rows { list-style: none; padding: 0; margin: 0.5rem 0; display: grid; gap: 0.3rem; max-height: 14rem; overflow: auto; }
+.list-rows li { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0.5rem; border: 1px solid var(--line-2); border-radius: 6px; }
+.list-rows .word { font-weight: 600; flex: 1; }
+.list-rows button.link.danger { margin: 0; font-size: 0.82rem; }
+.add-row { display: flex; gap: 0.4rem; align-items: stretch; }
+.settings .add-row input, .add-row input { flex: 1 1 auto; width: auto; min-width: 0; border: 1px solid var(--line); border-radius: 7px; padding: 0.45rem 0.6rem; }
+.settings .add-row select, .add-row select { flex: 0 0 9.5rem; width: 9.5rem; }
+.add-row button { flex: 0 0 auto; }
+@media (max-width: 900px) { .word-lists .lists { grid-template-columns: 1fr; } }

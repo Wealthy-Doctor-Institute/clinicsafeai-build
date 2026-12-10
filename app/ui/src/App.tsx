@@ -3,7 +3,7 @@ import { Spinner } from "./components/Spinner.tsx";
 
 import type { ReactNode } from "react";
 
-import { api, whenLocked } from "./api.ts";
+import { api, ApiError, whenLocked } from "./api.ts";
 import { Brand } from "./components/Brand.tsx";
 import { I18n, translator, type Key } from "./i18n.ts";
 import { Help } from "./screens/Help.tsx";
@@ -11,6 +11,7 @@ import { History } from "./screens/History.tsx";
 import { Home, type OpenFile } from "./screens/Home.tsx";
 import { Restore } from "./screens/Restore.tsx";
 import { Review } from "./screens/Review.tsx";
+import { WordLists } from "./components/WordLists.tsx";
 import { TestLab } from "./screens/TestLab.tsx";
 import { NavIndicator } from "./components/NavIndicator.tsx";
 import { SheetDemo } from "./components/SheetDemo.tsx";
@@ -211,6 +212,23 @@ export function App({ connected }: { connected: boolean }) {
     setFiles((fs) => fs.map((f) => (f.job.job_id === job.job_id ? { ...f, job: { ...job, task_id: job.task_id ?? f.job.task_id } } : f)));
   }, []);
 
+  // Files checked in the background (contract 0.8.0): their progress is followed here, so the list
+  // of open files shows it on every screen; a file refused on the way keeps its reason in the list.
+  const checking = files.filter((f) => f.job.state === "PROCESSING" && !f.refused).map((f) => f.job.job_id).join(",");
+  useEffect(() => {
+    if (!checking) return undefined;
+    let live = true;
+    const timer = window.setInterval(() => {
+      for (const id of checking.split(",")) {
+        api.job(id).then((job) => { if (live) updateJob(job); }).catch((e: unknown) => {
+          if (!live || !(e instanceof ApiError) || e.code === "vault_locked") return;
+          setFiles((fs) => fs.map((f) => (f.job.job_id === id ? { ...f, refused: e.message } : f)));
+        });
+      }
+    }, 700);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [checking, updateJob]);
+
   const openTask = useCallback((taskId: string) => {
     const file = files.find((f) => f.job.task_id === taskId);
     if (file) setScreen({ name: "review", jobId: file.job.job_id });
@@ -295,8 +313,12 @@ export function App({ connected }: { connected: boolean }) {
           {screen.name === "home" && (
             <Home
               files={files}
-              onOpened={(f) => { setFiles((fs) => [f, ...fs]); setScreen({ name: "review", jobId: f.job.job_id }); }}
+              onOpened={(f, show) => { setFiles((fs) => [f, ...fs]); if (show) setScreen({ name: "review", jobId: f.job.job_id }); }}
               onSelect={(jobId) => setScreen({ name: "review", jobId })}
+              onDismiss={(jobId) => {
+                setFiles((fs) => fs.filter((f) => f.job.job_id !== jobId));
+                void api.discard(jobId).catch(() => undefined);
+              }}
             />
           )}
           {screen.name === "review" && open && (
@@ -324,7 +346,7 @@ export function App({ connected }: { connected: boolean }) {
           {screen.name === "help" && <Help />}
           {screen.name === "settings" && (
             <Settings status={vault} onChange={setVault} title={t("nav.settings")}
-              before={prefs ? <Workstation prefs={prefs} health={health} onChange={setPrefs} /> : null} />
+              before={prefs ? <><Workstation prefs={prefs} health={health} onChange={setPrefs} /><WordLists /></> : null} />
           )}
           </div>
         </main>

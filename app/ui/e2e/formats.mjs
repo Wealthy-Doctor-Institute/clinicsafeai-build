@@ -89,6 +89,9 @@ try {
     }
 
     if (expect.warning) await page.locator(".banner.warn").waitFor();
+    // A PDF or a picture opens on its pages (D-46); the text marking below reads the Text layout.
+    const textLayout = page.getByRole("group", { name: "Layout" }).getByRole("button", { name: "Text", exact: true });
+    if (await textLayout.count()) await textLayout.click();
     if (expect.hidden) {
       const toggle = page.getByRole("button", { name: /hidden content \(\d+\)/ });
       await toggle.waitFor();

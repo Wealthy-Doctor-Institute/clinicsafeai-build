@@ -146,8 +146,9 @@ try {
     assert.match(await img.getAttribute("src"), /^blob:/, "page pictures stay in the browser's memory");
   }
   assert.ok(await page.locator(".page-frame .pbox").count() >= 4, "items are shown on the pages");
-  await page.getByRole("button", { name: "Show pages larger" }).click();
-  await page.getByRole("button", { name: "Show pages side by side" }).waitFor();
+  // D-46: the page to share alone, larger, and the tool that covers an area.
+  await page.getByRole("button", { name: "To share", exact: true }).click();
+  await page.getByRole("button", { name: "Cover area", exact: true }).click();
   await page.locator(".page-row").first().scrollIntoViewIfNeeded();
   await shot(page, "larger");
 

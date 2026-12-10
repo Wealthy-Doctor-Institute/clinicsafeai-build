@@ -49,8 +49,19 @@ export function Help() {
         <li>Items marked <strong>Needs your check</strong> are hidden until you choose Remove or Keep.</li>
         <li>Click a word, or select any text, that the check missed and choose its type to replace it. Tick
           "everywhere else" to replace the same words wherever they appear in the file; "Take back" undoes it.</li>
-        <li>For a PDF or a picture, open <strong>Pages</strong> to see each page as it will be shared, and drag over
-          anything else that must not be shared, such as a signature, a photo or handwriting.</li>
+        <li>A PDF or a picture opens on its <strong>Pages</strong>: the page as uploaded beside the page to share (for a PDF,
+          exactly as it will be saved). Choose <strong>Mark text</strong> to draw a box round words the check missed, or
+          <strong>Cover area</strong> to paint over anything else that must not be shared, such as a signature, a photo or
+          handwriting. A spreadsheet opens as a grid with its sheets as tabs.</li>
+        <li>Click an item to keep it hidden, show it as written, or replace it as another type. To change the wording that
+          is shared, select it in the version to share and type your own; wording that names or numbers a person is
+          refused.</li>
+        <li><strong>Undo</strong> and <strong>Redo</strong> (Ctrl+Z, Ctrl+Shift+Z) take back and repeat your steps. J and K
+          move between items; H hides the item and S shows it as written.</li>
+        <li>For a table, the review counts the rows whose age, sex, ZIP code, year, race or diagnosis together point to fewer
+          than five people, and offers to group ages, show years as decades or leave a column out.</li>
+        <li>In Settings, <strong>Clinic word lists</strong> name words to replace in every file (staff and ward names) and
+          clinic terms never to replace on their own. They are kept in the encrypted vault.</li>
         <li>Approve only when you know of no remaining information that could identify the patient. Approval is
           recorded with the time, without any patient details.</li>
       </ul>
@@ -60,7 +71,8 @@ export function Help() {
           text, such as a rare job or a small town. Your review is what makes the result a Safe Harbor candidate.</li>
         <li>Text in scanned pages and pictures is read on this computer and checked like typed text. Words that
           can't be read clearly, photos, signatures and handwriting are left out of text downloads and painted over
-          in PDF and picture downloads. Embedded objects and macros can't be checked; files that contain them
+          in PDF and picture downloads. Faces, barcodes and QR codes are found and named, always painted over, and the
+          content of a code is checked too. Embedded objects and macros can't be checked; files that contain them
           can't be shared.</li>
         <li>Use only your practice's AI service covered by a Business Associate Agreement, never a personal account.</li>
       </ul>
@@ -68,15 +80,17 @@ export function Help() {
       <p>
         Paste the AI answer into Restore names, or choose the file it gave you, and enter your PIN. The codes are
         replaced with the stored details, which are kept encrypted on this computer. A file comes back as the same
-        type of file: text, Word, Excel, CSV, PDF or a picture. In a PDF or a picture the details are written over
-        the codes that can be read, and the pages come back as pictures. Dates and ages were shortened, not coded, so
+        type of file: text, Word, Excel, CSV, PDF or a picture. In a PDF download of this app the codes are replaced in
+        its text; in other PDFs and in pictures the details are written over the codes that can be read. Dates and ages were shortened, not coded, so
         they stay as they are in the answer.
       </p>
       <h2>Download types</h2>
       <p>
         The download is offered first in the same type as your file: a Word file gives a Word file, an Excel workbook a
-        workbook, a PDF a PDF and a picture a picture. Word and Excel downloads hold the text and tables only, without
-        formatting, comments or pictures. Markdown and plain text are always available too.
+        workbook, a PDF a PDF and a picture a picture. Word and Excel downloads keep the layout of your file (styles,
+        tables, headers, column widths) but carry only the shared wording: no comments, tracked changes, properties or
+        pictures. A PDF download has the same pages and layout, with the shared wording as real text you can select.
+        Markdown and plain text are always available too.
       </p>
     </div>
   );
