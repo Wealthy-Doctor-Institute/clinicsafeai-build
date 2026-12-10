@@ -216,7 +216,7 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.6.0"   # 0.6.0: changes from the test plan (D-44)
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.7.0"   # 0.6.0: changes from the test plan (D-44)
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
@@ -332,3 +332,19 @@ def test_contract_0_6_0_changes():
     assert "page_codes_short" not in schemas["Job"]["required"]
     from contracts import VAULT_ERROR_STATUS
     assert VAULT_ERROR_STATUS["recovery_locked"] == 423
+
+
+def test_contract_0_7_0_changes():
+    """D-45: the shared table vocabulary, shapes apart from pictures, table cells on PDF pages."""
+    from contracts import CanonicalDocument, ContentUnit, Locator, Page
+    from contracts.tables import clinical_header, find_header_row, header_category, key_value_table, measure_like
+    assert header_category("Patient name") == "PATIENT" and header_category("Ordering physician") == "DOCTOR"
+    assert clinical_header("BP") and measure_like("128/82") and not measure_like("4482913")
+    assert find_header_row({0: {0: "Labs"}, 1: {0: "MRN", 1: "Result"}, 2: {0: "4482913", 1: "18"}}) == 1
+    assert key_value_table({0: {0: "MRN", 1: "4482913"}, 1: {0: "Weight", 1: "71 kg"}})
+    doc = CanonicalDocument("job-c", "pdf", "0" * 64,
+                            [ContentUnit("u1", "Dose", Locator("page_block", page=1, bbox=(1, 1, 2, 2), table=0, row=0, col=1))],
+                            pages=[Page(1, 612, 792, pictures=((1, 1, 5, 5),), drawings=((10, 10, 40, 40),))])
+    assert doc.validate() == []
+    again = CanonicalDocument.from_dict(doc.to_dict())
+    assert again.pages[0].drawings == ((10, 10, 40, 40),) and again.units[0].locator.table == 0

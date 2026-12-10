@@ -53,6 +53,17 @@ class ExportWriter(Protocol):
         the plain PDF built from the redacted text of a PDF that has a text layer (D-40): the engine
         service uses it only when page downloads (PageWriter) are not available on this computer.
 
+        Contract 0.7.0 (D-45): a "docx", "xlsx" or "csv" download of a file of the same type keeps
+        the source's formatting. The writer reads the layout from `source` through an allow-list
+        (Word: page size and margins, paragraph and character styles, lists, tables with their widths,
+        borders and shading, headers and footers; workbook: sheet order and names, cell positions,
+        fonts, fills, borders, alignment, number formats, column widths, row heights, merged cells,
+        frozen panes; CSV: delimiter, quoting, line ending, byte order mark) and writes the redacted
+        text into it. No text of the source is taken from `source`: every piece of text comes from
+        `result.redacted_units`, and anything not on the allow-list is left out (comments, tracked
+        changes, properties, fields other than page numbers, links, notes, formulas, names, charts,
+        embedded objects, unknown parts). A replacement takes the formatting of the text it replaces.
+
         `header` is the optional first line (R5.5), built by the caller with
         `contracts.export_header_text()`. The writer puts it on a line of its own before the
         content: as `<!-- header -->` for "md", as plain text for "txt". A header with any other
@@ -81,7 +92,17 @@ class PageWriter(Protocol):
     Built from the original pages (`source`, the uploaded bytes): every replaced item is painted
     over at its `ContentUnit.char_boxes` and shows its replacement, the reviewer's covered areas
     are painted over, and in each picture area of a page (`Page.pictures`) only the words read from
-    it stay visible. The result has pages only: no text layer, no metadata, no form fields."""
+    it stay visible. The result has pages only: no text layer, no metadata, no form fields.
+
+    Contract 0.7.0 (D-45): a "pdf" download has a text layer that holds the redacted text and
+    nothing else. For a PDF with a text layer, each page is a picture of the page with all of its
+    text removed (lines, shading, shapes; pictures and covered areas painted over as above) with
+    every word of the redacted text drawn on it as real text, at its place and size, in the app's
+    own fonts; a replacement is fitted into the space of the text it replaces. For a scan or a
+    picture file, the page picture is as above and the redacted text lies over it as an invisible
+    text layer at the places it was read. No font, metadata, note, link, form field, bookmark or
+    attached file of the source is carried. `read_back` returns the text layer, followed by the
+    text OCR reads on the page pictures (text drawn as shapes or pictures)."""
 
     formats: tuple[str, ...]                 # ("pdf", "png", "jpg", "tiff")
 
@@ -146,7 +167,10 @@ class FileRestorer(Protocol):
     def restore(self, data: bytes, kind: str, lookup: Callable[[str], str | None]) -> tuple[bytes, int, list[str]]:
         """Replace every token (`contracts.TOKEN_PATTERN`) that `lookup` knows. Returns (file,
         tokens replaced, tokens not known). Raises ValueError for a file it cannot read. A PDF or a
-        picture is read with OCR; without it the call raises, as PageWriter.read_back does."""
+        picture is read with OCR; without it the call raises, as PageWriter.read_back does.
+        Contract 0.7.0: a PDF with a text layer (every "pdf" page download made by the app) is
+        restored from that text layer, exactly, and keeps its layout (D-45); OCR is used only for a
+        page that has no text layer."""
         ...
 
 

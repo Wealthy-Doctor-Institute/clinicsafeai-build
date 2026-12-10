@@ -29,9 +29,11 @@ class Locator:
     bbox: tuple[float, float, float, float] | None = None     # block or picture position on that page
     part: str | None = None      # DOCX: body, header1, footer1, comments, tracked_insert, tracked_delete, core_props
     paragraph: int | None = None
+    # A table: the CSV file (0), a sheet of a workbook, a table of a Word part, or a table found on
+    # a PDF page (contract 0.7.0: a "page_block" that is one cell of a grid of blocks).
     table: int | None = None
     row: int | None = None
-    col: int | None = None       # CSV column index or DOCX table column
+    col: int | None = None       # CSV column index, sheet column, DOCX or PDF table column
     field: str | None = None     # metadata field name, e.g. "author"
 
 
@@ -59,9 +61,13 @@ class Page:
     number: int                  # 1-based, as in Locator.page
     width: float                 # points (PDF) or pixels (picture file)
     height: float
-    # Areas drawn as pictures or shapes. In a page download only the words read from them stay
-    # visible; the rest of each area is painted over (contract 0.3.0).
+    # Areas drawn as pictures (a photo, a scan, a stamp, a signature). In a page download only the
+    # words read from them stay visible; the rest of each area is painted over (contract 0.3.0).
     pictures: tuple[Box, ...] = ()
+    # Areas drawn as shapes that are not plain lines or boxes (a logo, text drawn as outlines).
+    # They are read with OCR like pictures, but a shape cannot hold anything OCR does not read, so
+    # in a download only the replaced words in them are painted over (contract 0.7.0, D-45).
+    drawings: tuple[Box, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -99,7 +105,8 @@ class CanonicalDocument:
                                      column_category=u.get("column_category"),
                                      char_boxes=None if boxes is None else
                                      tuple(None if b is None else tuple(b) for b in boxes)))
-        pages = [Page(p["number"], p["width"], p["height"], tuple(tuple(b) for b in p.get("pictures", ())))
+        pages = [Page(p["number"], p["width"], p["height"], tuple(tuple(b) for b in p.get("pictures", ())),
+                      tuple(tuple(b) for b in p.get("drawings", ())))
                  for p in data.get("pages", [])]
         return cls(job_id=data["job_id"], source_type=data["source_type"], sha256=data["sha256"],
                    units=units, unsupported=list(data.get("unsupported", [])),
