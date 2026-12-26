@@ -9,7 +9,9 @@ identifiers), scored as the Test lab and deid/evaluate.py score them. A release 
 - at least 90% of replaced characters belong to an identifier (precision; a regression guard: over-
   replacing is not a leak, and the product pipeline measured 92.0% on the reference set on 2026-11-25);
 - every model was verified against MANIFEST.json;
-- on the tricky-case set (D-43), no identifier is left visible and no look-alike is replaced.
+- on the tricky-case set (D-43), no identifier is left visible and no look-alike is replaced;
+- on the two sets of chart text (D-59: operative and imaging reports, handoffs, dictation, messages, tables), at
+  most one identifier in two hundred is left visible with nothing asked, 97% are replaced and precision is 95%.
 
 Needs the models, in a pytest run of its own:
     DEID_DEV_UNVERIFIED_MODELS=0 DEID_MODELS_DIR=models python -m pytest -q -m models tests/test_release_gate.py
@@ -41,6 +43,30 @@ def engine():
         pytest.fail("run the release gate with DEID_DEV_UNVERIFIED_MODELS=0 and DEID_MODELS_DIR set")
     from deid.engine import ClinicPrivacyEngine
     return ClinicPrivacyEngine(vault=None)
+
+
+def test_release_gate_lines_of_signs_do_not_block_a_file(engine):
+    """R4.6: OpenMed's library refuses such lines; a file with one could not be opened at all before 1.6.0."""
+    for line in ("BP: --/--", "=== A ===", "Signature: " + "_" * 120, "Chapter 1 " + "." * 110 + " 12", "Name:" + " " * 150 + "Mary Johnson"):
+        doc = CanonicalDocument("signs", "txt", hashlib.sha256(line.encode()).hexdigest(), [ContentUnit("u0", line, Locator("text", paragraph=0))])
+        result = engine.process_document(doc)
+        engine.forget(doc.job_id)
+        assert "detector_error" not in result.gate_reasons
+        assert "Mary Johnson" not in result.redacted_units["u0"]
+
+
+def test_release_gate_the_same_file_gets_the_same_answer(engine):
+    """D-59: the codes are random and the second check reads them; before 1.6.0 they could change what it found."""
+    from deid.synth_dev import DevCorpus
+
+    for case in DevCorpus(6).generate(8):
+        answers = []
+        for run in range(2):
+            doc = CanonicalDocument(f"again-{run}", "txt", "0" * 64, [ContentUnit("u0", case.note.text, Locator("text", paragraph=0))])
+            result = engine.process_document(doc)
+            engine.forget(doc.job_id)
+            answers.append([(f.start, f.end, f.category, f.status) for f in result.findings])
+        assert answers[0] == answers[1]
 
 
 @pytest.mark.parametrize("name, corpus, seed", SETS, ids=[f"{n}-seed{s}" for n, _, s in SETS])
@@ -94,3 +120,33 @@ def test_release_gate_tricky_cases(engine):
                  if any(a < e and s < b for a, b in replaced)]
     assert missed == [], f"identifiers left visible: {missed[:5]}"
     assert over == [], f"look-alikes replaced: {over[:5]}"
+
+
+@pytest.mark.parametrize("module, corpus, notes", [("synth_dev", "DevCorpus", 25), ("synth_dev2", "SecondCorpus", 22)])
+def test_release_gate_chart_text(engine, module, corpus, notes):
+    """D-59: the kinds of chart text the reference set lacks, one note of each kind."""
+    from importlib import import_module
+
+    from app.engine.testlab import _REPLACED
+
+    identifiers = replaced = masked = in_gold = traps = over = 0
+    missed = []
+    for case in getattr(import_module(f"deid.{module}"), corpus)(4).generate(notes):
+        note = case.note
+        doc = CanonicalDocument(f"chart-{note.note_id}", "txt", hashlib.sha256(note.text.encode("utf-8")).hexdigest(),
+                                [ContentUnit("u000000", note.text, Locator("text", paragraph=0))])
+        result = engine.process_document(doc)
+        engine.forget(doc.job_id)
+        scored = score_note(note, result)
+        identifiers += sum(row["identifiers"] for row in scored["by_category"].values())
+        replaced += sum(row["replaced"] for row in scored["by_category"].values())
+        missed += scored["missed_examples"]
+        masked += scored["masked"]
+        in_gold += scored["masked_in_gold"]
+        hidden = [(f.start, f.end) for f in result.findings if f.status in _REPLACED and f.replacement != note.text[f.start:f.end]]
+        traps += len(case.traps)
+        over += sum(any(a < e and s < b for a, b in hidden) for s, e in case.traps)
+    assert len(missed) <= identifiers / 200, f"{len(missed)}/{identifiers} left visible: {missed[:5]}"
+    assert replaced / identifiers >= 0.97, f"{replaced}/{identifiers} replaced"
+    assert in_gold / max(masked, 1) >= 0.95, f"precision {in_gold / max(masked, 1):.3f}"
+    assert over <= traps / 50, f"{over}/{traps} look-alikes replaced"

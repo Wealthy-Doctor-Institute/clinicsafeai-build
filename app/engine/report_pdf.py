@@ -45,9 +45,11 @@ _STATES = {"found_removed": "Found and replaced", "none_detected": "None found",
            "not_checkable_in_text": "Not checkable in text"}
 _GATES = {"PASS": "Ready to share", "REVIEW": "Needs your check", "BLOCK": "Can't be shared yet"}
 _RULES = {"dates_to_year": "Dates reduced to the year", "age_over_89": "Ages over 89 shown as 90+, year withheld",
-          "zip3_restricted_000": "ZIP codes reduced to 3 digits, 000 for small areas"}
+          "zip3_restricted_000": "ZIP codes reduced to 3 digits, 000 for small areas",
+          "names_joined_across_files": "Names matched to the same person in earlier files, who keep the same code"}
 _REASONS = {"low_confidence": "might be identifying", "lowercase_name": "lower-case name",
             "verifier": "found by the second check",
+            "download_check": "found in the laid-out download",
             "unsupported_content": "content that can't be read", "timeout": "check took too long",
             "detector_error": "check failed", "export_rescan": "found in a download"}
 
@@ -176,6 +178,10 @@ def render(report: dict) -> bytes:
         p.row(["Benchmark (this version)", f"{_pct(bench['strict_recall'])} of identifiers found, "
                f"{_pct(bench['precision'])} precision"], [170, 330])
         p.row(["", f"{bench['dataset']}; {bench['source_file']}"], [170, 330])
+        if new := bench.get("unfamiliar"):
+            p.row(["Unfamiliar notes", f"{_pct(new['hidden'])} hidden, {_pct(new['held'])} held for your check, "
+                   f"{_pct(new['visible'])} missed; {_pct(new['precision'])} precision"], [170, 330])
+            p.row(["", new["dataset"]], [170, 330])
     else:
         p.row(["Benchmark (this version)", "Not measured for this engine version"], [170, 330])
     conf = acc["confidence"]

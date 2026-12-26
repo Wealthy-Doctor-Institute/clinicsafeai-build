@@ -10,8 +10,13 @@ Everything happens in memory; the result holds patient data and is only returned
 - JSON: in place, each restored value escaped as JSON text.
 - Word and Excel: in every XML part of the package, including a code that Word split over several
   runs (a run of formatting changes inside it); the rest of the file is copied as it is.
-- PDF and pictures: each page is read with OCR; every code found is covered and the stored detail
-  is written in its place. The result has pictures of the pages only, like a page download.
+- A PDF whose codes are text (a PDF download of this app, D-45): each code is replaced in the
+  text object that holds it, in the same place, squeezed sideways where the detail is longer; the
+  rest of the file is written again as it is.
+- Other PDFs and pictures: each page is read with OCR; every code found is covered and the stored
+  detail is written in its place. The result has pictures of the pages only, like a page download.
+  A page is read again at another size while a word with the shape of a code is not restored,
+  because readings at different sizes miss different codes.
 
 A code that is not on this computer is left as it is and reported by the caller.
 """
@@ -24,13 +29,13 @@ import io
 import json
 import re
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 from PIL import Image, ImageDraw
 
-from contracts import TOKEN_PATTERN
+from contracts import TOKEN_PATTERN, TOKENIZED_CATEGORIES
 
 from . import ocr, pages
 from ._text import decode
@@ -41,8 +46,9 @@ MAX_PARTS = 5000
 MAX_PART_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
 READ_DPI = 300                         # pages of a PDF are read, painted and saved at this resolution
-OUTPUT_DPI = 150
+OUTPUT_DPI = 200                       # as a page download (documents/page_writer.py)
 READ_UPSCALE_BELOW = 2600              # pixels on the long side
+REREAD_PIXELS = 50_000_000             # the largest picture given to OCR when a page is read again
 
 TOKEN = re.compile(TOKEN_PATTERN)
 # Inside a Word or Excel part a code may be split by run and formatting tags; never by a tag that
@@ -52,19 +58,50 @@ _TAG = rf"(?:<(?!/?(?:\w+:)?{_BOUNDARY}[\s/>])[^<>]*>)*"
 _SPLIT_TOKEN = re.compile(
     r"\[" + _TAG + r"((?:[A-Z_]" + _TAG + r"){1,24})-" + _TAG + "((?:[0-9A-HJKMNP-TV-Z]" + _TAG + r"){6})\]")
 _TAGS = re.compile(r"<[^<>]*>")
-_PAGE_CODE = re.compile(r"[\[(|{]?\s*([A-Za-z_]{2,24})\s*[-\u2010-\u2015~]\s*([0-9A-Za-z]{6,7})\s*[\])|}\\]?[A-Za-z]?[.,;:)]*")
+_PAGE_CODE = re.compile(r"[\[(|{]?\s*([A-Za-z_]{2,24})\s*[-\u2010-\u2015~]\s*([0-9A-Za-z\u00e9]{6,7})\s*[\])|}\\]?[A-Za-z]?[.,;:)]*")
 _EDGE = "Il1i|!jJ"                      # a bracket OCR read as a letter
-_CONFUSED = str.maketrans({"O": "0", "I": "1", "L": "1", "U": "V"})
+_DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015~"
+# A word on a page that has the shape of a code but was not read as one: a square bracket (or what
+# OCR writes for one) at one end and a dash inside. It is counted as a code that could not be read,
+# so the physician is told (QA-014). Round brackets alone are ordinary text: "(non-smoker)".
+_UNREAD_CODE = re.compile(r"(?:[\[{|][A-Za-z_]{2,24}[-\u2010-\u2015~]\S{3,9}?[\])}|\\]?"
+                          r"|[(]?[A-Za-z_]{2,24}[-\u2010-\u2015~]\S{3,9}?[\]}|\\])[.,;:)]*")
+_STRAY = re.compile(r"^\S(?=\[[A-Za-z_]{2,24}[-\u2010-\u2015~])")     # "I[MRN-...": a mark OCR read in front of the bracket
+# A code OCR cut in two inside its last part ("[PATIENT-D69AF" and "1]"), and a code with marks OCR
+# read between its characters ("[PHONE-3NV0W'1]"): the commonest misreadings of a typed page.
+_OPEN_CODE = re.compile(r"[\[({|]([A-Za-z_]{2,24})[-\u2010-\u2015~][0-9A-Za-z]{0,6}")
+_CODE_END = re.compile(r"[0-9A-Za-z]{1,6}[\])}|\\][.,;:)]*")
+_MARKED_CODE = re.compile(r"([\[({|][A-Za-z_]{2,24}[-\u2010-\u2015~])([^\s\[\]{}|\\]{6,10})([\]}|\\][.,;:)]*)")
+_CODE_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+# What text recognition writes for a character of a code in small type, measured on page downloads
+# (QA-014): mostly the small letter for a capital (taken care of by reading in capitals), and these
+# look-alikes. Read character -> the code characters it may also stand for.
+_READS_AS = {
+    "o": "0Q", "O": "0Q9", "Q": "09", "0": "QD", "D": "0", "a": "Q4", "A": "4", "4": "A",
+    "u": "JV", "U": "VJ", "i": "1J", "l": "1", "I": "1", "L": "1", "|": "1", "j": "J", "J": "1",
+    "g": "96", "G": "63", "6": "G", "9": "G", "q": "9Q", "s": "583", "S": "583", "5": "S", "3": "S", "8": "SB",
+    "B": "8", "b": "6", "z": "2", "Z": "2", "2": "Z", "c": "G", "C": "G", "e": "6", "\u00e9": "6",
+    "y": "VJ", "Y": "V", "v": "Y", "V": "YJ", "E": "6G", "t": "7", "T": "7", "7": "T",
+}
+MAX_CODE_VARIANTS = 150                 # codes tried for one word: keeps a chance match on another code remote
 
 
 class _Lookup:
-    """Each code is looked up once; counts what was replaced and which codes are unknown."""
+    """Each code is looked up once; counts what was replaced and which codes are unknown. Codes known
+    ahead are asked for together where the caller's `lookup` can (`many(tokens)`, giving a dict): a
+    workbook with 6,000 codes waited for as many writes to the vault (D-58)."""
 
     def __init__(self, lookup: Callable[[str], str | None]) -> None:
         self._lookup = lookup
         self._known: dict[str, str | None] = {}
         self.restored = 0
         self.unknown: list[str] = []
+
+    def ahead(self, tokens: Iterable[str]) -> None:
+        many = getattr(self._lookup, "many", None)
+        new = [t for t in dict.fromkeys(tokens) if t not in self._known]
+        if callable(many) and len(new) > 1:
+            self._known.update(many(new))
 
     def probe(self, token: str) -> str | None:
         """The stored detail for a code, without counting it (for codes read from a page)."""
@@ -85,6 +122,7 @@ class _Lookup:
         def swap(match: re.Match) -> str:
             found = self.value(match.group(0))
             return match.group(0) if found is None else escape_value(found)
+        self.ahead(m.group(0) for m in TOKEN.finditer(text))
         return TOKEN.sub(swap, text)
 
 
@@ -120,6 +158,7 @@ def _restore_csv(data: bytes, found: _Lookup) -> bytes:
     text, encoding = _decoded(data)
     if not TOKEN.search(text):
         return data
+    found.ahead(m.group(0) for m in TOKEN.finditer(text))
     ending = "\r\n" if "\r\n" in text else "\n"
     try:
         dialect = csv.Sniffer().sniff(text[:8192], delimiters=",;\t|")
@@ -150,14 +189,17 @@ def _xml_value(value: str) -> str:
 
 
 def _restore_xml(xml: str, found: _Lookup) -> str:
+    def token_of(match: re.Match) -> str:
+        return "[" + _TAGS.sub("", match.group(1)) + "-" + _TAGS.sub("", match.group(2)) + "]"
+
     def swap(match: re.Match) -> str:
-        token = "[" + _TAGS.sub("", match.group(1)) + "-" + _TAGS.sub("", match.group(2)) + "]"
-        value = found.value(token)
+        value = found.value(token_of(match))
         if value is None:
             return match.group(0)
         # The value goes where the code starts; tags that were inside the code are dropped, and
         # because they never open or close a paragraph or cell, the XML stays well formed.
         return _xml_value(value)
+    found.ahead(token_of(m) for m in _SPLIT_TOKEN.finditer(xml))
     return _SPLIT_TOKEN.sub(swap, xml)
 
 
@@ -224,93 +266,229 @@ def _write_value(picture: Image.Image, box: tuple[float, float, float, float], v
     draw.text((left, top + (height - (text_bottom - text_top)) / 2 - text_top), value, fill=(0, 0, 0), font=font)
 
 
-def _read(picture: Image.Image, upscale: bool) -> list[ocr.Word]:
-    """Words with boxes in the picture's pixels. A small picture file is read at twice its size,
-    where the letters of a code are read more reliably (a PDF page is already drawn at 300 dpi)."""
-    factor = 2 if upscale and max(picture.size) < READ_UPSCALE_BELOW else 1
+def _read(picture: Image.Image, factor: float) -> list[ocr.Word]:
+    """Words with boxes in the picture's pixels, read from the picture at `factor` times its size."""
     if factor == 1:
         return ocr.read_words(picture)
-    words = ocr.read_words(picture.resize((picture.width * factor, picture.height * factor), Image.LANCZOS))
+    words = ocr.read_words(picture.resize((round(picture.width * factor), round(picture.height * factor)), Image.LANCZOS))
     return [ocr.Word(w.text, tuple(v / factor for v in w.box), w.confidence, w.block, w.paragraph, w.line)
             for w in words]
 
 
 def _restore_picture(picture: Image.Image, found: _Lookup, upscale: bool = True) -> Image.Image:
+    """The stored details written over the codes read on a picture.
+
+    One reading of a page misses a code now and then, and readings at different sizes miss
+    different ones (QA-014, measured on fresh downloads with fresh codes). A small picture file is
+    read at twice its size and as it is, and at three times its size while a word with the shape of
+    a code is still not restored (230 screenshots in small type: a code left in 11 files after two
+    readings, in 5 after three). A PDF page, drawn at 300 dpi, or a large picture is read once, and
+    again at twice its size in that case (475 scanned pages: a code left in 11 after one reading,
+    in 2 after two). What is still not restored is counted once, so the physician is told."""
     picture = picture.convert("RGB")
-    words = _read(picture, upscale)
+    if upscale and max(picture.size) < READ_UPSCALE_BELOW:
+        first, again = (2, 1), 3
+    else:
+        first, again = (1,), min(2.0, (REREAD_PIXELS / (picture.width * picture.height)) ** 0.5)
+    unread: list[tuple[tuple[float, float, float, float], str]] = []
+    done: list[tuple[float, float, float, float]] = []
+    for factor in first:
+        unread = _restore_words(picture, _read(picture, factor), found, unread, done)
+    if unread and again >= 1.25:
+        unread = _restore_words(picture, _read(picture, again), found, unread, done)
+    for _, shown in unread:
+        found.value(shown)                  # counted once: not on this computer, or not read as a code
+    return picture
+
+
+def _restore_words(picture: Image.Image, words: list[ocr.Word], found: _Lookup,
+                   before: list[tuple[tuple[float, float, float, float], str]],
+                   done: list[tuple[float, float, float, float]]):
+    """One reading of the picture: a code this computer holds is covered and its detail written
+    (its box is added to `done`; a place restored by an earlier reading is left alone). Returns
+    the words with the shape of a code that were not restored, each with its box: those of an
+    earlier reading that this one did not restore, then the new ones."""
     lines: dict[tuple[int, int, int], list[ocr.Word]] = {}
     for word in words:
         lines.setdefault((word.block, word.paragraph, word.line), []).append(word)
+    unread = []
     for line in lines.values():
         line.sort(key=lambda w: w.box[0])
         i = 0
         while i < len(line):
-            # A code is one word, or two when OCR split it at the dash.
-            for span in (1, 2):
+            # A code is one word, or two when OCR cut it in two: the two together are tried first.
+            settled = None
+            for span in (2, 1):
                 group = line[i:i + span]
-                if len(group) < span:
-                    break
-                match = _PAGE_CODE.fullmatch("".join(w.text for w in group))
-                if not match:
+                if len(group) < span or (span == 2 and not _one_code(group)):
                     continue
-                token, value = _page_token(match, found)
-                if value is None:
-                    found.value(token)              # counted as not on this computer
-                    break
-                box = (group[0].box[0], min(w.box[1] for w in group), group[-1].box[2], max(w.box[3] for w in group))
+                code = _code_on_page("".join(w.text for w in group), found)
+                if code is not None and (settled is None or code[1] is not None or span == 1):
+                    settled = (span, group, code)       # a restored code first; else the single word
+                    if code[1] is not None:
+                        break
+            if settled is None:
+                i += 1
+                continue
+            span, group, code = settled
+            box = (group[0].box[0], min(w.box[1] for w in group), group[-1].box[2], max(w.box[3] for w in group))
+            if any(_same_place(box, other) for other in done):
+                pass                                    # restored by an earlier reading
+            elif code[1] is None:
+                unread.append((box, code[0]))
+            else:
                 after = line[i + span].box[0] - 6 if i + span < len(line) else picture.width - 4
-                _write_value(picture, box, value, after)
-                i += span - 1
-                break
-            i += 1
-    return picture
+                _write_value(picture, box, code[1], after)
+                found.value(code[0])                    # counted as restored
+                done.append(box)
+            i += span
+    left = [(box, shown) for box, shown in before if not any(_same_place(box, other) for other in done)]
+    return left + [(box, shown) for box, shown in unread if not any(_same_place(box, other) for other, _ in left)]
+
+
+def _one_code(group: list[ocr.Word]) -> bool:
+    """Two words that can be one code: OCR split it at the dash, or cut off its last characters."""
+    first, second = group[0].text, group[1].text
+    if first[-1:] in _DASHES or second[:1] in _DASHES:
+        return True
+    opened = _OPEN_CODE.fullmatch(first)
+    return bool(opened and _categories(opened.group(1)) and _CODE_END.fullmatch(second))
+
+
+def _same_place(a, b) -> bool:
+    """Two boxes on the same word: the middle of one lies in the other."""
+    def inside(box, other):
+        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        return other[0] <= x <= other[2] and other[1] <= y <= other[3]
+    return inside(a, b) or inside(b, a)
+
+
+def _categories(name: str) -> list[str]:
+    """The kinds of code a word's first part can stand for: as read, or with a bracket that OCR
+    read as a letter left out in front ("IMRN")."""
+    names = [name.upper()] + ([name[1:].upper()] if name[0] in _EDGE and len(name) > 2 else [])
+    return [n for n in names if n in TOKENIZED_CATEGORIES]
+
+
+def _code_on_page(word: str, found: _Lookup) -> tuple[str, str | None] | None:
+    """What a word read on a page is: None for ordinary text; (code, stored detail) for a code this
+    computer holds; (the word to report, None) for a code it does not hold, or a word with the
+    shape of a code that was not read as one.
+
+    An ordinary word with a dash is no code (QA-043): "non-smoker" and "post-partum" name no kind
+    of code, and "patient-focused" names one but has no bracket and no digit."""
+    word = _STRAY.sub("", word)
+    match = _PAGE_CODE.fullmatch(word)
+    if match is None:
+        marked = _MARKED_CODE.fullmatch(word)           # marks between the characters are left out
+        if marked:
+            match = _PAGE_CODE.fullmatch(marked.group(1) + re.sub(r"[^0-9A-Za-z\u00e9]", "", marked.group(2)) + marked.group(3))
+    if match and _categories(match.group(1)):
+        token, value = _page_token(match, found)
+        if value is not None:
+            return token, value
+        bare = word.rstrip(".,;:")
+        marked = (bare[:1] in "[{|" or bare[-1:] in "]}|\\" or match.group(1).upper() not in TOKENIZED_CATEGORIES
+                  or any(ch.isdigit() for ch in match.group(2)))
+        return (token, None) if marked else None
+    return (word, None) if _UNREAD_CODE.fullmatch(word) else None
 
 
 def _page_token(match: re.Match, found: _Lookup) -> tuple[str | None, str | None]:
     """The code a word read from a page stands for, trying the ways OCR misreads a bracket and
-    look-alike letters: (token, stored detail), or (code as read, None) when no stored code
-    matches exactly. A code is never matched loosely: a wrong match would put another patient's
-    details in the file."""
-    names, read = [match.group(1)], match.group(2).upper().translate(_CONFUSED)
-    if names[0][0] in _EDGE and len(names[0]) > 2:
-        names.append(names[0][1:])
+    look-alike characters: (token, stored detail), or (code as read, None) when no stored code
+    matches exactly. A code is never matched loosely: every code tried must be one this computer
+    holds, character for character, and only a bounded number is tried (MAX_CODE_VARIANTS), so a
+    wrong match, which would put another patient's details in the file, stays remote."""
+    names, read = _categories(match.group(1)), match.group(2)
     if len(read) == 6:
-        candidates = _look_alikes(read)
+        candidates = _look_alikes(read, 2)
     else:
-        # OCR added a character (a bracket, or a letter between two): each one left out, exactly.
-        candidates = list(dict.fromkeys(read[:k] + read[k + 1:] for k in range(len(read))))
+        # OCR added a character (a bracket, or a letter between two): each one left out in turn.
+        candidates = []
+        for k in range(len(read)):
+            candidates += _look_alikes(read[:k] + read[k + 1:], 1)
+        candidates = list(dict.fromkeys(candidates))
     first = None
     for name in names:
-        for variant in candidates:
+        for variant in candidates[:MAX_CODE_VARIANTS]:
             token = f"[{name.upper()}-{variant}]"
             if not TOKEN.fullmatch(token):
                 continue
             first = first or token
             value = found.probe(token)
             if value is not None:
-                found.value(token)
-                return token, value
+                return token, value             # counted by the caller when it is written on the page
     # Read as a code but not one this computer has: counted, so the physician is told.
     return first or f"[{match.group(1).upper()}-{match.group(2).upper()}]", None
 
 
-# Characters OCR mixes up in a code. Only one is swapped at a time, so few codes are tried and an
-# exact match on a code issued to another patient stays very unlikely (D-33).
-_ALIKE = {"0": "Q", "Q": "0", "5": "S", "S": "58", "8": "SB", "B": "8", "2": "Z", "Z": "2", "6": "G", "G": "6",
-          "A": "4", "4": "A", "V": "Y", "Y": "V"}
+def _look_alikes(read: str, swaps: int) -> list[str]:
+    """Codes a word as read may stand for, the likeliest first: each character as its capital, then
+    with one, then two, characters taken for a look-alike. A character the codes never use ("u",
+    "O") must be one of its look-alikes."""
+    choices = []
+    for ch in read:
+        plain = ch.upper() if ch.upper() in _CODE_CHARS else None
+        others = [c for c in _READS_AS.get(ch, "") if c != plain]
+        choices.append((plain, others))
+    forced = [k for k, (plain, _) in enumerate(choices) if plain is None]
+    if any(not choices[k][1] for k in forced) or len(forced) > swaps + 2:
+        return []
+    out: list[str] = []
+
+    def build(position: int, text: str, left: int) -> None:
+        if len(out) >= MAX_CODE_VARIANTS * 4:
+            return
+        if position == len(choices):
+            out.append(text)
+            return
+        plain, others = choices[position]
+        if plain is not None:
+            build(position + 1, text + plain, left)
+        if plain is None or left > 0:
+            for other in others:
+                build(position + 1, text + other, left if plain is None else left - 1)
+
+    for allowed in range(swaps + 1):                    # none swapped first, then one, then two
+        build(0, "", allowed)
+    return list(dict.fromkeys(out))
 
 
-def _look_alikes(code: str) -> list[str]:
-    """The code as read, then with one look-alike character swapped."""
-    variants = [code]
-    for k, ch in enumerate(code):
-        variants += [code[:k] + other + code[k + 1:] for other in _ALIKE.get(ch, "")]
-    return list(dict.fromkeys(variants))
+def _restore_text_layer(data: bytes, found: _Lookup) -> bytes | None:
+    """A PDF with its codes as text, restored in its text objects; None when the codes are not all
+    whole in text objects in a built-in font, or a stored detail cannot be drawn in one: then the
+    pages are read with OCR instead."""
+    from .pdf_layout import LayoutError, drawable, page_text_objects, replace_text, text_layer
+
+    try:
+        codes = [m.group(0) for page in text_layer(data) for m in TOKEN.finditer(page)]
+        if not codes:
+            return None
+        objects = page_text_objects(data)
+    except Exception:                               # not a PDF PDFium reads: the pages are read instead
+        return None
+    whole = [m.group(0) for text, standard in objects if standard for m in TOKEN.finditer(text)]
+    if sorted(whole) != sorted(codes):
+        return None                                 # a code split over text objects, or in another font
+    found.ahead(codes)
+    for code in set(codes):
+        value = found.probe(code)
+        if value is not None:
+            try:
+                drawable(value)
+            except LayoutError:
+                return None
+    return replace_text(data, lambda text: found.text(text) if TOKEN.search(text) else None)
 
 
 def _restore_pages(data: bytes, kind: str, found: _Lookup) -> bytes:
     from .page_writer import save_pages
 
+    if kind == "pdf":
+        restored = _restore_text_layer(data, found)
+        if restored is not None:
+            return restored
     if not ocr.available():
         raise ocr.OcrUnavailable("tesseract_missing")
     if kind == "pdf":

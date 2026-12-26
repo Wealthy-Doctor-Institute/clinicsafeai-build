@@ -74,7 +74,11 @@ def test_spec_9_4_five_wrong_pins_lock_with_a_retry_time(vault):
     vault.lock()
     for _ in range(4):
         assert code(vault.unlock, OTHER) == "wrong_pin"
-    assert code(vault.unlock, OTHER) == "wrong_pin"       # the fifth wrong PIN starts the lock
+    assert vault.pin_wait_seconds() is None
+    with pytest.raises(VaultError) as fifth:              # the fifth wrong PIN starts the lock and says so (QA-029)
+        vault.unlock(OTHER)
+    assert fifth.value.code == "pin_locked" and 0 < fifth.value.retry_after_seconds <= 300
+    assert 0 < vault.pin_wait_seconds() <= 300            # the lock screen can show the wait before a PIN is typed
     with pytest.raises(VaultError) as err:
         vault.unlock(PIN)
     assert err.value.code == "pin_locked" and 0 < err.value.retry_after_seconds <= 300
@@ -88,15 +92,18 @@ def test_tokens_need_an_unlocked_vault_and_survive_lock_and_unlock(vault):
     assert code(vault.token_for, "PATIENT", "Maria Gonzalez", "j2") == "vault_locked"
     assert code(vault.restore, f"See {token}.") == "vault_locked"
     vault.unlock(PIN)
+    mrn = vault.token_for("MRN", "4482913", "j1")
     assert vault.token_for("PATIENT", "maria gonzalez", "j2") == token
-    assert vault.restore(f"See {token}.") == ("See Maria Gonzalez.", 1, [])
+    assert vault.restore(f"See {token}.") == ("See maria gonzalez.", 1, [])           # as the latest note wrote it (QA-021)
+    assert vault.restore(f"See {token}, {mrn}.") == ("See Maria Gonzalez, 4482913.", 1 + 1, [])
 
 
 def test_check_pin_counts_towards_the_lock(vault):
     vault.setup(PIN, 30)
     vault.check_pin(PIN)
-    for _ in range(5):
+    for _ in range(4):
         assert code(vault.check_pin, OTHER) == "wrong_pin"
+    assert code(vault.check_pin, OTHER) == "pin_locked"
     assert code(vault.check_pin, PIN) == "pin_locked"
 
 
@@ -117,7 +124,7 @@ def test_r7_5_recovery_with_the_passphrase_sets_a_new_pin(tmp_path, vault):
     new_computer_profile = MemoryKeyStore()               # no key, no PIN on this profile
     moved = DesktopVault(tmp_path / "vault.db", new_computer_profile)
     assert moved.state() is VaultState.LOCKED
-    assert code(moved.unlock, PIN) == "vault_not_set_up"
+    assert code(moved.unlock, PIN) == "recovery_needed"       # contract 0.11.0 (before: vault_not_set_up)
     assert code(moved.recover, "wrong words here", "555777") == "recovery_failed"
     assert code(moved.recover, passphrase, "1") == "invalid_pin"
     moved.recover(passphrase, "555777")
@@ -180,3 +187,15 @@ def test_errors_and_repr_carry_no_secret(vault):
         vault.change_pin("000000", "999888")
     for secret in (PIN, passphrase, "000000", "999888"):
         assert secret not in str(err.value) and secret not in repr(vault)
+
+
+def test_d47_the_clinic_s_word_lists_are_kept_encrypted_and_need_the_vault_unlocked(vault, tmp_path):
+    vault.setup(PIN, 30)
+    assert vault.word_lists() == {"always": [], "never": [], "remembered": []}     # 0.12.0: remembered (D-53)
+    lists = {"always": [{"text": "Dr. Okonkwo-Baptiste", "category": "DOCTOR"}], "never": ["Heberden"]}
+    vault.set_word_lists(lists)
+    vault.lock()
+    assert code(vault.word_lists) == "vault_locked"
+    assert b"Okonkwo" not in (tmp_path / "vault.db").read_bytes()              # encrypted on disk
+    vault.unlock(PIN)
+    assert vault.word_lists() == {**lists, "remembered": []}

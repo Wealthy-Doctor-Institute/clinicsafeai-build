@@ -42,17 +42,21 @@ from deid import audit
 
 from . import launch
 from .auth import authorized
+from .problems import Problem
 from .registry import Registry
-from .service import MEDIA_TYPES, EngineService, Problem
+from .service import MEDIA_TYPES, EngineService
 
 HOST = "127.0.0.1"
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024          # provisional until the spec sets a limit
 _FORM_OVERHEAD = 64 * 1024                    # multipart boundaries and part headers
 _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_status", "delete_job": "job_deleted",
-           "get_view": "view", "resolve_finding": "decision", "add_finding": "finding_added",
+           "get_view": "view", "resolve_finding": "decision", "add_finding": "finding_added", "add_edit": "wording_edited",
+           "get_risk": "table_risk", "coarsen": "wording_edited", "get_word_lists": "word_lists",
+           "put_word_lists": "word_lists_changed",
            "get_page": "page_view", "add_area": "area_added", "remove_area": "area_removed",
-           "approve": "approve", "export": "download", "report": "report", "report_pdf": "report",
+           "approve": "approve", "withdraw_approval": "approval_withdrawn", "export": "download",
+           "report": "report", "report_pdf": "report",
            "restore": "restore", "restore_file": "restore",
            "get_vault": "vault_status", "vault_setup": "vault_setup", "vault_unlock": "vault_unlock",
            "vault_lock": "vault_lock", "vault_pin": "vault_pin", "vault_recover": "vault_recover",
@@ -139,11 +143,29 @@ async def _lifespan(app: Starlette):
 _MISSING = object()
 
 
+# A JSON body holds at most a restore text (1,000,000 characters, up to 4 bytes each in UTF-8) or a
+# word list: anything larger is refused before it is read (SEC-10).
+MAX_JSON_BYTES = 8 * 1024 * 1024
+
+
+async def _bounded_body(request: Request) -> bytes:
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_JSON_BYTES:
+        raise Problem("text_too_long")
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_JSON_BYTES:
+            raise Problem("text_too_long")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _json(request: Request, **spec) -> dict:
     """Read a JSON object and check each field: `name=(type or tuple of allowed values, default)`.
     A default of _MISSING makes the field required. Nothing from the body is quoted on failure."""
     try:
-        body = json.loads(await request.body())
+        body = json.loads(await _bounded_body(request))
     except (ValueError, UnicodeDecodeError):
         raise Problem("invalid_request") from None
     if not isinstance(body, dict):
@@ -209,9 +231,12 @@ async def create_job(request: Request) -> Response:
     origin = values["origin"] or "file"
     if origin not in ("file", "paste"):          # paste: text the physician pasted, sent as a .txt file (D-35)
         raise Problem("invalid_request")
+    wait = request.query_params.get("wait", "true")
+    if wait not in ("true", "false"):
+        raise Problem("invalid_request")
     service = request.app.state.service
-    job = await run_in_threadpool(service.create_job, name, data, request.state.audit, origin)
-    return JSONResponse(job, status_code=201)
+    job = await run_in_threadpool(service.create_job, name, data, request.state.audit, origin, wait == "true")
+    return JSONResponse(job, status_code=201 if wait == "true" else 202)
 
 
 async def get_job(request: Request) -> Response:
@@ -229,7 +254,7 @@ async def get_view(request: Request) -> Response:
 
 async def get_page(request: Request) -> Response:
     version = request.query_params.get("version", "shared")
-    if version not in ("original", "shared"):
+    if version not in ("original", "shared", "download"):
         raise Problem("invalid_request")
     try:
         page = int(request.path_params["page"])
@@ -251,25 +276,71 @@ async def remove_area(request: Request) -> Response:
 
 
 async def resolve_finding(request: Request) -> Response:
-    body = await _json(request, action=(("remove", "keep", "undo"), _MISSING))
+    body = await _json(request, action=(("remove", "keep", "undo", "reopen", "retype"), _MISSING),
+                       category=(str, None), scope=(("one", "same"), "one"), remember=(bool, False))
+    if body["action"] == "retype" and body["category"] is None:
+        raise Problem("invalid_request")
     params = request.path_params
-    return JSONResponse(await _call(request, request.app.state.service.resolve_finding, params["job_id"],
-                                    params["finding_id"], body["action"]))
+    service = request.app.state.service
+    return JSONResponse(await run_in_threadpool(service.resolve_finding, params["job_id"], params["finding_id"],
+                                                body["action"], request.state.audit, body["category"],
+                                                body["scope"], body["remember"]))
 
 
 async def add_finding(request: Request) -> Response:
-    body = await _json(request, unit_id=(str, _MISSING), start=(int, _MISSING), end=(int, _MISSING),
-                       category=(str, _MISSING), everywhere=(bool, False))
+    body = await _json(request, unit_id=(str, None), start=(int, None), end=(int, None), page=(int, None),
+                       box=(list, None), category=(str, _MISSING), everywhere=(bool, False))
     service = request.app.state.service
-    return JSONResponse(await run_in_threadpool(service.add_finding, request.path_params["job_id"], body["unit_id"],
-                                                body["start"], body["end"], body["category"], request.state.audit,
-                                                body["everywhere"]))
+    jid = request.path_params["job_id"]
+    if body["page"] is not None and body["box"] is not None and body["unit_id"] is None:   # a box on a page (0.8.0)
+        return JSONResponse(await run_in_threadpool(service.add_finding_on_page, jid, body["page"], body["box"],
+                                                    body["category"], request.state.audit, body["everywhere"]))
+    if body["unit_id"] is None or body["start"] is None or body["end"] is None:
+        raise Problem("invalid_request")
+    return JSONResponse(await run_in_threadpool(service.add_finding, jid, body["unit_id"], body["start"], body["end"],
+                                                body["category"], request.state.audit, body["everywhere"]))
+
+
+async def add_edit(request: Request) -> Response:
+    body = await _json(request, unit_id=(str, _MISSING), start=(int, _MISSING), end=(int, _MISSING),
+                       text=(str, _MISSING))
+    service = request.app.state.service
+    return JSONResponse(await run_in_threadpool(service.add_edit, request.path_params["job_id"], body["unit_id"],
+                                                body["start"], body["end"], body["text"], request.state.audit))
+
+
+async def get_risk(request: Request) -> Response:
+    return JSONResponse(await _call(request, request.app.state.service.table_risk, request.path_params["job_id"]))
+
+
+async def coarsen(request: Request) -> Response:
+    body = await _json(request, sheet=(int, _MISSING), column=(int, _MISSING),
+                       action=(("age_band", "decade", "drop"), _MISSING))
+    service = request.app.state.service
+    return JSONResponse(await run_in_threadpool(service.coarsen, request.path_params["job_id"], body["sheet"],
+                                                body["column"], body["action"], request.state.audit))
+
+
+async def get_word_lists(request: Request) -> Response:
+    return JSONResponse(await _call(request, request.app.state.service.word_lists))
+
+
+async def put_word_lists(request: Request) -> Response:
+    body = await _json(request, always=(list, _MISSING), never=(list, _MISSING), remembered=(list, None))
+    if body["remembered"] is None:
+        body.pop("remembered")                   # absent: nothing remembered changes (contract 0.12.0)
+    service = request.app.state.service
+    return JSONResponse(await run_in_threadpool(service.set_word_lists, body, request.state.audit))
 
 
 async def approve(request: Request) -> Response:
     body = await _json(request, attestation=(bool, _MISSING))
     return JSONResponse(await _call(request, request.app.state.service.approve, request.path_params["job_id"],
                                     body["attestation"]))
+
+
+async def withdraw_approval(request: Request) -> Response:
+    return JSONResponse(await _call(request, request.app.state.service.withdraw_approval, request.path_params["job_id"]))
 
 
 async def export(request: Request) -> Response:
@@ -381,7 +452,7 @@ async def get_preferences(request: Request) -> Response:
 
 async def put_preferences(request: Request) -> Response:
     try:
-        body = json.loads(await request.body())
+        body = json.loads(await _bounded_body(request))
     except (ValueError, UnicodeDecodeError):
         raise Problem("invalid_request") from None
     if not isinstance(body, dict):
@@ -434,10 +505,16 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
         Route(f"{job}/view", get_view, methods=["GET"]),
         Route(f"{job}/findings/{{finding_id}}", resolve_finding, methods=["POST"]),
         Route(f"{job}/findings", add_finding, methods=["POST"]),
+        Route(f"{job}/edits", add_edit, methods=["POST"]),
+        Route(f"{job}/risk", get_risk, methods=["GET"]),
+        Route(f"{job}/risk", coarsen, methods=["POST"]),
+        Route("/v1/wordlists", get_word_lists, methods=["GET"]),
+        Route("/v1/wordlists", put_word_lists, methods=["PUT"]),
         Route(f"{job}/pages/{{page}}", get_page, methods=["GET"]),
         Route(f"{job}/areas", add_area, methods=["POST"]),
         Route(f"{job}/areas/{{area_id}}", remove_area, methods=["DELETE"]),
         Route(f"{job}/approve", approve, methods=["POST"]),
+        Route(f"{job}/approve", withdraw_approval, methods=["DELETE"]),
         Route(f"{job}/export", export, methods=["POST"]),
         Route(f"{job}/report", report, methods=["GET"]),
         Route(f"{job}/report.pdf", report_pdf, methods=["GET"]),

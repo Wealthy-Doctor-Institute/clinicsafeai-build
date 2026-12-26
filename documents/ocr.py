@@ -100,7 +100,7 @@ def read_words(picture: Image.Image) -> list[Word]:
     if program is None:
         raise OcrUnavailable("tesseract_missing")
     buffer = io.BytesIO()
-    picture.convert("L").save(buffer, format="PNG")
+    picture.convert("L").save(buffer, format="PNG", compress_level=1)      # the same pixels, packed less tightly but sooner
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)     # no console window on Windows
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME", "TESSDATA_PREFIX")}
     env["OMP_THREAD_LIMIT"] = "1"

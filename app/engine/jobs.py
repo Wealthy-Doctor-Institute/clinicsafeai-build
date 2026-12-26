@@ -33,6 +33,17 @@ class Job:
     # pictures are drawn from them (contract 0.3.0). Dropped with the job, as the text is.
     source: bytes = b""
     areas: list[CoveredArea] = field(default_factory=list)   # covered by the reviewer, in page downloads
+    # (state of the findings, codes a page download shows by type only): counted again only after a decision
+    page_codes: tuple[int, int] | None = None
+    # The last download that was read back and checked, as (review state, format, header, digest of its
+    # bytes), and what the check found (D-58): the same bytes are not read twice. In memory only.
+    checked: tuple[tuple, tuple] | None = None
+    # Contract 0.8.0 (D-46): (done, total) while checked in the background; set to stop the check.
+    progress: tuple[int, int] | None = None
+    cancelled: bool = False
+    # item -> (text, "replace" or "keep") of a decision remembered for later files, so that taking the
+    # decision back forgets it (D-56). In memory only.
+    taught: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 class JobStore:

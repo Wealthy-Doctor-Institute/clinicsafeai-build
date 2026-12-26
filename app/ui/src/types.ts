@@ -1,7 +1,7 @@
-// Shapes from contracts/api/openapi.yaml (contract 0.4.0). Field names are binding.
+// Shapes from contracts/api/openapi.yaml (contract 0.8.0). Field names are binding.
 
 export type GateState = "PASS" | "REVIEW" | "BLOCK";
-export type JobState = "DRAFT" | "DETECTED" | "NEEDS_REVIEW" | "APPROVED" | "EXPORTED" | "BLOCKED";
+export type JobState = "DRAFT" | "PROCESSING" | "DETECTED" | "NEEDS_REVIEW" | "APPROVED" | "EXPORTED" | "BLOCKED";
 export type SourceType = "txt" | "csv" | "docx" | "pdf" | "xlsx" | "json" | "image";
 export type ItemStatus = "auto" | "review" | "removed_by_user" | "kept_by_user" | "added_by_user";
 
@@ -17,6 +17,10 @@ export interface Job {
   /** Download formats for this file, its own type first (D-33). */
   export_formats: string[];
   task_id?: string | null; // history task code (D-35)
+  /** Replaced items a page download shows by their type only, because the code does not fit (0.6.0). */
+  page_codes_short?: number;
+  /** While the file is checked in the background (contract 0.8.0, D-46). */
+  progress?: { done: number; total: number; queued?: number };
 }
 
 /** A file with the names put back (contract 0.4.0): patient data, saved by the browser only. */
@@ -34,6 +38,13 @@ export interface Highlight {
   category: string;
   status: ItemStatus;
   review_reason?: string | null;
+  /** Contract 0.12.0 (D-53): items of the same type and value share a group, in this file only. */
+  group?: string | null;
+  group_size?: number;
+  /** Contract 0.14.0: "Keep it hidden" may be remembered for later files. */
+  can_remember?: boolean;
+  /** Contract 0.12.0: an ordinary word, so "Show it as written" may be remembered for later files. */
+  ordinary_word?: boolean;
 }
 
 export interface Locator {
@@ -64,6 +75,35 @@ export interface PageInfo {
   number: number;
   width: number;
   height: number;
+  /** Faces, barcodes and QR codes found on the page; each is painted over in page downloads (0.9.0). */
+  marks?: { kind: "face" | "barcode" | "qr"; box: Box }[];
+}
+
+/** Re-identification risk of a table, on the version to share (contract 0.9.0). */
+export interface TableRisk {
+  applies: boolean;
+  k: number;
+  rows: number;
+  at_risk: number;
+  smallest_group?: number | null;
+  columns: { sheet: number; column: number; name: string; kind: string }[];
+  suggestions: { sheet: number; column: number; name: string; action: "age_band" | "decade" | "drop"; at_risk_after: number }[];
+}
+
+/** The clinic's word lists, kept in the vault (contract 0.9.0). */
+/** A decision remembered from a review (contract 0.12.0, D-53). */
+export interface RememberedEntry {
+  text: string;
+  category: string | null;
+  action: "replace" | "keep";
+  on?: string;
+}
+
+export interface WordLists {
+  always: { text: string; category: string }[];
+  never: string[];
+  /** Contract 0.12.0: optional on PUT; when sent, entries left out are removed. */
+  remembered?: RememberedEntry[];
 }
 
 export interface PageBox {
@@ -90,6 +130,8 @@ export interface Health {
   engine_version: string;
   contract_version: string;
   models_verified: boolean;
+  /** Contract 0.15.0: the models are still being verified and loaded; a file added now waits. */
+  models_loading: boolean;
   text_recognition?: boolean;
 }
 
@@ -105,6 +147,11 @@ export type VaultStateName = "not_set_up" | "locked" | "unlocked";
 export interface VaultStatus {
   state: VaultStateName;
   retention_days: number | null;
+  /** Present while the wait after five wrong PINs runs (contract 0.6.0). */
+  pin_wait_seconds?: number;
+  /** Present, and true, while the saved names are locked and this computer holds no key or PIN for
+   * them (contract 0.11.0): the lock screen opens on the recovery form. */
+  recovery_needed?: boolean;
 }
 
 export interface DeletedCounts {
@@ -134,13 +181,15 @@ export interface Report {
     detectors: string[];
   }[];
   accuracy: {
-    benchmark: { dataset: string; strict_recall: number; precision: number; per_category: Record<string, number>; source_file: string };
+    benchmark: { dataset: string; strict_recall: number; precision: number; per_category: Record<string, number>; source_file: string;
+      /** Contract 0.15.0: the same version on notes by an author who had not seen the rules. */
+      unfamiliar?: { dataset: string; hidden: number; held: number; visible: number; precision: number } };
     confidence: { threshold: number; low_confidence_count: number };
     verification: { status: GateState; reasons: Record<string, number> };
     reviewer: { added: number; removed: number; kept: number; agreement: number | null };
   };
   hipaa_checks: { ref: string; name: string; state: "found_removed" | "none_detected" | "not_checkable_in_text"; count: number }[];
-  rules_applied: ("dates_to_year" | "age_over_89" | "zip3_restricted_000")[];
+  rules_applied: ("dates_to_year" | "age_over_89" | "zip3_restricted_000" | "names_joined_across_files")[];
   release: { gate: GateState; reviewer: string | null; approved_at: string | null; attestation: boolean };
 }
 

@@ -13,7 +13,7 @@ Open **[Releases](../../releases/latest)** and download the file for your comput
 | Computer | Download |
 |---|---|
 | Windows 10 or 11 (64-bit) | `ClinicSafeAI-Setup-__VERSION__.exe` |
-| Mac (Apple silicon or Intel) | `ClinicSafeAI-__VERSION__.dmg` **and** `ClinicSafeAI-__VERSION__.002.dmgpart`, into the same folder, then open the `.dmg` |
+| Mac with Apple silicon (M1 or later), macOS 14 or later | `ClinicSafeAI-__VERSION__.dmg`. If a `.dmgpart` file is listed beside it, download that too, into the same folder, then open the `.dmg` |
 
 Each installer is about 2 GB, because the checking models are included and the app works offline.
 

@@ -51,10 +51,9 @@ Compression=lzma2/max
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 #ifdef Span
-; Only when the program and models do not fit in one 2 GB setup file: Setup.exe plus
-; ClinicSafeAI-Setup-<version>-1.bin, kept in the same folder.
+; Keep every .bin below the release workflow's 2,000,000,000 byte limit.
 DiskSpanning=yes
-DiskSliceSize=max
+DiskSliceSize=1900000000
 #endif
 
 [Messages]

@@ -1,43 +1,36 @@
-import { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { Spinner } from "./components/Spinner.tsx";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import type { ReactNode } from "react";
-
-import { api, whenLocked } from "./api.ts";
+import { api, ApiError, whenLocked } from "./api.ts";
 import { Brand } from "./components/Brand.tsx";
-import { I18n, translator, type Key } from "./i18n.ts";
+import { Icon } from "./components/Icon.tsx";
+import { SheetDemo } from "./components/SheetDemo.tsx";
+import { NAV, type ScreenName, Sidebar } from "./components/Sidebar.tsx";
+import { Spinner } from "./components/Spinner.tsx";
+import { WordLists } from "./components/WordLists.tsx";
+import { useNoStrayDrops } from "./hooks.ts";
+import { I18n, translator } from "./i18n.ts";
+import { scrollMemory } from "./interaction.ts";
+import { remember, remembered } from "./remember.ts";
 import { Help } from "./screens/Help.tsx";
 import { History } from "./screens/History.tsx";
 import { Home, type OpenFile } from "./screens/Home.tsx";
 import { Restore } from "./screens/Restore.tsx";
 import { Review } from "./screens/Review.tsx";
 import { TestLab } from "./screens/TestLab.tsx";
-import { NavIndicator } from "./components/NavIndicator.tsx";
-import { SheetDemo } from "./components/SheetDemo.tsx";
 import { Settings, Setup, Unlock } from "./screens/Vault.tsx";
 import { Workstation } from "./screens/Workstation.tsx";
 import type { Health, Job, Preferences, VaultStatus } from "./types.ts";
 
-/** Set up, unlock and start-up messages: one sheet on the desk under the brand. */
-/** The screens before the app opens. With `demo`, the sign-in layout: the invented note on the desk
- * (left) shows what ClinicSafeAI does, the form sits on its own panel (right). */
+/** The screens before the app opens: start-up messages on one sheet, and, with `demo`, set-up and
+ * unlock: the invented note on the desk (left) shows what ClinicSafeAI does, the form is on the right. */
 function Gate({ children, demo = false }: { children: ReactNode; demo?: boolean }) {
-  if (!demo) {
-    return (
-      <div className="gate">
-        <Brand />
-        {children}
-        <p className="footnote">Runs on this computer only. Patient names and their codes stay here, encrypted.</p>
-      </div>
-    );
-  }
   return (
-    <div className="gate split">
-      <div className="gate-desk"><SheetDemo /></div>
+    <div className={`gate${demo ? " split" : ""}`}>
+      {demo && <div className="gate-desk"><SheetDemo /></div>}
       <div className="gate-panel">
         <Brand />
         {children}
-        <p className="footnote">Runs on this computer only. Patient names and their codes stay here, encrypted.</p>
+        {demo && <p className="local"><Icon name="computer" size={14} />On this computer only</p>}
       </div>
     </div>
   );
@@ -47,50 +40,44 @@ function Gate({ children, demo = false }: { children: ReactNode; demo?: boolean 
 const IDLE_LOCK_MS = 15 * 60 * 1000;
 const IDLE_WARNING_MS = 60 * 1000;
 const ACTIVITY_PING_MS = 60 * 1000;
+const STARTING_MS = 1000;         // how often it asks whether the models are ready
+const RETRY_MS = 2000;            // how often the app asks again when the engine gave no answer
 const INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
 
 const OPEN_FILES = "clinicsafeai.open-files";
 
-type ScreenName = "home" | "history" | "restore" | "testlab" | "settings" | "help";
 type Screen = { name: ScreenName } | { name: "review"; jobId: string };
-
-// Sidebar order; Ctrl+1 to Ctrl+6 (Cmd on macOS) follow it.
-const NAV: { name: ScreenName; key: Key; icon: ReactNode; group: "workspace" | "application" }[] = [
-  { name: "home", key: "nav.new", icon: <Icon d="M8 3v10M3 8h10" />, group: "workspace" },
-  { name: "history", key: "nav.history", icon: <Icon d="M8 4.5V8l2.5 1.5M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.2h2.2" />, group: "workspace" },
-  { name: "restore", key: "nav.restore", icon: <Icon d="M3 8h8M8 5l3 3-3 3M13 3v10" />, group: "workspace" },
-  { name: "testlab", key: "nav.testlab", icon: <Icon d="M6 2.5h4M6.8 2.5v4L3.2 12a1 1 0 0 0 .9 1.5h7.8a1 1 0 0 0 .9-1.5L9.2 6.5v-4" />, group: "workspace" },
-  { name: "settings", key: "nav.settings", icon: <Icon d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" />, group: "application" },
-  { name: "help", key: "nav.help", icon: <Icon d="M6.2 6a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.6M8 11.8v.1M14.5 8a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z" />, group: "application" },
-];
-
-function Icon({ d }: { d: string }) {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <path d={d} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function LocalIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="1.5" y="2.5" width="13" height="9" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M5 14h6M8 11.5V14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
-  );
-}
 
 export function App({ connected }: { connected: boolean }) {
   const [screen, setScreen] = useState<Screen>({ name: "home" });
   const [files, setFiles] = useState<OpenFile[]>([]);
   const [health, setHealth] = useState<Health | null>(null);
   const [offline, setOffline] = useState(false);
-  const [session, setSession] = useState({ reminderSeen: false, clipboardNoteSeen: false });
+  // QA-024: the reminder about the clinic's AI service is acknowledged for each approved file.
+  const [session, setSession] = useState<{ reminded: string[]; clipboardNoteSeen: boolean }>({ reminded: [], clipboardNoteSeen: false });
+  const [closedByLock, setClosedByLock] = useState(0);
   const [vault, setVault] = useState<VaultStatus | null>(null);
   const [prefs, setPrefs] = useState<Preferences | null>(null);
-  const [confirmLock, setConfirmLock] = useState(false);
   const [idleSecondsLeft, setIdleSecondsLeft] = useState<number | null>(null);
+  const [narrow, setNarrow] = useState(() => remembered<boolean>("narrow", false));
+  const chooseNarrow = useCallback((next: boolean) => {
+    setNarrow(next);
+    remember("narrow", next);
+  }, []);
+  useNoStrayDrops();
+
+  // Locking, here or by the engine, closes every open file: the engine discards them (SEC-6), and the
+  // list here, which holds the original file names, is cleared too. The lock screen says how many.
+  const closeFiles = useCallback(() => {
+    setIdleSecondsLeft(null);
+    setScreen({ name: "home" });
+    setFiles((open) => {
+      if (open.length) setClosedByLock(open.length);
+      return [];
+    });
+    scrollMemory.clear();
+    setSession({ reminded: [], clipboardNoteSeen: false });
+  }, []);
 
   useEffect(() => {
     if (!connected) return;
@@ -98,15 +85,30 @@ export function App({ connected }: { connected: boolean }) {
     api.vault.status().then(setVault, () => setOffline(true));
     api.preferences.get().then(setPrefs, () => undefined);
     whenLocked(() => {
+      closeFiles();
       setVault((v) => (v ? { ...v, state: "locked", retention_days: null } : v));
-      setScreen({ name: "home" });
-      setFiles([]);
       try { sessionStorage.removeItem(OPEN_FILES); } catch { /* nothing kept */ }
       restored.current = false;
-      setConfirmLock(false);
-      setIdleSecondsLeft(null);
     });
-  }, [connected]);
+  }, [connected, closeFiles]);
+
+  // The PIN screen opens while the models are still being loaded: asked again until they are ready, so
+  // "Test mode" shows only for a build whose models are not verified (D-58).
+  const starting = health?.models_loading === true;
+  useEffect(() => {
+    if (!starting) return undefined;
+    const timer = window.setInterval(() => { api.health().then(setHealth, () => undefined); }, STARTING_MS);
+    return () => window.clearInterval(timer);
+  }, [starting]);
+
+  // One call that got no answer is not the end: the app asks again, and goes on where it was.
+  useEffect(() => {
+    if (!offline) return undefined;
+    const timer = window.setInterval(() => {
+      api.vault.status().then((status) => { setVault(status); setOffline(false); }, () => undefined);
+    }, RETRY_MS);
+    return () => window.clearInterval(timer);
+  }, [offline]);
 
   // The files open in this session survive a page reload (the engine still has them): only their job
   // ids are kept, in this tab's sessionStorage. No file name or patient detail is stored there.
@@ -163,21 +165,17 @@ export function App({ connected }: { connected: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [unlocked]);
 
-  // Locking closes every open file: the engine discards them (SEC-6), and the list here, which
-  // holds the original file names, is cleared too. After unlocking, an empty New file screen opens.
   const lockNow = useCallback(async () => {
-    setConfirmLock(false);
-    setIdleSecondsLeft(null);
-    setScreen({ name: "home" });
-    setFiles([]);
+    closeFiles();
     try {
       setVault(await api.vault.lock());
     } catch {
       setVault((v) => (v ? { ...v, state: "locked" } : v));
     }
-  }, []);
-  // Unsaved review decisions are lost with the open files, so the Lock button asks first.
-  const askLock = () => (files.length > 0 ? setConfirmLock(true) : void lockNow());
+  }, [closeFiles]);
+  // QA-023 (D-44): Lock is a privacy control and acts at once, with a file open too: nothing of
+  // the original stays on screen while a question waits. The lock screen says that the open files
+  // were closed; decisions on a file not yet approved are made again after it is added again.
 
   // Automatic lock (SEC-7): after IDLE_LOCK_MS without keyboard, mouse or touch input, with a
   // warning for the last minute. While the person works, a status call at most once a minute
@@ -187,11 +185,21 @@ export function App({ connected }: { connected: boolean }) {
     let lastInput = Date.now();
     let lastPing = lastInput;
     const onInput = () => {
-      lastInput = Date.now();
+      const now = Date.now();
+      // The first move after the computer slept: no timer ran meanwhile, so the limit is checked here,
+      // before this input counts as use (D-56).
+      if (now - lastInput >= IDLE_LOCK_MS) {
+        void lockNow();
+        return;
+      }
+      lastInput = now;
       setIdleSecondsLeft(null);
-      if (lastInput - lastPing >= ACTIVITY_PING_MS) {
-        lastPing = lastInput;
-        api.vault.status().then(setVault, () => setOffline(true));
+      if (now - lastPing >= ACTIVITY_PING_MS) {
+        lastPing = now;
+        api.vault.status().then((status) => {
+          if (status.state !== "unlocked") closeFiles();       // the engine locked first
+          setVault(status);
+        }, (e: unknown) => { if (e instanceof ApiError && e.code === "offline") setOffline(true); });
       }
     };
     for (const name of INPUT_EVENTS) window.addEventListener(name, onInput, { passive: true });
@@ -204,11 +212,35 @@ export function App({ connected }: { connected: boolean }) {
       for (const name of INPUT_EVENTS) window.removeEventListener(name, onInput);
       window.clearInterval(timer);
     };
-  }, [vault?.state, lockNow]);
+  }, [vault?.state, lockNow, closeFiles]);
 
   const updateJob = useCallback((job: Job) => {
     setFiles((fs) => fs.map((f) => (f.job.job_id === job.job_id ? { ...f, job: { ...job, task_id: job.task_id ?? f.job.task_id } } : f)));
   }, []);
+
+  // Files checked in the background (contract 0.8.0): their progress is followed here, so the list
+  // of open files shows it on every screen; a file refused on the way keeps its reason in the list.
+  // A large file is ready a moment before its line in the history: it is asked about until it has one.
+  const asked = useRef(new Map<string, number>());
+  const unlisted = (f: OpenFile) => !f.job.task_id && (asked.current.get(f.job.job_id) ?? 0) < 20;
+  const checking = files.filter((f) => !f.refused && (f.job.state === "PROCESSING" || unlisted(f))).map((f) => f.job.job_id).join(",");
+  useEffect(() => {
+    if (!checking) return undefined;
+    let live = true;
+    const timer = window.setInterval(() => {
+      for (const id of checking.split(",")) {
+        api.job(id).then((job) => {
+          if (!live) return;
+          if (job.state !== "PROCESSING") asked.current.set(id, (asked.current.get(id) ?? 0) + 1);
+          updateJob(job);
+        }).catch((e: unknown) => {
+          if (!live || !(e instanceof ApiError) || e.code === "vault_locked") return;
+          setFiles((fs) => fs.map((f) => (f.job.job_id === id ? { ...f, refused: e.message } : f)));
+        });
+      }
+    }, 700);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [checking, updateJob]);
 
   const openTask = useCallback((taskId: string) => {
     const file = files.find((f) => f.job.task_id === taskId);
@@ -219,11 +251,8 @@ export function App({ connected }: { connected: boolean }) {
   if (!connected) {
     return (
       <Gate>
-        <div className="page narrow">
-          <h1>Open ClinicSafeAI from its window</h1>
-          <p>Click "Open ClinicSafeAI" in the ClinicSafeAI window, or use the address shown when it started. That
-            address works only on this computer.</p>
-        </div>
+        <h1>Open ClinicSafeAI from its window</h1>
+        <p>Click “Open ClinicSafeAI” in the ClinicSafeAI window, or use the address shown when it started.</p>
       </Gate>
     );
   }
@@ -231,16 +260,21 @@ export function App({ connected }: { connected: boolean }) {
   if (offline) {
     return (
       <Gate>
-        <div className="page narrow">
-          <h1>ClinicSafeAI is not running</h1>
-          <p>Start ClinicSafeAI again, then reload this page.</p>
-        </div>
+        <h1>ClinicSafeAI has stopped</h1>
+        <p role="status">Trying to reach it again… If this message stays, close this window and open ClinicSafeAI
+          again. Files that were open need to be added again. Your saved names are kept.</p>
       </Gate>
     );
   }
-  if (!vault) return <Gate><div className="page narrow"><p className="loading" role="status"><Spinner />Starting…</p></div></Gate>;
+  if (!vault) return <Gate><p className="loading" role="status"><Spinner />Starting…</p></Gate>;
   if (vault.state === "not_set_up") return <Gate demo><Setup onDone={setVault} /></Gate>;
-  if (vault.state === "locked") return <Gate demo><Unlock onDone={setVault} /></Gate>;
+  if (vault.state === "locked") {
+    return (
+      <Gate demo>
+        <Unlock status={vault} closedFiles={closedByLock} onDone={(s) => { setClosedByLock(0); setVault(s); }} />
+      </Gate>
+    );
+  }
 
   const { t } = i18n;
   const open = files.find((f) => screen.name === "review" && f.job.job_id === screen.jobId);
@@ -248,67 +282,37 @@ export function App({ connected }: { connected: boolean }) {
 
   return (
     <I18n.Provider value={i18n}>
-      <div className="app">
-        <aside className="sidebar">
-          <NavIndicator active={active} />
-          <button className="brand" aria-label="ClinicSafeAI" onClick={() => setScreen({ name: "home" })}>
-            <Brand />
-          </button>
-          {(["workspace", "application"] as const).map((group) => (
-            <nav key={group} aria-label={t(`nav.${group}`)}>
-              <p className="group">{t(`nav.${group}`)}</p>
-              {NAV.filter((n) => n.group === group).map((n) => (
-                <button key={n.name} className={active === n.name ? "on" : ""} aria-current={active === n.name ? "page" : undefined}
-                  title={`Ctrl+${NAV.indexOf(n) + 1}`} onClick={() => setScreen({ name: n.name })}>
-                  {n.icon}<span>{t(n.key)}</span>
-                </button>
-              ))}
-            </nav>
-          ))}
-          <span className="spacer" />
-          <div className="localcard" title={health ? `Engine ${health.engine_version}` : undefined}>
-            <strong><LocalIcon />{t("nav.local.title")}</strong>
-            <p>{t("nav.local.body")}</p>
-            <span className="pill">{t("nav.local.offline")}</span>
-            {health && !health.models_verified && <span className="pill dev">{t("nav.testmode")}</span>}
-          </div>
-          <div className="usercard">
-            <span className="avatar" aria-hidden="true">LR</span>
-            <span className="who"><strong>{t("nav.user")}</strong><span className="muted small">{t("nav.shortcuts")}</span></span>
-            <button className="lock" onClick={askLock}>{t("nav.lock")}</button>
-          </div>
-        </aside>
+      <div className={`app${narrow ? " narrow" : ""}`}>
+        <Sidebar active={active} files={files} openId={open?.job.job_id ?? null} narrow={narrow} onNarrow={chooseNarrow}
+          onScreen={(name) => setScreen({ name })} onFile={(jobId) => setScreen({ name: "review", jobId })} onLock={() => void lockNow()}>
+          {starting ? <p className="starting" role="status"><Spinner />{t("nav.starting")}</p>
+            : health && !health.models_verified && <span className="pill">{t("nav.testmode")}</span>}
+        </Sidebar>
         <main>
-          {confirmLock && (
-            <div className="banner warn" role="alert">
-              <p>{t(files.length === 1 ? "lock.confirm.one" : "lock.confirm.many", { n: files.length })}</p>
-              <div className="actions">
-                <button className="primary" onClick={() => void lockNow()}>{t("lock.now")}</button>
-                <button onClick={() => setConfirmLock(false)}>{t("lock.keep")}</button>
-              </div>
-            </div>
-          )}
-          {idleSecondsLeft !== null && !confirmLock && (
-            <div className="banner warn" role="alert">
-              <p>{t("lock.idle", { n: idleSecondsLeft })}</p>
-            </div>
+          {idleSecondsLeft !== null && (
+            <p className="banner warn idle figures" role="alert">{t("lock.idle", { n: idleSecondsLeft })}</p>
           )}
           <div className="screen" key={screen.name === "review" ? `review:${screen.jobId}` : screen.name}>
           {screen.name === "home" && (
             <Home
               files={files}
-              onOpened={(f) => { setFiles((fs) => [f, ...fs]); setScreen({ name: "review", jobId: f.job.job_id }); }}
+              onOpened={(f, show) => { setFiles((fs) => [f, ...fs]); if (show) setScreen({ name: "review", jobId: f.job.job_id }); }}
               onSelect={(jobId) => setScreen({ name: "review", jobId })}
+              onDismiss={(jobId) => {
+                setFiles((fs) => fs.filter((f) => f.job.job_id !== jobId));
+                void api.discard(jobId).catch(() => undefined);
+              }}
             />
           )}
           {screen.name === "review" && open && (
             <Review
               key={open.job.job_id}
               jobId={open.job.job_id}
-              fileName={open.fileName}
+              fileName={open.pasted ? "Pasted text" : open.fileName}
               session={session}
               preferredFormat={prefs?.default_formats[open.job.source_type]}
               clipboardWarning={prefs?.clipboard_warning ?? true}
+              starting={starting}
               onSession={(s) => setSession((cur) => ({ ...cur, ...s }))}
               onJob={updateJob}
               onClose={(discarded) => {
@@ -325,8 +329,8 @@ export function App({ connected }: { connected: boolean }) {
           {screen.name === "testlab" && <TestLab />}
           {screen.name === "help" && <Help />}
           {screen.name === "settings" && (
-            <Settings status={vault} onChange={setVault} title={t("nav.settings")}
-              before={prefs ? <Workstation prefs={prefs} health={health} onChange={setPrefs} /> : null} />
+            <Settings status={vault} onChange={setVault} version={health?.engine_version}
+              before={prefs ? <><Workstation prefs={prefs} onChange={setPrefs} /><WordLists /></> : null} />
           )}
           </div>
         </main>

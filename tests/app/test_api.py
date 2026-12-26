@@ -68,7 +68,7 @@ def test_requests_for_another_host_name_are_refused(client):
 def test_health_reports_versions_and_unverified_models(client, make_client):
     body = client.get("/v1/health")
     assert body.json() == {"status": "degraded", "engine_version": __version__, "contract_version": CONTRACT_VERSION,
-                           "models_verified": False, "text_recognition": False}
+                           "models_verified": False, "models_loading": False, "text_recognition": False}
     assert body.headers["cache-control"] == "no-store"
     ok = make_client(models_verified=lambda: True).get("/v1/health").json()
     assert ok["status"] == "ok" and ok["models_verified"] is True
@@ -302,11 +302,118 @@ def test_r5_4_failed_rescan_blocks_the_download_and_returns_the_job_to_review(ma
     job = client.get(f"/v1/jobs/{jid}").json()
     assert job["state"] == "NEEDS_REVIEW" and job["gate"] == "REVIEW"
     assert job["gate_reasons"] == {"export_rescan": 1}
-    problem(client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True}), 409, "not_ready")
+    # QA-013: the reviewer reads the file again and confirms again; nothing else is asked of them.
+    # The confirmation is required, and every later download is checked again as it is written.
+    problem(client.post(f"/v1/jobs/{jid}/approve", json={"attestation": False}), 409, "attestation_required")
+    assert client.get(f"/v1/jobs/{jid}").json()["gate_reasons"] == {"export_rescan": 1}
+    again = client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
+    assert again.status_code == 200 and again.json()["state"] == "APPROVED" and again.json()["gate_reasons"] == {}
+    response = client.post(f"/v1/jobs/{jid}/export", json={"format": "md"})
+    problem(response, 409, "export_blocked")
+    assert "555-0182" not in response.text and "content-disposition" not in response.headers
+
+
+def join_only_check(client, monkeypatch, value, category="ORGANIZATION"):
+    """The model sees `value` as identifying only in the joined text of a download."""
+    engine = client.app.state.service.engine
+    real = engine._deid.residual
+
+    def check(text, protected):
+        hits = real(text, protected)
+        if "\n" in text and value in text:
+            start = text.index(value)
+            if not any(a <= start < b for a, b in protected):
+                hits.append({"entity": category, "start": start, "end": start + len(value),
+                             "engine": "openmed", "score": 0.7})
+        return hits
+
+    monkeypatch.setattr(engine._deid, "residual", check)
+
+
+@pytest.mark.parametrize("decision", ["keep", "remove"])
+def test_r5_4_words_that_read_differently_in_the_download_are_asked_before_approval(client, monkeypatch, decision):
+    """D-51: the download is written and checked when the reviewer approves. A word that reads as
+    identifying only there becomes an item with its reason, the approval waits, nothing is saved."""
+    join_only_check(client, monkeypatch, "ExampleTool")
+    jid = upload(client, NOTE + "Tools include ExampleTool.\n").json()["job_id"]
+    url = f"/v1/jobs/{jid}"
+    asked = client.post(url + "/approve", json={"attestation": True})
+    body = problem(asked, 409, "download_check")
+    assert body["reasons"] == {"download_check": 1} and "1 word" in body["message"]
+    assert "ExampleTool" not in asked.text
+    job = client.get(url).json()
+    assert job["state"] == "NEEDS_REVIEW" and job["gate"] == "REVIEW"
+    unit = client.get(url + "/view").json()["units"][-1]
+    item, = unit["highlights_original"]
+    assert item["status"] == "review" and item["review_reason"] == "download_check"
+    assert unit["original"][item["start"]:item["end"]] == "ExampleTool" and "ExampleTool" not in unit["redacted"]
+    assert client.post(url + "/findings/" + item["finding_id"], json={"action": decision}).json()["gate"] == "PASS"
+    assert client.post(url + "/approve", json={"attestation": True}).status_code == 200
+    saved = client.post(url + "/export", json={"format": "txt"})
+    assert saved.status_code == 200 and ("ExampleTool" in saved.text) == (decision == "keep")
+    assert not any(value in saved.text for value in SEEDED)
+
+
+def test_r5_4_a_download_in_another_type_asks_about_new_words_too(client, monkeypatch):
+    """The check before approval writes the file's own type; another type is checked as it is
+    written and its new words come back as items, not as a stop with nothing to decide."""
+    jid = upload(client, NOTE + "Tools include ExampleTool.\n").json()["job_id"]
+    url = f"/v1/jobs/{jid}"
+    assert client.post(url + "/approve", json={"attestation": True}).status_code == 200
+    join_only_check(client, monkeypatch, "ExampleTool")
+    stopped = client.post(url + "/export", json={"format": "md"})
+    body = problem(stopped, 409, "export_blocked")
+    assert "highlighted" in body["message"] and "ExampleTool" not in stopped.text
+    unit = client.get(url + "/view").json()["units"][-1]
+    item, = unit["highlights_original"]
+    assert item["review_reason"] == "download_check"
+    client.post(url + "/findings/" + item["finding_id"], json={"action": "remove"})
+    assert client.post(url + "/approve", json={"attestation": True}).status_code == 200
+    assert client.post(url + "/export", json={"format": "md"}).status_code == 200
+
+
+def test_r5_4_approved_words_no_item_can_hold_do_not_loop(client, monkeypatch):
+    """A hit that runs over a decided item cannot be an item of its own; the words were approved,
+    so the approval and the download go ahead instead of stopping with nothing to decide."""
+    join_only_check(client, monkeypatch, "include ExampleTool")
+    jid = upload(client, NOTE + "Tools include ExampleTool.\n").json()["job_id"]
+    url = f"/v1/jobs/{jid}"
+    # The reviewer has already shown "ExampleTool" as written; "include" alone is no identifier.
+    view = client.get(url + "/view").json()["units"][-1]
+    start = view["original"].index("ExampleTool")
+    client.post(url + "/findings", json={"unit_id": view["unit_id"], "start": start,
+                                         "end": start + 11, "category": "ORGANIZATION"})
+    item, = client.get(url + "/view").json()["units"][-1]["highlights_original"]
+    client.post(url + "/findings/" + item["finding_id"], json={"action": "keep"})
+    assert client.post(url + "/approve", json={"attestation": True}).status_code == 200
+    assert client.post(url + "/export", json={"format": "txt"}).status_code == 200
+
+
+def test_r5_4_text_the_format_added_says_what_to_do(make_client):
+    client = make_client(writer=ReferenceWriter(leak="Call (419) 555-0182 with results.\n"))
+    jid = upload(client).json()["job_id"]
+    client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
+    body = problem(client.post(f"/v1/jobs/{jid}/export", json={"format": "md"}), 409, "export_blocked")
+    assert "not in the version you approved" in body["message"] and ".txt" in body["message"]
+
+
+def test_r5_4_error_during_verification_is_distinct_from_a_finding(client, monkeypatch):
+    def unavailable(*args):
+        raise RuntimeError("sensitive internal failure")
+
+    monkeypatch.setattr(client.app.state.service.engine, "rescan_export", unavailable)
+    url = "/v1/jobs/" + upload(client).json()["job_id"]
+    assert client.post(url + "/approve", json={"attestation": True}).status_code == 200
+    response = client.post(url + "/export", json={"format": "txt"})
+    body = problem(response, 409, "export_blocked")
+    assert "could not finish" in body["message"] and "sensitive" not in response.text
+    assert "content-disposition" not in response.headers
+    assert client.get(url).json()["state"] == "NEEDS_REVIEW"
 
 
 def test_r5_4_a_failed_rescan_after_a_download_also_returns_the_job_to_review(make_client):
-    client = make_client(writer=ReferenceWriter(leak="Call (419) 555-0182 with results.\n", leak_after=1))
+    # Approval writes the download once to check it (D-51), the first export a second time.
+    client = make_client(writer=ReferenceWriter(leak="Call (419) 555-0182 with results.\n", leak_after=2))
     jid = upload(client).json()["job_id"]
     client.post(f"/v1/jobs/{jid}/approve", json={"attestation": True})
     assert client.post(f"/v1/jobs/{jid}/export", json={"format": "md"}).status_code == 200
@@ -415,7 +522,7 @@ def test_invariant4_large_uploads_stay_in_memory(make_client, monkeypatch):
 
 
 def test_invariant8_messages_are_plain_and_make_no_compliance_claim():
-    from app.engine.service import PROBLEMS
+    from app.engine.problems import PROBLEMS
 
     banned = ("hipaa", "de-identified", "deidentified", "compliant", "token", "span", "finding", "detector",
               "gate", "engine", "json", "http", "phi", "exception")

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { categoryLabel, family, STATUS_WORDING } from "../labels.ts";
 import { segment } from "../text.ts";
@@ -12,8 +12,9 @@ interface Props {
 }
 
 /** One block of text with its items highlighted (R2.3, R2.4). Colour is never the only signal:
- * each item has a text label for hover and screen readers, and is reachable with the keyboard (R2.9). */
-export function Marked({ text, highlights, selected, onPick }: Props) {
+ * each item has a text label for hover and screen readers, and is reachable with the keyboard (R2.9).
+ * Drawn again only when its own props change (memo): its text, its items, the picked item. */
+export const Marked = memo(function Marked({ text, highlights, selected, onPick }: Props) {
   const marks = highlights.map((h) => ({ ...h, id: h.finding_id }));
   // An item whose status just changed (hidden, shown as written) flashes once, so the reviewer sees
   // which words their decision changed. The first render records the statuses without flashing.
@@ -63,4 +64,4 @@ export function Marked({ text, highlights, selected, onPick }: Props) {
       )}
     </>
   );
-}
+});

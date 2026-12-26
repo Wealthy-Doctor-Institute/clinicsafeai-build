@@ -3,7 +3,9 @@ name: installers
 # Production release of the clinic installers (spec R1.1, R1.4, R1.5; decisions D-34, D-39):
 # ClinicSafeAI-Setup-<v>.exe for Windows and ClinicSafeAI-<v>.dmg for macOS (Apple silicon), each
 # with the SHA-256-checked models inside. Nothing reaches a release unless, on both systems:
-#   1. lint, every Python test and the screen unit tests pass;
+#   1. lint, every Python test and the screen unit tests pass; on macOS a vault that an earlier
+#      version set up opens with its PIN on the machine's real Keychain (D-52,
+#      .github/scripts/mac_keychain_check.py);
 #   2. the accuracy release gate passes with the verified models (tests/test_release_gate.py:
 #      no identifier left visible in the reference and both held-out synthetic sets);
 #   3. the installer installs on a clean runner (Windows silently, macOS from the disk image);
@@ -12,9 +14,10 @@ name: installers
 #      approval to a download saved on disk (app/launcher/window_check.py: the one path a browser
 #      test cannot see); and every file type runs end to end with the models
 #      (app/ui/e2e/formats.mjs against the installed app, pictures and scanned pages included);
-#   5. every file is under 2 GB, so the release can hold it.
+#   5. every file is under 2 GiB, so the release can hold it (the Mac image is one file).
 # Run it from the Actions tab ("Run workflow") for artifacts, or push a tag v* (for example v1.3.0)
 # to also create a draft GitHub release with both installers, SHA256SUMS.txt and INSTALL.md.
+# delivery "page" does the same by hand and publishes it, tag and all, once both installers passed.
 # Synthetic data only; only the model fetch and the package installs use the network.
 
 on:
@@ -26,9 +29,9 @@ on:
         options: [both, macos, windows]
         default: both
       delivery:
-        description: "artifact (organization) or release (a personal account: its 500 MB artifact storage cannot hold an installer)"
+        description: "artifact (organization), release (a personal account: its 500 MB artifact storage cannot hold an installer) or page (a public repository: one finished release with both installers)"
         type: choice
-        options: [artifact, release]
+        options: [artifact, release, page]
         default: artifact
   push:
     tags: ["v*"]
@@ -88,10 +91,14 @@ jobs:
             echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
             "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
           else
-            brew install tesseract
-            echo "TESSERACT_HOME=$(brew --prefix)" >> "$GITHUB_ENV"
-            "$(brew --prefix)/bin/tesseract" --version
+            python scripts/mac_tesseract.py build/tesseract-macos      # the one that ships: built for macOS 11 (D-57)
+            echo "TESSERACT_HOME=build/tesseract-macos" >> "$GITHUB_ENV"
           fi
+
+      - name: The Mac lock-out of 2026-12-18 on a real Keychain (D-52)
+        if: runner.os == 'macOS'
+        timeout-minutes: 6
+        run: python .github/scripts/mac_keychain_check.py
 
       # 1. Code checks
       - name: Lint
@@ -101,6 +108,7 @@ jobs:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
           OPENMED_OFFLINE: "1"
+          DEID_TESSERACT: ${{ runner.os == 'macOS' && format('{0}/build/tesseract-macos/tesseract', github.workspace) || '' }}      # pictures are read by the program that ships
         run: python -m pytest -q
       - name: Review screen unit tests and build
         working-directory: app/ui
@@ -137,7 +145,7 @@ jobs:
         shell: bash
         run: for try in 1 2 3; do choco install innosetup -y --no-progress && break; [ "$try" = 3 ] && exit 1; echo "Chocolatey did not answer, trying again in 60 s"; sleep 60; done
       - name: Build the installer
-        run: python scripts/build_installer.py
+        run: python scripts/build_installer.py --split-windows
 
       - name: Install it silently and self-test the installed app (Windows)
         if: runner.os == 'Windows'
@@ -188,6 +196,7 @@ jobs:
         shell: bash
         env:
           E2E_APP: ${{ env.INSTALLED_APP }}
+          DEID_TESSERACT: ${{ runner.os == 'macOS' && format('{0}/build/tesseract-macos/tesseract', github.workspace) || '' }}      # for the check of the downloads; the app gets none (e2e/harness.mjs)
           E2E_MODELS: "1"
           PYTHON: python
         # Pictures and scanned pages are read by the text recognition inside the installed app:
@@ -195,11 +204,11 @@ jobs:
         run: node e2e/formats.mjs
 
       # 5. Sizes and upload
-      - name: Every file fits in a GitHub release (under 2 GB)
+      - name: Every file fits in a GitHub release (under 2 GiB)
         shell: bash
         run: |
           ls -l dist/installer/
-          python -c "import pathlib,sys; big=[p.name for p in pathlib.Path('dist/installer').iterdir() if p.stat().st_size > 2_000_000_000]; sys.exit('over 2 GB: ' + ', '.join(big) if big else 0)"
+          python -c "import pathlib,sys; big=[p.name for p in pathlib.Path('dist/installer').iterdir() if p.stat().st_size > 2_140_000_000]; sys.exit('too large for a release: ' + ', '.join(big) if big else 0)"
       - name: Upload the installer
         if: inputs.delivery != 'release'
         uses: actions/upload-artifact@v4
@@ -219,14 +228,21 @@ jobs:
           cp docs/install/INSTALL.md dist/installer/INSTALL.md
           sum="sha256sum"; command -v sha256sum >/dev/null || sum="shasum -a 256"   # Windows (Git Bash) and Linux; macOS
           (cd dist/installer && $sum ClinicSafeAI-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-            --title "ClinicSafeAI ${version} for ${RUNNER_OS} (build ${GITHUB_RUN_NUMBER})" \
-            --notes "Built and tested by run ${GITHUB_RUN_ID} from ${GITHUB_SHA}." dist/installer/*
+          # Seen on 2026-12-20: after 49 minutes of build and tests this call was refused ("Resource not
+          # accessible by integration") and the installer was lost; the branch of the run had been
+          # pushed to during the build. A draft that names no commit is then made instead: its notes
+          # still say which commit it was built from, and scripts/publish_installers.py reads them.
+          draft() {
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft "$@" \
+              --title "ClinicSafeAI ${version} for ${RUNNER_OS} (build ${GITHUB_RUN_NUMBER})" \
+              --notes "Built and tested by run ${GITHUB_RUN_ID} from ${GITHUB_SHA}." dist/installer/*
+          }
+          draft --target "$GITHUB_SHA" || { echo "::warning::The draft could not point at ${GITHUB_SHA}; making it without a commit."; draft; }
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size)"'
 
   release:
-    name: draft release
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: ${{ inputs.delivery == 'page' && 'release page' || 'draft release' }}
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.delivery == 'page'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -236,24 +252,31 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: installers
-      - name: The tag matches the app version
+      - name: The tag matches the app version, and both installers are there
+        env:
+          BY_HAND: ${{ inputs.delivery == 'page' }}
         run: |
           version=$(python3 -c "import re; print(re.search(r'__version__ = \"([^\"]+)\"', open('deid/__init__.py').read()).group(1))")
-          test "v${version}" = "${GITHUB_REF_NAME}" || { echo "::error::tag ${GITHUB_REF_NAME} but app version ${version}"; exit 1; }
+          if [ "$BY_HAND" != "true" ] && [ "v${version}" != "${GITHUB_REF_NAME}" ]; then echo "::error::tag ${GITHUB_REF_NAME} but app version ${version}"; exit 1; fi
+          echo "TAG=v${version}" >> "$GITHUB_ENV"
           ls installers/ClinicSafeAI-installer-Windows/*.exe installers/ClinicSafeAI-installer-macOS/*.dmg
       - name: Checksums, install guide and release notes
         run: |
           mkdir -p release
-          cp installers/*/* release/
+          mv installers/*/* release/          # 4 GB: a second copy would not fit on every machine
           cp docs/install/INSTALL.md release/INSTALL.md
           (cd release && sha256sum ClinicSafeAI-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          notes="docs/release/${GITHUB_REF_NAME}.md"
+          notes="docs/release/${TAG}.md"
           test -f "$notes" || { echo "::error::missing release notes $notes"; exit 1; }
           cp "$notes" release-notes.md
-      - name: Create the draft release with every file
+      - name: Create the draft release with every file (published in one step when asked for by hand)
         env:
           GH_TOKEN: ${{ github.token }}
+          BY_HAND: ${{ inputs.delivery == 'page' }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft \
-            --title "ClinicSafeAI ${GITHUB_REF_NAME}" --notes-file release-notes.md release/*
-          gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name'
+          # A draft first: people see the page only when every file is on it.
+          target=(); if [ "$BY_HAND" = "true" ]; then target=(--target "$GITHUB_SHA"); fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft "${target[@]}" \
+            --title "ClinicSafeAI ${TAG}" --notes-file release-notes.md release/*
+          if [ "$BY_HAND" = "true" ]; then gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest; fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets,isDraft --jq '.isDraft, .assets[].name'

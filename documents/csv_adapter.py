@@ -9,46 +9,14 @@ import io
 import re
 
 from contracts import CanonicalDocument, Locator
+from contracts.tables import column_categories
+from contracts.tables import header_category as _header_category
 
 from ._text import decode
 from .inventory import BINARY_CONTENT, UNREADABLE_ENCODING, Inventory
 
 # Normalized header (letters and digits only, lower case) -> category.
-_HEADER_CATEGORIES = {
-    "PATIENT": ("name", "patientname", "patient", "fullname", "firstname", "lastname", "surname", "givenname",
-                "middlename", "maidenname", "patientfirstname", "patientlastname"),
-    "DOCTOR": ("doctor", "physician", "provider", "providername", "attending", "referringphysician",
-               "referringprovider", "pcp"),
-    "PERSON": ("contact", "contactname", "emergencycontact", "guarantor", "nextofkin", "spouse"),
-    "MRN": ("mrn", "medicalrecordnumber", "medicalrecordno", "chartnumber", "chartid", "patientid", "patientref",
-            "patientreference", "patientnumber", "patientno", "patientnum", "ptid", "ptref", "personid"),
-    "DATE": ("dob", "dateofbirth", "birthdate", "birthday", "date", "visitdate", "admitdate", "admissiondate",
-             "dischargedate", "servicedate", "dateofservice", "dos", "appointmentdate", "encounterdate",
-             "dateofdeath", "dod", "collectiondate", "proceduredate"),
-    "PHONE": ("phone", "phonenumber", "telephone", "tel", "mobile", "mobilephone", "cell", "cellphone",
-              "homephone", "workphone"),
-    "FAX": ("fax", "faxnumber"),
-    "EMAIL": ("email", "emailaddress"),
-    "STREET": ("address", "streetaddress", "street", "address1", "address2", "addressline1", "addressline2",
-               "homeaddress", "mailingaddress"),
-    "CITY": ("city", "town"),
-    "ZIP": ("zip", "zipcode", "postalcode", "postcode"),
-    # Ages: the AGE rule keeps 89 and under and writes "90+" above. "aging_bucket" is not an age.
-    "AGE": ("age", "patientage", "ptage", "memberage", "ageyears", "ageinyears", "ageyrs", "currentage",
-            "ageatvisit", "ageatservice", "ageatadmission", "ageatencounter", "ageatdeath"),
-    "HEALTH_PLAN": ("memberid", "membernumber", "subscriberid", "policynumber", "insuranceid", "healthplanid",
-                    "beneficiaryid", "groupnumber"),
-    "SSN": ("ssn", "socialsecuritynumber", "socialsecurity"),
-    "ACCOUNT": ("account", "accountnumber", "acct", "accountno", "billingaccount"),
-    "LICENSE": ("license", "licensenumber", "driverslicense", "npi", "dea"),
-    "ID": ("encounterid", "visitid", "claimid", "claimnumber", "accessionnumber", "specimenid", "orderid"),
-    "USERNAME": ("username", "userid", "login"),
-    "URL": ("url", "website"),
-    "IP": ("ip", "ipaddress"),
-    "DEVICE": ("deviceid", "serialnumber", "deviceserial"),
-    "VEHICLE": ("vin", "licenseplate", "plate"),
-}
-_BY_HEADER = {header: category for category, headers in _HEADER_CATEGORIES.items() for header in headers}
+# The header vocabulary is shared with the engine (contracts.tables, contract 0.7.0).
 # The most cells one CSV file may have. Every cell becomes a unit that is detected, reviewed and
 # checked again in the download; a larger export is split into smaller files first (D-31).
 MAX_CELLS = 1_000_000
@@ -58,7 +26,7 @@ _DELIMITERS = ",;\t|"
 
 
 def header_category(header: str) -> str | None:
-    return _BY_HEADER.get(re.sub(r"[^a-z0-9]", "", header.casefold()))
+    return _header_category(header)
 
 
 def _delimiter(text: str) -> str:
@@ -93,7 +61,12 @@ class CsvAdapter:
         except csv.Error:
             inv.block("The rows and columns of this file could not be read.")
             return inv.document()
-        categories = [header_category(cell) for cell in rows[0]] if rows else []
+        # One decision per column, from its header, the other headers and its values (contract 0.10.0):
+        # "Name" over a drug list is no person; "fname" or "emergencyContactName" always is.
+        width = max((len(row) for row in rows), default=0)
+        found = column_categories(rows[0], {c: [row[c] for row in rows[1:] if c < len(row)] for c in range(width)}) \
+            if rows else {}
+        categories = [found.get(c) for c in range(len(rows[0]))] if rows else []
         for r, row in enumerate(rows):
             for c, cell in enumerate(row):
                 category = categories[c] if r > 0 and c < len(categories) else None

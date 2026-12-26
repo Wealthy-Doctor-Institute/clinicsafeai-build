@@ -19,7 +19,8 @@ from PIL import ExifTags, Image
 
 from contracts import CanonicalDocument, Locator, Page
 
-from . import ocr, pages
+from . import ocr, pages, picture_checks
+from ._side_by_side import side_by_side
 from .inventory import (
     NEEDS_OCR, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE, Inventory, pictures_not_read_clearly,
     pictures_without_text,
@@ -79,18 +80,20 @@ class ImageAdapter:
             inv.block(NEEDS_OCR)
             return
         unclear, textless = [], []
-        for number, frame in enumerate(pages.picture_frames(picture), start=1):
-            inv.pages.append(Page(number, float(frame.width), float(frame.height),
-                                  ((0.0, 0.0, float(frame.width), float(frame.height)),)))
-            try:
-                words = ocr.read_words(frame)
-            except ocr.OcrUnavailable:
+        many = getattr(picture, "n_frames", 1) > 1
+        for (number, frame), (words, found) in side_by_side(self._look, enumerate(pages.picture_frames(picture), start=1)):
+            if words is None:
                 inv.units.clear()
                 inv.block(NEEDS_OCR)
                 return
             readings, dropped = ocr.blocks(words)
             for r in sorted(readings, key=lambda r: (r.box[1], r.box[0])):
                 inv.add(r.text, Locator("picture", page=number, bbox=r.box), char_boxes=tuple(r.char_boxes))
+            marks = self._marks(found, number, inv)
+            if marks:
+                inv.warn(picture_checks.warning(number if many else None, [kind for kind, _ in marks]))
+            inv.pages.append(Page(number, float(frame.width), float(frame.height),
+                                  ((0.0, 0.0, float(frame.width), float(frame.height)),), (), marks))
             if dropped:
                 unclear.append(number)
             if not readings:
@@ -99,6 +102,31 @@ class ImageAdapter:
             inv.warn(pictures_without_text(textless))
         if unclear:
             inv.warn(pictures_not_read_clearly(unclear))
+
+    @staticmethod
+    def _look(page: tuple[int, Image.Image]) -> tuple[list | None, list]:
+        """The words of one picture (None when it could not be read), and the faces and codes in it.
+        Runs on a thread of its own, several pictures side by side (D-58)."""
+        _, frame = page
+        try:
+            words = ocr.read_words(frame)
+        except ocr.OcrUnavailable:
+            return None, []
+        try:
+            return words, picture_checks.find_marks(frame) if picture_checks.available() else []
+        except Exception:                      # fail closed: the picture is painted over in any case
+            return words, []
+
+    @staticmethod
+    def _marks(found: list, number: int, inv: Inventory) -> tuple:
+        """Faces and codes in the picture (contract 0.9.0, D-47); a code's content is a hidden unit."""
+        out = []
+        for mark in found:
+            box = tuple(round(v, 2) for v in mark.box)
+            out.append((mark.kind, box))
+            if mark.text:
+                inv.add(mark.text, Locator("picture", page=number, bbox=box, field="barcode"), hidden=True)
+        return tuple(out)
 
     @staticmethod
     def _metadata(picture: Image.Image, inv: Inventory) -> None:

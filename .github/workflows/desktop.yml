@@ -9,6 +9,11 @@ on:
   push:
     branches: [main, "feat/**"]
   workflow_dispatch:
+    inputs:
+      upload_zip:
+        description: "Store extra launcher ZIPs in Actions storage for 7 days (installers are distributed via Releases)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,7 +50,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pip install -r requirements-dev.txt "$(grep '^zstandard==' requirements-build.txt)"
+        shell: bash
       - name: Text recognition for pictures and scanned pages (Tesseract 5; D-32, D-40)
         shell: bash
         run: |
@@ -54,9 +60,8 @@ jobs:
             echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
             "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
           else
-            brew install tesseract
-            echo "TESSERACT_HOME=$(brew --prefix)" >> "$GITHUB_ENV"
-            "$(brew --prefix)/bin/tesseract" --version
+            python scripts/mac_tesseract.py build/tesseract-macos      # the one that ships: built for macOS 11 (D-57)
+            echo "TESSERACT_HOME=build/tesseract-macos" >> "$GITHUB_ENV"
           fi
       - name: Operating system key store (Credential Manager or Keychain)
         shell: bash
@@ -70,6 +75,10 @@ jobs:
           store.delete("ci-probe")
           print("key store ok:", type(store).__name__)
           EOF
+      - name: The Mac lock-out of 2026-12-18 on a real Keychain (D-52)
+        if: runner.os == 'macOS'
+        timeout-minutes: 6
+        run: python .github/scripts/mac_keychain_check.py
       - name: Disk encryption probe (reported, not required on build machines)
         shell: bash
         run: python -c "from app.engine import disk, launch; print(disk.check(launch.vault_path()))"
@@ -87,6 +96,8 @@ jobs:
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
       - name: Browser tests, rules only (every screen feature, every file type)
         working-directory: app/ui
+        env:
+          DEID_TESSERACT: ${{ runner.os == 'macOS' && format('{0}/build/tesseract-macos/tesseract', github.workspace) || '' }}
         run: npm run e2e
 
   launcher:
@@ -121,9 +132,8 @@ jobs:
             echo "TESSERACT_HOME=C:/Program Files/Tesseract-OCR" >> "$GITHUB_ENV"
             "C:/Program Files/Tesseract-OCR/tesseract.exe" --version
           else
-            brew install tesseract
-            echo "TESSERACT_HOME=$(brew --prefix)" >> "$GITHUB_ENV"
-            "$(brew --prefix)/bin/tesseract" --version
+            python scripts/mac_tesseract.py build/tesseract-macos      # the one that ships: built for macOS 11 (D-57)
+            echo "TESSERACT_HOME=build/tesseract-macos" >> "$GITHUB_ENV"
           fi
       - name: Review screen build
         working-directory: app/ui
@@ -215,8 +225,8 @@ jobs:
           DEID_DEV_MEMORY_KEYSTORE: "1"
         run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-native" -- --self-test-window --rules-only
       - name: Upload the app with its models (ready to unzip and start)
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_zip
         uses: actions/upload-artifact@v4
-        continue-on-error: true
         with:
           name: ClinicSafeAI-${{ runner.os }}
           path: dist/ClinicSafeAI-*.zip

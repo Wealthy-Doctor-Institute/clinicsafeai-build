@@ -36,12 +36,16 @@ def load_benchmark(engine_version: str, directory: Path | str | None = None) -> 
     path = folder / f"{engine_version}.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        unfamiliar = data.get("unfamiliar")       # notes by an author who had not seen the rules (D-60)
         return {
             "dataset": str(data["dataset"]),
             "strict_recall": float(data["strict_recall"]),
             "precision": float(data["precision"]),
             "per_category": {str(k): float(v) for k, v in data["per_category"].items()},
             "source_file": f"benchmark/{engine_version}.json",
+            **({"unfamiliar": {"dataset": str(unfamiliar["dataset"]),
+                               **{k: float(unfamiliar[k]) for k in ("hidden", "held", "visible", "precision")}}}
+               if unfamiliar else {}),
         }
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {"dataset": f"No benchmark file for engine {engine_version}", "strict_recall": 0.0,
@@ -58,7 +62,9 @@ def _action(category: str, status: str) -> str:
 
 def build_report(doc: CanonicalDocument, result: DocumentResult, *, processed_at: str, approved_at: str | None,
                  reviewer: str | None, attestation: bool, threshold: float, benchmark: dict,
-                 variant: str = "summary", replacements: dict[str, str] | None = None) -> dict:
+                 variant: str = "summary", replacements: dict[str, str] | None = None, joined: int = 0) -> dict:
+    """Report data (R6). `joined` (contract 0.13.0, D-54): how many of the file's names were matched
+    to a person an earlier file named; the report then lists the rule "names_joined_across_files"."""
     if variant not in ("summary", "detailed"):
         raise ValueError("variant must be summary or detailed")
     approved = bool(attestation and approved_at)
@@ -90,6 +96,8 @@ def build_report(doc: CanonicalDocument, result: DocumentResult, *, processed_at
     replaced = {f.category for f in result.findings if f.status in _REPLACED}
     rules = [rule for rule, cats in (("dates_to_year", {"DATE"}), ("age_over_89", {"AGE"}),
                                      ("zip3_restricted_000", {"ZIP"})) if replaced & cats]
+    if joined > 0:
+        rules.append("names_joined_across_files")
 
     added = sum(f.status == "added_by_user" for f in result.findings)
     removed = sum(f.status == "removed_by_user" for f in result.findings)

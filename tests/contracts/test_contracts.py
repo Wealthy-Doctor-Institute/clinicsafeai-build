@@ -171,7 +171,8 @@ def test_r7_vault_states_errors_and_protocol():
     with pytest.raises(ValueError):
         VaultError("something_else")
     assert VAULT_ERROR_CODES == {"vault_not_set_up", "vault_exists", "vault_locked", "wrong_pin", "pin_locked",
-                                 "recovery_failed", "invalid_pin", "invalid_retention", "invalid_token"}
+                                 "recovery_failed", "recovery_locked", "invalid_pin", "invalid_retention",
+                                 "invalid_token", "recovery_needed", "vault_other_version", "key_store_unavailable"}
     assert not isinstance(object(), VaultAccess)
     names = {"state", "setup", "unlock", "lock", "check_pin", "change_pin", "recover", "retention_days",
              "set_retention_days", "delete_patient", "purge_if_due"}
@@ -215,7 +216,7 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.5.0"   # 0.5.0: the two lines joined (D-40)
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.15.0"   # 0.15.0: unfamiliar notes in the report (D-60)
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
@@ -318,3 +319,140 @@ def test_preferences_are_validated_and_completed():
                 {"history_retention_days": True}, {"clipboard_warning": "no"}, {"theme": "dark"}):
         with pytest.raises(ValueError):
             contracts.validate_preferences(bad)
+
+
+def test_contract_0_6_0_changes():
+    """D-44: the wait after five wrong PINs on the status, the count of codes a page download
+    cannot show, the recovery wait, and an upper limit for the retention period."""
+    assert _api()["components"]["schemas"]["RetentionDays"]["maximum"] == 3650
+    schemas = _api()["components"]["schemas"]
+    assert schemas["VaultStatus"]["properties"]["pin_wait_seconds"]["type"] == "integer"
+    assert "pin_wait_seconds" not in schemas["VaultStatus"]["required"]
+    assert schemas["Job"]["properties"]["page_codes_short"]["type"] == "integer"
+    assert "page_codes_short" not in schemas["Job"]["required"]
+    from contracts import VAULT_ERROR_STATUS
+    assert VAULT_ERROR_STATUS["recovery_locked"] == 423
+
+
+def test_contract_0_7_0_changes():
+    """D-45: the shared table vocabulary, shapes apart from pictures, table cells on PDF pages."""
+    from contracts import CanonicalDocument, ContentUnit, Locator, Page
+    from contracts.tables import clinical_header, find_header_row, header_category, key_value_table, measure_like
+    assert header_category("Patient name") == "PATIENT" and header_category("Ordering physician") == "DOCTOR"
+    assert clinical_header("BP") and measure_like("128/82") and not measure_like("4482913")
+    assert find_header_row({0: {0: "Labs"}, 1: {0: "MRN", 1: "Result"}, 2: {0: "4482913", 1: "18"}}) == 1
+    assert key_value_table({0: {0: "MRN", 1: "4482913"}, 1: {0: "Weight", 1: "71 kg"}})
+    doc = CanonicalDocument("job-c", "pdf", "0" * 64,
+                            [ContentUnit("u1", "Dose", Locator("page_block", page=1, bbox=(1, 1, 2, 2), table=0, row=0, col=1))],
+                            pages=[Page(1, 612, 792, pictures=((1, 1, 5, 5),), drawings=((10, 10, 40, 40),))])
+    assert doc.validate() == []
+    again = CanonicalDocument.from_dict(doc.to_dict())
+    assert again.pages[0].drawings == ((10, 10, 40, 40),) and again.units[0].locator.table == 0
+
+
+def test_contract_0_8_0_changes():
+    """D-46: editing in the document's own layout, and files checked in the background."""
+    from contracts import CATEGORIES, TOKENIZED_CATEGORIES, Cancelled, JobState, WordingRefused, can_transition
+    assert CATEGORIES["WORDING"] is None and "WORDING" not in TOKENIZED_CATEGORIES
+    assert can_transition(JobState.DRAFT, JobState.PROCESSING) and can_transition(JobState.PROCESSING, JobState.DETECTED)
+    assert not can_transition(JobState.PROCESSING, JobState.APPROVED)
+    assert WordingRefused("PATIENT").category == "PATIENT" and issubclass(Cancelled, Exception)
+    api = _api()
+    schemas, paths = api["components"]["schemas"], api["paths"]
+    assert "PROCESSING" in schemas["JobState"]["enum"] and "progress" in schemas["Job"]["properties"]
+    actions = paths["/jobs/{job_id}/findings/{finding_id}"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert {"reopen", "retype"} <= set(actions["properties"]["action"]["enum"])
+    add = paths["/jobs/{job_id}/findings"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert add["required"] == ["category"] and {"page", "box"} <= set(add["properties"])
+    assert "/jobs/{job_id}/edits" in paths
+    versions = [p for p in paths["/jobs/{job_id}/pages/{page}"]["parameters"] if p["name"] == "version"][0]
+    assert "download" in versions["schema"]["enum"]
+    assert any(p["name"] == "wait" for p in paths["/jobs"]["post"]["parameters"])
+
+
+def test_contract_0_9_0_changes():
+    """D-47: picture checks, table risk, the clinic's word lists."""
+    from contracts import MARK_KINDS, CanonicalDocument, ContentUnit, Locator, Page
+    assert MARK_KINDS == ("face", "barcode", "qr")
+    doc = CanonicalDocument("job-m", "pdf", "0" * 64, [ContentUnit("u1", "x", Locator("page_block", page=1))],
+                            pages=[Page(1, 612, 792, marks=(("face", (1, 2, 30, 40)),))])
+    assert CanonicalDocument.from_dict(doc.to_dict()).pages[0].marks == (("face", (1, 2, 30, 40)),)
+    api = _api()
+    schemas, paths = api["components"]["schemas"], api["paths"]
+    assert "marks" in schemas["PageView"]["properties"]
+    assert set(schemas["TableRisk"]["required"]) >= {"applies", "k", "rows", "at_risk", "suggestions"}
+    assert {"get", "post"} <= set(paths["/jobs/{job_id}/risk"]) and {"get", "put"} <= set(paths["/wordlists"])
+    assert paths["/wordlists"]["get"]["x-contains-phi"] is True
+
+
+
+def test_contract_0_10_0_changes():
+    """D-49, D-50: labels in any writing; column decisions from the whole table; limits from security testing."""
+    from contracts.tables import (column_categories, field_category, field_label_before, header_category, header_words,
+                                  name_shaped, names_in_any_case)
+    assert header_words("emergencyContactName") == ["emergency", "contact", "name"]
+    assert header_category("pt_first_nm") == "PATIENT" and header_category("contact[0]/name/given[0]") == "PERSON"
+    assert field_category("Name") == ("PATIENT", False) and field_category("Drug name") == (None, False)
+    assert column_categories(["Name", "Dose", "Route"], {0: ["metformin"]}) == {0: None, 1: None, 2: None}
+    assert column_categories(["Name", "MRN"], {0: ["will walker", "grace bell"]})[0] == "PATIENT"
+    assert name_shaped("MAY STONE") and not name_shaped("breast cancer") and names_in_any_case(["will walker", "may case"])
+    assert field_label_before("Emergency contact: ") == "PERSON"
+    paths = _api()["paths"]
+    assert "413" in paths["/jobs/{job_id}/pages/{page}"]["get"]["responses"]
+    assert "413" in paths["/restore"]["post"]["responses"]
+
+
+def test_contract_0_11_0_changes():
+    """D-52: a vault whose key is not on this computer has its own code and a mark on the status, so
+    the lock screen can offer the recovery passphrase; so have a vault from another version of the
+    app and a key store that does not answer."""
+    from contracts import VAULT_ERROR_STATUS, VaultAccess, VaultError
+    assert VAULT_ERROR_STATUS["recovery_needed"] == 409
+    assert VAULT_ERROR_STATUS["vault_other_version"] == 409
+    assert VAULT_ERROR_STATUS["key_store_unavailable"] == 503
+    assert str(VaultError("recovery_needed")) == "recovery_needed"
+    assert "recovery_needed" in (VaultAccess.unlock.__doc__ or "")
+    api = _api()
+    status = api["components"]["schemas"]["VaultStatus"]
+    assert status["properties"]["recovery_needed"]["type"] == "boolean"
+    assert "recovery_needed" not in status["required"]                   # present only when it is true
+    paths = api["paths"]
+    assert {"409", "503"} <= set(paths["/vault/unlock"]["post"]["responses"])
+    assert {"409", "423", "503"} <= set(paths["/vault/recover"]["post"]["responses"])
+    assert "503" in paths["/vault/setup"]["post"]["responses"] and "503" in paths["/vault/pin"]["post"]["responses"]
+
+
+# -- contract 0.12.0: one decision per distinct value, remembered decisions (D-53) --
+def test_d53_finding_carries_a_group_that_defaults_to_none():
+    f = Finding("f1", "u0001", 0, 6, "PERSON", 0.5, ["rules"], "review", "[PERSON]")
+    assert f.group is None and f.group_size == 1
+    g = Finding("f2", "u0002", 0, 6, "PERSON", 0.5, ["rules"], "review", "[PERSON]", group="g1", group_size=10)
+    assert (g.group, g.group_size) == ("g1", 10)
+
+
+def test_d53_apply_decision_takes_a_scope_with_one_as_the_default():
+    import inspect
+    from contracts.interfaces import PrivacyEngine
+    scope = inspect.signature(PrivacyEngine.apply_decision).parameters["scope"]
+    assert scope.default == "one"
+
+
+def test_d53_openapi_decision_scope_and_remember():
+    body = _api()["paths"]["/jobs/{job_id}/findings/{finding_id}"]["post"]
+    props = body["requestBody"]["content"]["application/json"]["schema"]["properties"]
+    assert props["scope"]["enum"] == ["one", "same"] and props["scope"]["default"] == "one"
+    assert props["remember"]["type"] == "boolean" and props["remember"]["default"] is False
+    assert "409" in body["responses"]
+    highlight = _api()["components"]["schemas"]["Highlight"]["properties"]
+    assert {"group", "group_size", "ordinary_word"} <= set(highlight)
+    remembered = _api()["components"]["schemas"]["WordLists"]["properties"]["remembered"]
+    assert remembered["items"]["properties"]["action"]["enum"] == ["replace", "keep"]
+    assert "remembered" not in _api()["components"]["schemas"]["WordLists"]["required"]   # optional: older callers work
+
+
+# -- contract 0.13.0: one record per person (D-54) --
+def test_d54_the_report_may_say_that_names_were_joined_across_files():
+    import json
+    from pathlib import Path
+    schema = json.loads((Path(contracts.__file__).parent / "schemas" / "report.schema.json").read_text())
+    assert "names_joined_across_files" in schema["properties"]["rules_applied"]["items"]["enum"]

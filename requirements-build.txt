@@ -2,7 +2,12 @@
 # Not needed to run or test the engine.
 -r requirements.txt
 pyinstaller==6.22.3
+# setuptools in the build environment: 78.1.0 had a path traversal (PYSEC-2025-49) and two later
+# advisories (dependency scan of 2026-12-10, D-50).
+setuptools==84.1.0
 pyinstaller-hooks-contrib==2026.9
+# Opens the pinned packages of the Mac app's text recognition (scripts/mac_tesseract.py, D-57); not in the app.
+zstandard==0.26.0
 # The app window (app/launcher/native.py, D-35): pywebview with the system web view. WebView2 through
 # pythonnet on Windows, WKWebView through PyObjC on macOS. No telemetry; no network use of its own.
 pywebview==6.2.1

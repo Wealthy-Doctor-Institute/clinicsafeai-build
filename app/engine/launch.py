@@ -55,6 +55,7 @@ _SETUP_ERRORS = {
     "vault_exists": "A vault already exists on this computer. Nothing was changed.",
     "invalid_pin": "The PIN needs 6 to 64 characters. Nothing was set up.",
     "invalid_retention": "Please enter a whole number of days, 1 or more. Nothing was set up.",
+    "key_store_unavailable": "This computer's key store did not answer. Nothing was set up. Please try again.",
 }
 
 

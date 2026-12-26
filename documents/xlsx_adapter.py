@@ -25,11 +25,18 @@ from datetime import datetime, timedelta
 from xml.etree import ElementTree as ET
 
 from contracts import CanonicalDocument, Locator
+from contracts.tables import column_categories, column_texts, find_header_row
 
-from .csv_adapter import MAX_CELLS, TOO_MANY_CELLS, header_category
+from .csv_adapter import MAX_CELLS, TOO_MANY_CELLS
 from .image_adapter import READABLE_PICTURES, read_embedded_picture
 from .inventory import (
-    EMBEDDED_OBJECT, IMAGES_NOT_INCLUDED, MACROS, PICTURE_WORDS_UNCLEAR, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE,
+    EMBEDDED_OBJECT,
+    IMAGES_NOT_INCLUDED,
+    MACROS,
+    PICTURE_WORDS_UNCLEAR,
+    TOO_LARGE,
+    UNKNOWN_PART,
+    UNREADABLE_FILE,
     Inventory,
 )
 
@@ -266,9 +273,18 @@ class _Workbook:
             raise _TooManyCells
         if cells:
             first = min(r for r, _, _ in cells)
-            header = {col: header_category(text) for r, col, text in cells if r == first}
+            # The header is the first row that reads as one; a title row may be above it (D-45).
+            rows: dict[int, dict[int, str]] = {}
+            for r, col, text in cells:
+                rows.setdefault(r, {})[col] = text
+            found = find_header_row(rows)
+            top = found if found is not None else first
+            names = rows.get(top, {})
+            below = column_texts(rows, top)
+            found = column_categories([names.get(c, "") for c in range(len(below))], below)   # contract 0.10.0
+            header = {col: found.get(col) for col in names}
             for r, col, text in sorted(cells):
-                category = header.get(col) if r != first else None
+                category = header.get(col) if r > top else None
                 self.inv.add(text, Locator("xlsx_cell", table=index, row=r - first, col=col), category=category)
         for e in root:
             if _local(e.tag) != "sheetData":

@@ -33,8 +33,9 @@ const EXPECT = {
   "note_scan.pdf": { state: "review", format: "pdf" },
   "note_label.pdf": { state: "review", format: "pdf" },
   "note_scan_text_layer.pdf": { state: "review", format: "pdf", warning: true },
-  // Text drawn as shapes, with no words to read: its page comes back blank.
-  "note_outlined.pdf": { state: "review", format: "pdf", warning: true, blank: true },
+  // Text drawn as shapes, with no words to read: nothing to check or share, so it is refused when it
+  // is added, with the reason, and no task is made (QA-026).
+  "note_outlined.pdf": { state: "refused", says: "No text could be read in this file" },
   "scan.png": { state: "review", format: "png" },
   "scan.jpg": { state: "review", format: "jpg", hidden: true },
   "referral_letter.txt": { state: "review", format: "txt" },
@@ -57,7 +58,6 @@ const results = [];
 try {
   await page.goto(`http://127.0.0.1:${hello.port}/#token=${hello.token}`);
   await setUpVault(page);
-  let reminderSeen = false;
 
   for (const name of files) {
     console.log(`checking ${name}`);                 // the log names the file a failure is in
@@ -65,14 +65,27 @@ try {
     await page.locator("aside.sidebar").getByRole("button", { name: "New file" }).click();
     await page.getByText("Drop a file here").waitFor();
     await page.setInputFiles("input[type=file]", join(dir, name));
+    if (expect.state === "refused") {
+      await page.locator(".banner.stop", { hasText: expect.says }).waitFor();
+      assert.equal(await page.locator(".review").count(), 0, `${name}: not opened`);
+      await shot(page, name.replace(/\W/g, "_"));
+      results.push(`${name}: refused with the reason, as expected`);
+      continue;
+    }
     const badge = page.locator(".review .badge");
-    await badge.waitFor();
+    // Processing runs in the background. Allow the same time as a download on a busy installer runner.
+    await badge.waitFor({ timeout: 120_000 }).catch(async (e) => {
+      const status = await page.locator(".banner, .progress-card, .loading").allInnerTexts();
+      throw new Error(`${name}: review did not open: ${JSON.stringify({ status, errors })}`, { cause: e });
+    });
     await page.waitForFunction(() => document.querySelector(".review .badge")?.textContent !== "");
 
     if (expect.state === "blocked") {
       await badge.getByText("Can't be shared yet").waitFor();
-      await page.getByText("This file can't be shared yet.").waitFor();
+      await page.locator(".side .banner.stop").getByText(/could not be read|can hold macros|macros/).first().waitFor();       // why
+      await page.locator(".side .banner.stop").getByText(/^Remove (it|them) from the file, save it and add it again\.$/).waitFor();   // and what to do
       assert.equal(await page.getByRole("button", { name: "Approve", exact: true }).count(), 0, `${name}: no approve`);
+      await page.locator(".topbar").getByRole("button", { name: "Report", exact: true }).click();
       const [pdf] = await Promise.all([page.waitForEvent("download"),
         page.getByRole("button", { name: "Download report (PDF)" }).click()]);
       assert.ok(readFileSync(await pdf.path()).toString("latin1").includes("Can't be shared yet"), `${name}: report says blocked`);
@@ -82,11 +95,15 @@ try {
     }
 
     if (expect.warning) await page.locator(".banner.warn").waitFor();
+    // A PDF or a picture opens on its pages (D-46); the text marking below reads the Text layout.
+    const textLayout = page.getByRole("group", { name: "Layout" }).getByRole("button", { name: "Text", exact: true });
+    if (await textLayout.count()) await textLayout.click();
     if (expect.hidden) {
-      const toggle = page.getByRole("button", { name: /hidden content \(\d+\)/ });
+      const toggle = page.getByRole("button", { name: /^Hidden content \(\d+\)$/ });
       await toggle.waitFor();
       await toggle.click();
       await page.locator(".hidden-section .row").first().waitFor();
+      await page.locator(".hidden-section").getByText("Left out of the download").waitFor();
     }
     await removeAllReviewItems(page);
     // The physician reads the version to share and marks anything still there (R2.7). With rules
@@ -100,11 +117,8 @@ try {
     await shot(page, name.replace(/\W/g, "_"));
     await page.locator(".review .badge").getByText("Ready to share").waitFor({ timeout: 10_000 });
     await approve(page);
-    if (!reminderSeen) {
-      await page.getByRole("button", { name: "I understand" }).click();
-      reminderSeen = true;
-    }
-    const select = page.locator(".card", { hasText: "Share with your AI service" }).locator("select");
+    await page.getByRole("button", { name: "I understand" }).click();   // QA-024: for each approved file
+    const select = page.getByLabel("Download format");
     assert.equal(await select.inputValue(), expect.format, `${name}: its own type is offered first`);
     await select.selectOption(expect.format);
     const [download] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }).catch(async (e) => {

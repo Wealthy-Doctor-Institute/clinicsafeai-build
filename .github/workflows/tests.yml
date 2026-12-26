@@ -29,7 +29,8 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements*.txt
-      - run: python -m pip install -r requirements-dev.txt
+      # The native save bridge tests import the same platform webview used by the launcher.
+      - run: python -m pip install -r requirements-dev.txt -r requirements-build.txt
       - name: Text recognition for pictures and scanned pages (Tesseract 5; D-32, D-40)
         shell: bash
         run: |

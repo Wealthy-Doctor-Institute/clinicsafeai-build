@@ -2,8 +2,9 @@
 
 pywebview shows the review screen in the system's own web view: WebView2 (Microsoft Edge) on
 Windows, WKWebView on macOS. The window opens at once with a start-up page, the engine starts in
-the background (disk check, key store, models), then the window loads the screen from
-http://127.0.0.1:<port> with the per-launch token. Closing the window stops the engine and locks
+the background (disk check, key store), then the window loads the screen from
+http://127.0.0.1:<port> with the per-launch token while the models are still being checked and loaded
+(D-58); if a model cannot be verified, the screen gives way to the reason. Closing the window stops the engine and locks
 the vault, as the Tk launcher did.
 
 Nothing changes for privacy: the screen is the same page served by the same engine; the web view
@@ -195,6 +196,11 @@ def _set_status(window, text: str, stopped: bool = False) -> None:
                  + ("document.getElementById('card').className = 'card stop';" if stopped else ""))
 
 
+def _stop_page(message: str) -> str:
+    """The start-up page with the reason the app cannot go on, in place of the screen."""
+    return SPLASH.replace("Starting...", html.escape(message)).replace('class="card"', 'class="card stop"')
+
+
 def run_native(rules_only: bool = False, close_after: float | None = None, self_test: bool = False,
                report=None, flow: bool = False) -> int:
     """Open the window, start the engine, show the screen. Returns the exit code; raises
@@ -227,6 +233,7 @@ def run_native(rules_only: bool = False, close_after: float | None = None, self_
             desk.start(out=open(os.devnull, "w", encoding="utf-8"), ui=False, open_browser=False)
             state["desk"] = desk
             window.load_url(desk.url())
+            desk.wait_ready()
             if self_test:
                 _self_test(window, bridge, state, report, flow)
                 window.destroy()
@@ -234,7 +241,10 @@ def run_native(rules_only: bool = False, close_after: float | None = None, self_
                 threading.Timer(close_after, window.destroy).start()
         except StartError as exc:
             state["code"] = exc.code
-            _set_status(window, exc.message, stopped=True)
+            if state["desk"] is None:
+                _set_status(window, exc.message, stopped=True)
+            else:
+                window.load_html(_stop_page(exc.message))
             if self_test:
                 print(f"FAIL start: {exc.message}", file=report or sys.stderr)
                 window.destroy()

@@ -9,7 +9,9 @@ shows the window now never loads the detectors. The engine runs as a second copy
 - it writes JSON lines to its standard output, a pipe only the window reads: status lines
   {"clinicsafeai_status": ...}, then the one handshake line {"clinicsafeai_engine": {port, token}}
   (app/engine/launch.py `announce`), or {"clinicsafeai_error": {code, message}}. The per-launch
-  token travels only through that pipe: it is never written to disk or to a log;
+  token travels only through that pipe: it is never written to disk or to a log. The address comes
+  before the models are loaded, so the PIN screen can show (D-58); {"clinicsafeai_ready": true}, or
+  the error, follows;
 - it stops serving, locks the vault and exits when its standard input closes: when the window
   closes it, or when the window's process is gone.
 """
@@ -56,6 +58,8 @@ class EngineProcess:
         self.proc: subprocess.Popen | None = None
         self._lines: queue.Queue = queue.Queue()
         self._hello: dict | None = None
+        self._heard = False                                         # any line from the child yet
+        self._let_go = False                                        # `stop()` was called
 
     # The same interface as app.engine.desktop.Desktop, which the window used before (D-40).
     def start(self, out=None, ui: bool = True, open_browser: bool = False) -> int:
@@ -65,10 +69,20 @@ class EngineProcess:
                                      stderr=subprocess.DEVNULL, cwd=cwd, env=dict(os.environ),
                                      creationflags=flags)
         threading.Thread(target=self._read, name="csa-engine-pipe", daemon=True).start()
+        self._hello = self._wait_for("clinicsafeai_engine")
+        return int(self._hello["port"])
+
+    def wait_ready(self) -> None:
+        """Returns once the engine has verified and loaded its models, or `stop()` has let it go.
+        Raises StartError, with the engine's own message, when it cannot check files."""
+        self._wait_for("clinicsafeai_ready")
+
+    def _wait_for(self, kind: str):
+        """The value of the next line of this kind; status lines on the way are passed on. Raises
+        StartError when the engine reports an error, ends, or takes too long."""
         began = time.monotonic()
-        heard = False
         while True:
-            wait = (START_SECONDS if heard else FIRST_LINE_SECONDS) - (time.monotonic() - began)
+            wait = (START_SECONDS if self._heard else FIRST_LINE_SECONDS) - (time.monotonic() - began)
             try:
                 line = self._lines.get(timeout=max(0.05, wait))
             except queue.Empty:
@@ -76,18 +90,19 @@ class EngineProcess:
                 raise StartError("ClinicSafeAI can't start: the local service did not start in time. Open it "
                                  "again.", 5) from None
             if line is None:                                        # the child ended
+                if self._let_go:
+                    return None                                     # because the window closed
                 self.stop()
                 raise StartError(_UNEXPECTED, 1)
-            heard = True
+            self._heard = True
             if "clinicsafeai_status" in line:
                 self.status(str(line["clinicsafeai_status"]))
             elif "clinicsafeai_error" in line:
                 error = line["clinicsafeai_error"]
                 self.stop()
                 raise StartError(str(error.get("message") or _UNEXPECTED), int(error.get("code") or 1))
-            elif "clinicsafeai_engine" in line:
-                self._hello = line["clinicsafeai_engine"]
-                return int(self._hello["port"])
+            elif kind in line:
+                return line[kind]
 
     def url(self) -> str:
         if self._hello is None:
@@ -95,6 +110,7 @@ class EngineProcess:
         return launch.browser_url(int(self._hello["port"]), str(self._hello["token"]))
 
     def stop(self) -> None:
+        self._let_go = True
         proc, self.proc = self.proc, None
         if proc is None:
             return

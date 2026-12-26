@@ -33,7 +33,10 @@ HELPERS = r"""(function () {
     },
     field: function (text) {
       var label = csa.find('label', text);
-      return label ? (label.control || label.querySelector('input, textarea, select')) : null;
+      if (label) { return label.control || label.querySelector('input, textarea, select'); }
+      return Array.prototype.find.call(document.querySelectorAll('input, textarea, select'), function (e) {
+        return (e.getAttribute('aria-label') || '').indexOf(text) === 0;
+      }) || null;
     },
     type: function (text, value) {
       var el = csa.field(text);
@@ -60,7 +63,7 @@ HELPERS = r"""(function () {
       var e = document.querySelector('.review .badge');
       return e ? (e.textContent || '').trim() : '';
     },
-    items: function () { return String(document.querySelectorAll('.checklist button').length); }
+    items: function () { return String(document.querySelectorAll('.checklist button.item').length); }
   };
   window.__csa = csa;
   return 'ok';
@@ -85,15 +88,15 @@ def run_flow(window, bridge, page_text, step_seconds: float = STEP_SECONDS) -> l
             time.sleep(0.2)
 
     def clear_review_items() -> bool:
-        """With the models, the check may hold an item for the reviewer: replace each one."""
+        """With the models, the check may hold an item for the reviewer: keep each one hidden."""
         deadline = time.monotonic() + step_seconds
         while time.monotonic() <= deadline:
             badge = page_text(window, _js("badge"))
             if badge == "Ready to share":
                 return True
             if badge == "Needs your check" and page_text(window, _js("items")) not in ("", "0"):
-                page_text(window, "window.__csa.press('.checklist button', '')")
-                until(_js("press", "button", "Remove"))
+                page_text(window, "window.__csa.press('.checklist button.item', '')")
+                until(_js("press", "button", "Keep it hidden"))
             time.sleep(0.3)
         return False
 
@@ -129,8 +132,7 @@ def run_flow(window, bridge, page_text, step_seconds: float = STEP_SECONDS) -> l
          and until(_js("tick", "I have stored the recovery passphrase"))
          and until(_js("press", "button", "Continue"))),
         ("window: paste a synthetic note and check it",
-         lambda: until(_js("press", "[role=tab]", "Paste text"))
-         and until(_js("type", "Paste the clinical text", NOTE))
+         lambda: until(_js("type", "Paste the clinical text", NOTE))
          and until(_js("press", "button", "Check this text"))
          and clear_review_items()),
         ("window: approve",

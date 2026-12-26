@@ -23,6 +23,9 @@ import importlib.util
 import json
 import os
 import sys
+from collections.abc import Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 OFFLINE_ENV = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "OPENMED_OFFLINE": "1",
@@ -32,6 +35,7 @@ _IGNORED_NAMES = {".openmed-integrity.json"}        # written after the manifest
 _IGNORED_DIRS = {".cache", "__pycache__"}
 
 _registry: dict[str, dict] = {}
+_ahead: dict[str, Future] = {}                      # checks `verify_ahead` has started, by registry key
 
 
 class ModelIntegrityError(RuntimeError):
@@ -65,6 +69,7 @@ def enforce_offline() -> None:
 
 def reset() -> None:
     _registry.clear()
+    _ahead.clear()
 
 
 def records() -> list[dict]:
@@ -114,14 +119,18 @@ def _entries(manifest: Path) -> list[dict]:
 
 
 def _check(root: Path, entry: dict) -> dict:
-    """Compare every file under `root` with the manifest entry. Returns the registry record."""
+    """Compare every file under `root` with the manifest entry, several files at a time (reading and
+    hashing leave Python free). Returns the registry record."""
     expected: dict[str, str] = entry.get("files") or {}
     if not expected:
         raise ModelIntegrityError(f"integrity manifest lists no files for {root.name}")
     present = {p.relative_to(root).as_posix() for p in root.rglob("*")
                if p.is_file() and not _ignored(p.relative_to(root))}
     missing, extra = sorted(set(expected) - present), sorted(present - set(expected))
-    changed = sorted(rel for rel in set(expected) & present if _sha256(root / rel) != expected[rel])
+    listed = sorted(set(expected) & present)
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1), "clinicsafeai-verify") as pool:
+        found = list(pool.map(lambda rel: _sha256(root / rel), listed))
+    changed = [rel for rel, digest in zip(listed, found) if digest != expected[rel]]
     if missing or extra or changed:
         raise ModelIntegrityError(
             f"model {root.name} failed its integrity check "
@@ -131,20 +140,73 @@ def _check(root: Path, entry: dict) -> dict:
             "sha256": hashlib.sha256(listing).hexdigest(), "verified": True}
 
 
+def verify_ahead(engines: Iterable[str]) -> None:
+    """
+    Start checking the models of these engines, and spaCy's, on threads of their own (D-58).
+
+    The check of each file is the same one, and nothing loads before it has passed: `verify_model_dir`
+    and `verify_spacy` wait for it and raise what it raised. It only begins while the libraries that
+    will read the models are still being imported.
+
+    Args:
+        engines (Iterable[str]): Engine names; those without a model directory are passed over.
+    """
+    checks = {}
+    for engine in engines:
+        try:
+            path = model_path(engine)
+        except ModelIntegrityError:              # said by the load, in its own words
+            continue
+        if Path(path).is_dir():
+            checks[f"dir:{Path(path)}"] = (_verified_dir, path)
+    checks[f"spacy:{spacy_model()}"] = (_verified_spacy, spacy_model())
+    pool = ThreadPoolExecutor(max(1, len(checks)), "clinicsafeai-verify")
+    _ahead.clear()                               # an earlier start that failed leaves nothing behind
+    for key, (check, name) in checks.items():
+        if key not in _registry:
+            _ahead[key] = pool.submit(check, name)
+    pool.shutdown(wait=False)
+
+
+def _once(key: str, check, name: str) -> dict:
+    if key not in _registry:
+        started = _ahead.pop(key, None)
+        _registry[key] = check(name) if started is None else started.result()
+    return _registry[key]
+
+
+def spacy_model() -> str:
+    """The spaCy model package the engine uses."""
+    return os.getenv("DEID_SPACY_MODEL", "en_core_web_lg")
+
+
 def verify_model_dir(path: str) -> dict:
     """Verify a local model directory before it is loaded. Raises ModelIntegrityError."""
+    return _once(f"dir:{Path(path)}", _verified_dir, path)
+
+
+def _verified_dir(path: str) -> dict:
     root = Path(path)
-    key = f"dir:{root}"
-    if key in _registry:
-        return _registry[key]
     if not root.is_dir():
         raise ModelIntegrityError(f"model {path!r} is not a local directory; models are never downloaded")
     entry = next((e for e in _entries(root.parent / MANIFEST_NAME)
                   if isinstance(e, dict) and Path(str(e.get("path", ""))).name == root.name), None)
     if entry is None:
         raise ModelIntegrityError(f"integrity manifest has no entry for {root.name}; refusing to load")
-    _registry[key] = _check(root, entry)
-    return _registry[key]
+    return _check(root, entry)
+
+
+@contextmanager
+def weights_from_file():
+    """
+    While a model is built and its verified file read into it, the libraries do not first fill it with
+    random numbers: 300 million of them for GLiNER2, three seconds of its load, every one replaced by the
+    file's (D-58). For a strict load only, one that raises when the file lacks a weight; GLiNER2's does.
+    """
+    from transformers.initialization import no_init_weights
+
+    with no_init_weights():
+        yield
 
 
 def _package_dir(name: str) -> Path:
@@ -156,22 +218,21 @@ def _package_dir(name: str) -> Path:
 
 def verify_spacy(name: str) -> dict:
     """Verify the installed spaCy model package against the bundle manifest."""
-    key = f"spacy:{name}"
-    if key in _registry:
-        return _registry[key]
+    return _once(f"spacy:{name}", _verified_spacy, name)
+
+
+def _verified_spacy(name: str) -> dict:
     bundle = os.getenv("DEID_MODELS_DIR")
     entry = None
     if bundle:
         entry = next((e for e in _entries(Path(bundle) / MANIFEST_NAME)
                       if isinstance(e, dict) and e.get("package") == name), None)
     if entry is not None:
-        _registry[key] = _check(_package_dir(name), entry)
-    elif dev_switch("DEID_DEV_UNVERIFIED_MODELS"):
+        return _check(_package_dir(name), entry)
+    if dev_switch("DEID_DEV_UNVERIFIED_MODELS"):
         try:
             version = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             version = ""
-        _registry[key] = {"name": f"spacy/{name}", "revision": version, "sha256": "", "verified": False}
-    else:
-        raise ModelIntegrityError(f"no integrity manifest entry for spaCy model {name}; refusing to load")
-    return _registry[key]
+        return {"name": f"spacy/{name}", "revision": version, "sha256": "", "verified": False}
+    raise ModelIntegrityError(f"no integrity manifest entry for spaCy model {name}; refusing to load")

@@ -27,12 +27,15 @@ import random
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-
-from faker import Faker
+from functools import cached_property
+from typing import TYPE_CHECKING
 
 from contracts import TOKENIZED_CATEGORIES
 
 from .taxonomy import RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
+
+if TYPE_CHECKING:
+    from faker import Faker
 
 MODES = ("safe_harbor", "tokenize", "tag")
 RESEARCH_MODES = ("surrogate",)      # excluded from product builds (R4.2, decision D-3)
@@ -72,7 +75,13 @@ class Transformer:
         self.vault = vault               # contracts.TokenVault; used by tokenize mode only
         self.secret = secret.encode()
         self.date_shift_range = date_shift_range
-        self._fake = Faker("en_US")
+
+    @cached_property
+    def _fake(self) -> Faker:
+        """The library of invented values, for the research-only surrogate mode: no other mode loads it."""
+        from faker import Faker
+
+        return Faker("en_US")
 
     # -- helpers ---------------------------------------------------------------
     def _digest(self, *parts: str) -> int:
@@ -148,7 +157,9 @@ class Transformer:
             return Replacement(0, 0, entity, value, "keep")
         if entity == "DATE":
             m = _YEAR.search(value)
-            if m and not age_over_89:
+            # A year more than 89 years back shows an age over 89 by itself ("DOB: 1930"), whether or
+            # not the note states the age (QA-002).
+            if m and not age_over_89 and int(m.group(0)) >= date.today().year - 89:
                 return Replacement(0, 0, entity, m.group(0), "generalize")
             # Year is withheld when the note documents an age over 89, because the
             # year may be "indicative of such age" (164.514(b)(2)(i)(C)).

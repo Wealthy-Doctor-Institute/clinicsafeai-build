@@ -13,7 +13,7 @@ token for every start (CLAUDE.md invariant 10).
 | Disk encryption (R1.6) | BitLocker or Device encryption on the drive that holds the vault | FileVault on, finished | The app does not start and says how to turn it on |
 | Key store | Windows Credential Manager (your user account) | Login Keychain | The app does not start |
 | Models | A `models` folder with `MANIFEST.json` next to `ClinicSafeAI.exe` | A `models` folder next to `ClinicSafeAI.app` | The app does not start; every model file is SHA-256 checked |
-| Text recognition (pictures and scanned pages, D-32, D-40) | Bundled in the `tesseract` folder next to `ClinicSafeAI.exe` | Bundled inside the app (`Contents/Frameworks/tesseract`) when built with `--tesseract "$(brew --prefix)"`; otherwise Tesseract from Homebrew on that Mac | The app starts; pictures and scanned pages are not read, a page with no text blocks the file, and PDF or picture downloads are not offered |
+| Text recognition (pictures and scanned pages, D-32, D-40) | Bundled in the `tesseract` folder next to `ClinicSafeAI.exe` | Bundled inside the app (`Contents/Frameworks/tesseract`) when built with `--tesseract build/tesseract-macos`; otherwise Tesseract from Homebrew on that Mac | The app starts; pictures and scanned pages are not read, a page with no text blocks the file, and PDF or picture downloads are not offered |
 
 The builds are not signed yet (decision D-4). The first time: on Windows, SmartScreen shows
 "Windows protected your PC": choose **More info**, then **Run anyway**. On macOS, right-click
@@ -44,8 +44,9 @@ python scripts/fetch_models.py --out models          # once, needs the network
 python scripts/build_launcher.py --models models --zip
 # Windows: bundle text recognition from a Tesseract 5 installation (UB Mannheim installer or choco install tesseract)
 python scripts/build_launcher.py --models models --tesseract "C:/Program Files/Tesseract-OCR" --zip
-# macOS: the same from Homebrew (brew install tesseract); PyInstaller collects and signs the libraries
-python scripts/build_launcher.py --models models --tesseract "$(brew --prefix)" --zip
+# macOS: the same from pinned packages built for macOS 11; the build stops when a file in the app needs a newer macOS (D-57)
+python scripts/mac_tesseract.py build/tesseract-macos
+python scripts/build_launcher.py --models models --tesseract build/tesseract-macos --zip
 ```
 
 `--tesseract` copies `tesseract.exe`, its DLLs, the English language data and the output settings

@@ -41,6 +41,9 @@ CATEGORIES: dict[str, str | None] = {
     "ACCOUNT": "J", "LICENSE": "K", "VEHICLE": "L", "DEVICE": "M", "URL": "N", "IP": "O",
     "BIOMETRIC": "P", "ID": "R", "USERNAME": "R",
     "ORGANIZATION": None, "STATE": None, "COUNTRY": None, "PROFESSION": None,
+    # Contract 0.8.0 (D-46): the reviewer's own wording over a span ("Type over the shared
+    # wording"); not an identifier, never tokenized, checked for identifiers when it is typed.
+    "WORDING": None,
 }
 
 # Categories replaced by vault tokens (spec 9.1). DATE, AGE and ZIP are generalized, never tokenized.
@@ -70,6 +73,10 @@ class Finding:
     replacement: str             # token, generalized value or tag
     safe_harbor_ref: str | None = None
     review_reason: str | None = None   # e.g. "low_confidence", "lowercase_name", "verifier"
+    # Contract 0.12.0 (D-53): items of the same type and value form a group, valid for this file
+    # only ("g12"); one decision can cover the group. None for an item no decision applies to.
+    group: str | None = None
+    group_size: int = 1
 
     def __post_init__(self) -> None:
         if self.category not in CATEGORIES:

@@ -30,6 +30,7 @@ for package in ("app", "deid", "documents", "contracts"):
 for package in ("presidio_analyzer", "spacy", "thinc", "en_core_web_lg", "gliner2", "openmed", "transformers",
                 "tokenizers", "safetensors", "sqlcipher3", "keyring", "argon2", "pdfminer", "jieba", "pysbd",
                 "langcodes", "tldextract", "phonenumbers", "spacy_legacy", "spacy_loggers",
+                "cv2",                                          # picture checks and their face detectors (D-47)
                 "webview", "clr_loader", "pythonnet"):        # the app window (native.py, D-35)
     try:
         d, b, h = collect_all(package)
@@ -52,17 +53,8 @@ import openmed                                           # noqa: E402
 _openmed_list = Path(openmed.__file__).resolve().parents[1] / "models.jsonl"
 if _openmed_list.is_file():
     datas.append((str(_openmed_list), "."))
-# Text recognition inside the Mac app (D-40; scripts/build_launcher.py --tesseract on macOS). The
-# program is listed as a binary, so PyInstaller copies the libraries it loads, points it at those
-# copies and signs them; documents/ocr.py finds it in the `tesseract` folder of the app. On Windows
-# the build script copies the Tesseract folder next to ClinicSafeAI.exe instead.
-_program = os.environ.get("CLINICSAFEAI_TESSERACT_PROGRAM")
-_data = os.environ.get("CLINICSAFEAI_TESSERACT_DATA")
-if sys.platform == "darwin" and _program and _data:
-    binaries.append((_program, "tesseract"))
-    for _path in sorted(Path(_data).rglob("*")):
-        if _path.is_file():
-            datas.append((str(_path), (Path("tesseract") / _path.relative_to(_data).parent).as_posix()))
+# Text recognition is not collected here: its libraries would mix with those of other packages of the
+# same name. The build script puts its folder into the finished app (scripts/build_launcher.py, D-57).
 hiddenimports += ["webview.platforms.edgechromium" if sys.platform == "win32" else "webview.platforms.cocoa",
                   "keyring.backends.Windows", "keyring.backends.macOS", "uvicorn.lifespan.on",
                   "uvicorn.protocols.http.h11_impl", "uvicorn.protocols.websockets.auto", "uvicorn.loops.auto"]
@@ -74,7 +66,7 @@ a = Analysis(                                            # noqa: F821
     datas=datas,
     hiddenimports=hiddenimports,
     excludes=["streamlit", "azure", "matplotlib", "IPython", "notebook", "pytest", "tensorboard", "torchvision",
-              "PyQt5", "PyQt6", "PySide2", "PySide6", "tests", "streamlit_app"],
+              "PyQt5", "PyQt6", "PySide2", "PySide6", "tests", "streamlit_app", "zstandard"],     # zstandard: a build tool
     # The spaCy model's files are kept as plain files: deid/models.py checks every file of the
     # package against MANIFEST.json before load, so its .py files must exist on disk.
     module_collection_mode={"en_core_web_lg": "py"},
@@ -92,5 +84,5 @@ if sys.platform == "darwin":
     app = BUNDLE(                                        # noqa: F821
         coll, name="ClinicSafeAI.app", icon=str(ASSETS / "icon.icns"), bundle_identifier="ai.clinicsafe.desktop",
         info_plist={"CFBundleDisplayName": "ClinicSafeAI", "CFBundleShortVersionString": VERSION,
-                    "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "12.0"},
+                    "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0"},
     )

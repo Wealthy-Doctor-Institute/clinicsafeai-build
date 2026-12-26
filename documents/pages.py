@@ -17,13 +17,22 @@ from collections.abc import Iterator
 
 from PIL import Image, ImageOps
 
-_PDFIUM = threading.Lock()
+_PDFIUM = threading.RLock()     # PDFium is not thread-safe; a writer holds it across nested calls
 MAX_PIXELS = 60_000_000          # one page or frame; anything larger is refused, not decoded
 MAX_FRAMES = 200
 
 
 class PictureTooLarge(Exception):
     pass
+
+
+def pixels_only(picture: Image.Image) -> Image.Image:
+    """A new picture with the same pixels and nothing else: no comment, XMP, EXIF, colour profile or
+    text chunk. Pillow writes a picture's own `info` (a JPEG comment, a colour profile) into every file
+    it saves, so a download is always saved from one of these (R5.2, SEC-11)."""
+    clean = Image.new(picture.mode, picture.size)
+    clean.paste(picture)
+    return clean
 
 
 def pdf_page_count(data: bytes) -> int:
@@ -74,7 +83,9 @@ def picture_frames(picture: Image.Image) -> Iterator[Image.Image]:
         raise PictureTooLarge
     for index in range(count):
         picture.seek(index)
-        yield ImageOps.exif_transpose(picture.copy()).convert("RGB")
+        frame = ImageOps.exif_transpose(picture.copy()).convert("RGB")
+        frame.info = {}                              # pixels only: no comment, profile or text (SEC-11)
+        yield frame
 
 
 def picture_frame(data: bytes, number: int) -> Image.Image:

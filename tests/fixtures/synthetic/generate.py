@@ -638,6 +638,57 @@ def md_note() -> Fixture:
     return Fixture("note.md", text.encode(), [g for g in TXT_GOLD])
 
 
+# -- Faces and codes in pictures (contract 0.9.0, D-47) ---------------------------------------------
+def drawn_face(size: int = 250):
+    """A face drawn with shapes (no photo of anyone), which the face detector finds."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    picture = Image.new("L", (size * 2, size * 2), 235)
+    draw = ImageDraw.Draw(picture)
+    cx, cy, s = size, size, size / 2
+    draw.ellipse((cx - s * 0.75, cy - s, cx + s * 0.75, cy + s * 1.05), fill=175)
+    draw.ellipse((cx - s * 0.85, cy - s * 1.25, cx + s * 0.85, cy - s * 0.45), fill=60)
+    for ex in (-0.33, 0.33):
+        draw.rectangle((cx + ex * s - s * 0.2, cy - s * 0.38, cx + ex * s + s * 0.2, cy - s * 0.3), fill=70)
+        draw.ellipse((cx + ex * s - s * 0.15, cy - s * 0.22, cx + ex * s + s * 0.15, cy - s * 0.08), fill=40)
+    draw.polygon([(cx, cy - s * 0.05), (cx - s * 0.1, cy + s * 0.3), (cx + s * 0.1, cy + s * 0.3)], fill=140)
+    draw.ellipse((cx - s * 0.3, cy + s * 0.45, cx + s * 0.3, cy + s * 0.6), fill=90)
+    return picture.filter(ImageFilter.GaussianBlur(size / 60))
+
+
+_EAN_L = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"]
+_EAN_G = ["0100111", "0110011", "0011011", "0100001", "0011101", "0111001", "0000101", "0010001", "0001001", "0010111"]
+_EAN_R = ["1110010", "1100110", "1101100", "1000010", "1011100", "1001110", "1010000", "1000100", "1001000", "1110100"]
+_EAN_FIRST = ["LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG", "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL"]
+
+
+def barcode_picture(code: str = "4006381333931", module: int = 4, height: int = 300, pad: int = 300):
+    """An EAN-13 barcode drawn bar by bar (synthetic number), with its quiet zone."""
+    from PIL import Image, ImageDraw
+
+    d = [int(c) for c in code]
+    bits = ("101" + "".join((_EAN_L if p == "L" else _EAN_G)[x] for p, x in zip(_EAN_FIRST[d[0]], d[1:7]))
+            + "01010" + "".join(_EAN_R[x] for x in d[7:]) + "101")
+    picture = Image.new("L", (len(bits) * module + 2 * pad, height + 2 * pad), 255)
+    draw = ImageDraw.Draw(picture)
+    for i, bit in enumerate(bits):
+        if bit == "1":
+            draw.rectangle((pad + i * module, pad, pad + (i + 1) * module - 1, pad + height), fill=0)
+    return picture
+
+
+def qr_picture(text: str = "MRN: 4482913", scale: int = 8, pad: int = 120):
+    """A QR code of synthetic text, drawn with OpenCV's encoder."""
+    import cv2
+    from PIL import Image
+
+    matrix = cv2.QRCodeEncoder.create().encode(text)
+    code = Image.fromarray(matrix).resize((matrix.shape[1] * scale, matrix.shape[0] * scale), Image.NEAREST)
+    picture = Image.new("L", (code.width + 2 * pad, code.height + 2 * pad), 255)
+    picture.paste(code, (pad, pad))
+    return picture
+
+
 def docx_with_picture() -> Fixture:
     """A Word file with a picture of a referral note in it (word/media)."""
     buffer = io.BytesIO()

@@ -1,6 +1,5 @@
 // End-to-end test of marking by hand (R2.7, D-32). In the original pane, hovering a word shows it and
-// a click marks it; "Also replace it everywhere else in this file" replaces every place it is
-// written; "Take back" removes a mark the physician added. On the pages of a PDF, dragging over the
+// a click marks it; "Everywhere in this file" replaces every place it is written; "Take back" removes a mark the physician added. On the pages of a PDF, dragging over the
 // version to share covers an area, clicking it offers "Uncover", and the PDF download is read back
 // with text recognition (Tesseract must be installed). Synthetic data only.
 // Run from app/ui after `npm run build`:  node e2e/marking.mjs   (SHOTS=<folder> saves screenshots)
@@ -62,7 +61,7 @@ async function clickToMark(word, category, everywhere) {
   await page.locator(".hover-word").waitFor();
   await page.mouse.click(x, y);
   await card.getByText(`“${word}”`).waitFor();
-  const box = card.getByLabel("Also replace it everywhere else in this file");
+  const box = card.getByLabel("Everywhere in this file");
   assert.ok(await box.isChecked(), "every place is the default");
   if (!everywhere) await box.uncheck();
   await card.locator("select").selectOption(category);
@@ -93,7 +92,7 @@ try {
   // Take back the one-place mark: the word is shown in both places again.
   const added = page.locator(".cell.orig mark.s-added_by_user", { hasText: "moped" });
   await added.click();
-  await page.locator(".card", { hasText: "Added by you" }).getByRole("button", { name: "Take back" }).click();
+  await page.locator(".settled").getByRole("button", { name: "Take back" }).click();
   await page.waitForFunction(() => [...document.querySelectorAll(".cell.red")].map((c) => c.textContent).join("\n")
     .split("moped").length - 1 === 2);
   assert.equal(await page.locator(".cell.orig mark.s-added_by_user", { hasText: "moped" }).count(), 0, "mark taken back");
@@ -101,7 +100,7 @@ try {
 
   // A click on a word the check already replaced opens that item, not the card.
   await page.locator(".cell.orig mark.s-added_by_user", { hasText: "tractor" }).first().click();
-  await page.locator(".card", { hasText: "Added by you" }).waitFor();
+  await page.locator(".settled").getByRole("button", { name: "Take back" }).waitFor();
   assert.equal(await card.count(), 0, "no card over an item");
 
   await badge.getByText("Ready to share").waitFor();
@@ -116,17 +115,18 @@ try {
   // -- Restore names in the downloaded file: the same type comes back (D-33) --------------------------
   await page.locator("aside.sidebar").getByRole("button", { name: "Restore names" }).click();
   await page.getByRole("button", { name: "Choose a file" }).waitFor();
-  await page.locator(".file-pick input[type=file]").setInputFiles({ name: "answer.txt", mimeType: "text/plain",
+  await page.locator(".restore input[type=file]").setInputFiles({ name: "answer.txt", mimeType: "text/plain",
     buffer: Buffer.from(content) });
-  await page.locator(".file-chip").getByText("answer.txt").waitFor();      // the chosen file is shown by name
+  await page.locator(".chosen-file").getByText("answer.txt").waitFor();      // the chosen file is shown by name
   await page.getByRole("button", { name: "Remove this file" }).waitFor();
   await page.getByLabel("PIN").fill(PIN);
   const [restoredFile] = await Promise.all([page.waitForEvent("download"),
-    page.getByRole("button", { name: "Restore file" }).click()]);
+    page.locator(".restore").getByRole("button", { name: "Restore names" }).click()]);
   assert.match(restoredFile.suggestedFilename(), /^restored_\d{4}-\d{2}-\d{2}_\d{4}\.txt$/);
   const restoredText = readFileSync(await restoredFile.path(), "utf-8");
   assert.equal(restoredText.split("tractor").length - 1, 2, "both places restored");
-  await page.getByText(/codes replaced\./).waitFor();
+  await page.getByText(/codes replaced$/).waitFor();
+  await page.getByText("Real patient details: do not send this to an AI service.").waitFor();
   await shot(page, "restored-file");
 
   // -- pages: cover an area, uncover it, cover again, download the PDF ------------------------------
@@ -146,8 +146,9 @@ try {
     assert.match(await img.getAttribute("src"), /^blob:/, "page pictures stay in the browser's memory");
   }
   assert.ok(await page.locator(".page-frame .pbox").count() >= 4, "items are shown on the pages");
-  await page.getByRole("button", { name: "Show pages larger" }).click();
-  await page.getByRole("button", { name: "Show pages side by side" }).waitFor();
+  // D-46: the page to share alone, larger, and the tool that covers an area.
+  await page.getByRole("button", { name: "To share", exact: true }).click();
+  await page.getByRole("button", { name: "Cover area", exact: true }).click();
   await page.locator(".page-row").first().scrollIntoViewIfNeeded();
   await shot(page, "larger");
 
@@ -171,7 +172,8 @@ try {
 
   await badge.getByText("Ready to share").waitFor();
   await approve(page);
-  await page.locator(".card", { hasText: "Share with your AI service" }).locator("select").selectOption("pdf");
+  await page.getByRole("button", { name: "I understand" }).click();   // QA-024: for each approved file
+  await page.getByLabel("Download format").selectOption("pdf");
   const [pdf] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download for AI" }).click()]);
   assert.match(pdf.suggestedFilename(), /^deidentified_\d{4}-\d{2}-\d{2}_\d{4}\.pdf$/);
   const read = join(dir, "pdf.txt");

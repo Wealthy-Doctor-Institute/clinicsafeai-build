@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.5.0
+  version: 0.15.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -21,7 +21,7 @@ components:
     bearerAuth: {type: http, scheme: bearer}
   schemas:
     GateState: {type: string, enum: [PASS, REVIEW, BLOCK]}
-    JobState: {type: string, enum: [DRAFT, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED]}
+    JobState: {type: string, enum: [DRAFT, PROCESSING, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED]}
     Job:
       type: object
       required: [job_id, state, gate, source_type, unit_count, unsupported, warnings, export_formats]
@@ -36,9 +36,24 @@ components:
         warnings: {type: array, items: {type: string}}
         export_formats:
           type: array
-          description: "Download formats for this file, the same type as the upload first (D-33); always among contracts.EXPORT_FORMATS[source_type]"
+          description: "Download formats for this file, the same type as the upload first (D-33); always among contracts.EXPORT_FORMATS[source_type]. Contract 0.10.0: without page formats (pdf, png, jpg, tiff) when a page is too large to draw"
           items: {type: string, enum: [md, txt, csv, xlsx, docx, json, pdf, png, jpg, tiff]}
         task_id: {type: [string, "null"], description: "History task code of this job (D-35); random, never the job id"}
+        progress:
+          type: object
+          description: "Contract 0.8.0: while the state is PROCESSING, how far the check is (D-46)"
+          required: [done, total]
+          properties:
+            done: {type: integer, minimum: 0}
+            total: {type: integer, minimum: 0}
+            queued: {type: integer, minimum: 0, description: "Files ahead of this one in the queue"}
+        page_codes_short:
+          type: integer
+          description: >
+            Contract 0.6.0: replaced items that a page download (pdf, png, jpg, tiff) shows by their type only,
+            for example [PATIENT], because the whole code does not fit at a readable size where the item
+            stands on the page. Those items cannot be restored from a page download; a text, Markdown or
+            Word download keeps every code. Absent for a file without pages.
     Highlight:
       type: object
       required: [finding_id, start, end, category, status]
@@ -49,6 +64,20 @@ components:
         category: {type: string}
         status: {type: string, enum: [auto, review, removed_by_user, kept_by_user, added_by_user]}
         review_reason: {type: [string, "null"]}
+        group:
+          type: [string, "null"]
+          description: "Contract 0.12.0 (D-53): items of the same type and value share a group, valid in this file only"
+        group_size: {type: integer, minimum: 1, description: "Contract 0.12.0: how many items the group has"}
+        ordinary_word:
+          type: boolean
+          description: >
+            Contract 0.12.0 (D-53): the item's text is an ordinary word, so "Show it as written" may be remembered
+            for later files; never true for a name, a number, an address or a contact detail
+        can_remember:
+          type: boolean
+          description: >
+            Contract 0.14.0 (D-56): "Keep it hidden" may be remembered for later files; false for one character,
+            more than 200 characters or the reviewer's own wording
     UnitView:
       type: object
       required: [unit_id, locator, hidden, original, redacted, highlights_original, highlights_redacted]
@@ -67,6 +96,88 @@ components:
         number: {type: integer, description: "1-based page of a PDF, or frame of a picture file"}
         width: {type: number}
         height: {type: number}
+        marks:
+          type: array
+          description: "Contract 0.9.0 (D-47): faces, barcodes and QR codes found on the page; each is painted over in every page download"
+          items:
+            type: object
+            required: [kind, box]
+            properties:
+              kind: {type: string, enum: [face, barcode, qr]}
+              box: {$ref: "#/components/schemas/Box"}
+    TableRisk:
+      type: object
+      description: >
+        Contract 0.9.0 (D-47): how many rows of a table could point to one person through details that are not
+        replaced on their own (age, sex, three-digit ZIP, year, race or ethnicity, diagnosis), counted on the
+        version to share. A row whose combination of such details is shared by fewer than k rows is at risk.
+      required: [applies, k, rows, at_risk, columns, suggestions]
+      properties:
+        applies: {type: boolean, description: "False for a file that is not a table, or a table without such columns"}
+        k: {type: integer, minimum: 2}
+        rows: {type: integer, minimum: 0}
+        at_risk: {type: integer, minimum: 0}
+        smallest_group: {type: [integer, "null"]}
+        columns:
+          type: array
+          items:
+            type: object
+            required: [sheet, column, name, kind]
+            properties:
+              sheet: {type: integer}
+              column: {type: integer}
+              name: {type: string}
+              kind: {type: string, enum: [age, sex, zip, year, race, diagnosis]}
+        suggestions:
+          type: array
+          items:
+            type: object
+            required: [sheet, column, name, action, at_risk_after]
+            properties:
+              sheet: {type: integer}
+              column: {type: integer}
+              name: {type: string}
+              action: {type: string, enum: [age_band, decade, drop]}
+              at_risk_after: {type: integer, minimum: 0}
+    WordLists:
+      type: object
+      description: >
+        Contract 0.9.0 (D-47): the clinic's own word lists, kept in the encrypted vault. "always": words always
+        replaced, with their type (staff and clinic names the checks may miss); "never": words that are never
+        replaced on their own (clinic terms the checks take for identifiers). Applied to every file checked
+        after they are saved; an item a list leaves as written is shown to the reviewer.
+      required: [always, never]
+      properties:
+        always:
+          type: array
+          maxItems: 2000
+          items:
+            type: object
+            required: [text, category]
+            properties:
+              text: {type: string, minLength: 2, maxLength: 200}
+              category: {type: string}
+        never:
+          type: array
+          maxItems: 2000
+          items: {type: string, minLength: 2, maxLength: 200}
+        remembered:
+          type: array
+          maxItems: 100000
+          description: >
+            Contract 0.12.0 (D-53): decisions remembered from reviews. "replace": hidden in every later file, with
+            its type; "keep": shown as written in later files where the check asks about it, ordinary words only.
+            Optional on PUT: when present, entries left out are removed; when absent, nothing remembered changes.
+            Contract 0.14.0 (D-56): an entry is also removed when the decision it came from is taken back, turned
+            round or given another type, and when a word saved on the other list above takes its place.
+          items:
+            type: object
+            required: [text, action]
+            properties:
+              text: {type: string, minLength: 2, maxLength: 200}
+              category: {type: [string, "null"], description: "With replace: the type; null with keep"}
+              action: {type: string, enum: [replace, keep]}
+              on: {type: string, format: date, description: "The day it was remembered (read only)"}
     Box:
       type: array
       items: {type: number}
@@ -94,8 +205,14 @@ components:
       properties:
         state: {$ref: "#/components/schemas/VaultState"}
         retention_days: {type: [integer, "null"], description: "Null unless the vault is unlocked"}
+        pin_wait_seconds:
+          type: integer
+          description: "Contract 0.6.0: present while the wait after five wrong PINs runs: how long until a PIN can be tried again"
+        recovery_needed:
+          type: boolean
+          description: "Contract 0.11.0: present, and true, while the vault is locked and this computer holds no key or PIN that opens it; the lock screen then offers the recovery passphrase first"
     Pin: {type: string, minLength: 6, maxLength: 64, description: "App PIN (desktop mode); never logged"}
-    RetentionDays: {type: integer, minimum: 1, description: "Chosen by the clinic at setup; there is no default (D-8)"}
+    RetentionDays: {type: integer, minimum: 1, maximum: 3650, description: "Chosen by the clinic at setup; there is no default (D-8). At most ten years (contract 0.6.0)"}
     Problem:
       type: object
       required: [code, message]
@@ -104,10 +221,11 @@ components:
           type: string
           description: "Stable error code, safe to log"
           x-vault-codes: [vault_not_set_up, vault_exists, vault_locked, wrong_pin, pin_locked,
-                          recovery_failed, invalid_pin, invalid_retention, invalid_token]
+                          recovery_failed, recovery_locked, invalid_pin, invalid_retention, invalid_token,
+                          recovery_needed, vault_other_version, key_store_unavailable]
         message: {type: string, description: "Plain-language text for the physician; no PHI"}
         reasons: {type: object, additionalProperties: {type: integer}}
-        retry_after_seconds: {type: integer, description: "With pin_locked: how long until the PIN can be tried again"}
+        retry_after_seconds: {type: integer, description: "With pin_locked or recovery_locked: how long until the next try"}
     HistoryRecord:
       type: object
       description: >
@@ -194,16 +312,26 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status, engine_version, contract_version, models_verified, text_recognition]
+                required: [status, engine_version, contract_version, models_verified, models_loading, text_recognition]
                 properties:
                   status: {type: string, enum: [ok, degraded]}
                   engine_version: {type: string}
                   contract_version: {type: string}
                   models_verified: {type: boolean}
+                  models_loading: {type: boolean, description: "Contract 0.15.0 (D-58): the models are still being verified and loaded behind the PIN screen; a file added now waits. Until it is false, models_verified says nothing yet"}
                   text_recognition: {type: boolean, description: "Pictures can be read (OCR installed); page downloads need it (contract 0.3.0)"}
   /jobs:
     post:
       summary: Upload a file and start processing (R2.2)
+      parameters:
+        - name: wait
+          in: query
+          required: false
+          schema: {type: boolean, default: true}
+          description: >
+            Contract 0.8.0 (D-46): false answers at once with 202 and a job in state PROCESSING, read and
+            checked in the background, one file at a time in the order they came; GET /jobs/{job_id} shows
+            its progress and DELETE stops it.
       requestBody:
         required: true
         content:
@@ -216,6 +344,7 @@ paths:
                 origin: {type: string, enum: [file, paste], default: file, description: "paste: text the physician pasted, sent as a .txt file (0.4.0); recorded in history as the source"}
       responses:
         "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "202": {description: "Accepted: checked in the background (wait=false)", content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "415": {description: Unsupported file type, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "423": {description: "The vault is not set up or not unlocked, so no codes can be issued (vault_not_set_up, vault_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /jobs/{job_id}:
@@ -226,7 +355,7 @@ paths:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
     delete:
-      summary: Discard the job and its in-memory data
+      summary: Discard the job and its in-memory data; a job still PROCESSING is stopped (contract 0.8.0)
       responses:
         "204": {description: Deleted}
   /jobs/{job_id}/view:
@@ -252,14 +381,17 @@ paths:
     parameters:
       - {name: job_id, in: path, required: true, schema: {type: string}}
       - {name: page, in: path, required: true, schema: {type: integer, minimum: 1}}
-      - {name: version, in: query, required: false, schema: {type: string, enum: [original, shared], default: shared}}
+      - {name: version, in: query, required: false, schema: {type: string, enum: [original, shared, download], default: shared}}
     get:
-      summary: "One page as a PNG: as uploaded, or as it will be shared (contract 0.3.0)"
+      summary: >
+        One page as a PNG: as uploaded, or as it will be shared (contract 0.3.0); "download" (contract
+        0.8.0) is the page of the PDF download exactly as it will be written (D-45, D-46)
       x-contains-phi: true
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
         "200": {description: PNG picture of the page, content: {image/png: {schema: {type: string, format: binary}}}}
         "404": {$ref: "#/components/responses/Problem"}   # page_not_found, or a file without pages
+        "413": {$ref: "#/components/responses/Problem"}   # page_too_large (contract 0.10.0): a page too large to draw
   /jobs/{job_id}/areas:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
     post:
@@ -293,7 +425,10 @@ paths:
       - {name: job_id, in: path, required: true, schema: {type: string}}
       - {name: finding_id, in: path, required: true, schema: {type: string}}
     post:
-      summary: Resolve a finding (R2.6), or take back an item the reviewer added (undo, contract 0.3.0)
+      summary: >
+        Resolve a finding (R2.6), take back an item the reviewer added (undo, contract 0.3.0), return a decided
+        item to the state the check gave it (reopen), or give it another type (retype, with category;
+        contract 0.8.0, D-46)
       requestBody:
         required: true
         content:
@@ -302,25 +437,45 @@ paths:
               type: object
               required: [action]
               properties:
-                action: {type: string, enum: [remove, keep, undo]}
+                action: {type: string, enum: [remove, keep, undo, reopen, retype]}
+                category: {type: string, description: "With retype: the new type, a key of contracts.CATEGORIES other than WORDING"}
+                scope:
+                  type: string
+                  enum: [one, same]
+                  default: one
+                  description: >
+                    Contract 0.12.0 (D-53): with remove, keep or reopen, "same" also decides every item of the group
+                    that is still to check (reopen: takes back what the last such decision on this item changed).
+                    Contract 0.14.0 (D-56): with undo, "same" takes back every item added in the same step
+                remember:
+                  type: boolean
+                  default: false
+                  description: >
+                    Contract 0.12.0 (D-53): with remove or keep, also remember the decision for later files (kept in
+                    the vault); keep is refused with cannot_remember unless the item is an ordinary word
       responses:
+        "409": {$ref: "#/components/responses/Problem"}   # cannot_remember (0.12.0): nothing was decided
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
   /jobs/{job_id}/findings:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
     post:
-      summary: Add a missed identifier (R2.7)
+      summary: >
+        Add a missed identifier (R2.7): by characters of a unit, or (contract 0.8.0, D-46) by a box drawn on a
+        page, which marks the words whose middle is inside it
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [unit_id, start, end, category]
+              required: [category]
               properties:
                 unit_id: {type: string}
                 start: {type: integer}
                 end: {type: integer}
+                page: {type: integer, minimum: 1, description: "Contract 0.8.0: with box, in place of unit_id, start and end"}
+                box: {$ref: "#/components/schemas/Box"}
                 category: {type: string}
                 everywhere:
                   type: boolean
@@ -329,6 +484,58 @@ paths:
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+  /jobs/{job_id}/edits:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: >
+        Contract 0.8.0 (D-46): type over the shared wording. The reviewer's own text takes the place of
+        characters start..end of a unit in every download (an empty text deletes them); the span holds items
+        whole or none. The text is checked first and refused when it contains an identifier. Taken back with
+        the item's undo, like an item the reviewer added.
+      x-contains-phi: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [unit_id, start, end, text]
+              properties:
+                unit_id: {type: string}
+                start: {type: integer, minimum: 0}
+                end: {type: integer, minimum: 1}
+                text: {type: string, maxLength: 2000}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # wording_has_identifier (reasons: {category: 1}), edit_cuts_item, invalid_selection
+  /jobs/{job_id}/risk:
+    parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: "Contract 0.9.0 (D-47): re-identification risk of a table, on the version to share"
+      x-contains-phi: true
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/TableRisk"}}}}
+    post:
+      summary: >
+        Contract 0.9.0 (D-47): coarsen a column of the version to share: ages in ten-year bands, years as
+        decades, or the column left out. Each cell becomes the reviewer's wording (category WORDING).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sheet, column, action]
+              properties:
+                sheet: {type: integer, minimum: 0}
+                column: {type: integer, minimum: 0}
+                action: {type: string, enum: [age_band, decade, drop]}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}
+        "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_request, column_not_found
   /jobs/{job_id}/approve:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
     post:
@@ -345,7 +552,17 @@ paths:
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Approved, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
-        "409": {description: Not approvable, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "409": {description: "Not approvable; changed_meanwhile (0.15.0): a decision was made while the download was checked, and nothing was approved", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+    delete:
+      summary: Take the approval back (R4.5; contract 0.14.0, D-56)
+      description: >
+        The file is open for review again, with every decision as it was, and must be approved again before the next
+        download. A file already downloaded is not affected.
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}
+        "200": {description: Open for review, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "404": {$ref: "#/components/responses/Problem"}
+        "409": {$ref: "#/components/responses/Problem"}   # not_approved
   /jobs/{job_id}/export:
     parameters: [{name: job_id, in: path, required: true, schema: {type: string}}]
     post:
@@ -380,7 +597,8 @@ paths:
             Re-scan found an identifier (code export_blocked). Text the reviewer kept is not a finding (D-25). No bytes are returned. The job, whether
             APPROVED or already EXPORTED, returns to NEEDS_REVIEW with gate REVIEW and gate_reasons
             {export_rescan: n}; it can be approved again only after the reviewer removes, keeps or
-            adds an item and the gate is PASS.
+            adds an item and the gate is PASS. Or the review changed meanwhile (code changed_meanwhile, 0.15.0):
+            no bytes, and the job stays as it is.
           content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}
         "422": {description: Format or header not available for this file, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /jobs/{job_id}/report:
@@ -432,6 +650,7 @@ paths:
                   unknown_tokens: {type: array, items: {type: string}}
         "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "413": {description: "text_too_long (contract 0.10.0): more than 1,000,000 characters, or a JSON body over 8 MiB (any JSON route)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /restore/file:
     post:
       summary: >
@@ -498,6 +717,7 @@ paths:
                   vault: {$ref: "#/components/schemas/VaultStatus"}
         "409": {$ref: "#/components/responses/Problem"}   # vault_exists
         "422": {$ref: "#/components/responses/Problem"}   # invalid_pin, invalid_retention
+        "503": {$ref: "#/components/responses/Problem"}   # key_store_unavailable (0.11.0)
   /vault/unlock:
     post:
       summary: Enter the PIN to open the vault (R7.3); also runs the retention purge if one is due
@@ -514,8 +734,9 @@ paths:
       responses:
         "200": {$ref: "#/components/responses/VaultStatus"}
         "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
-        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up; recovery_needed, vault_other_version (0.11.0)
         "423": {$ref: "#/components/responses/Problem"}   # pin_locked, with retry_after_seconds
+        "503": {$ref: "#/components/responses/Problem"}   # key_store_unavailable (0.11.0)
   /vault/lock:
     post:
       summary: Close the vault (also done on idle timeout, SEC-7)
@@ -538,9 +759,10 @@ paths:
       responses:
         "200": {$ref: "#/components/responses/VaultStatus"}
         "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
-        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up; recovery_needed (0.11.0)
         "422": {$ref: "#/components/responses/Problem"}   # invalid_pin
         "423": {$ref: "#/components/responses/Problem"}   # pin_locked
+        "503": {$ref: "#/components/responses/Problem"}   # key_store_unavailable (0.11.0)
   /vault/recover:
     post:
       summary: Regain access with the recovery passphrase and set a new PIN (R7.5)
@@ -558,7 +780,10 @@ paths:
       responses:
         "200": {$ref: "#/components/responses/VaultStatus"}
         "403": {$ref: "#/components/responses/Problem"}   # recovery_failed
+        "409": {$ref: "#/components/responses/Problem"}   # vault_other_version (0.11.0)
         "422": {$ref: "#/components/responses/Problem"}   # invalid_pin
+        "423": {$ref: "#/components/responses/Problem"}   # recovery_locked, with retry_after_seconds (0.6.0)
+        "503": {$ref: "#/components/responses/Problem"}   # key_store_unavailable (0.11.0)
   /vault/retention:
     put:
       summary: Change the retention period (R7.4); desktop user or Administrator
@@ -604,6 +829,23 @@ paths:
         "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
         "422": {$ref: "#/components/responses/Problem"}   # invalid_token
         "423": {$ref: "#/components/responses/Problem"}   # vault_locked, pin_locked
+  /wordlists:
+    get:
+      summary: "Contract 0.9.0 (D-47): the clinic's word lists, from the vault"
+      x-contains-phi: true
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/WordLists"}}}}
+    put:
+      summary: "Contract 0.9.0 (D-47): replace the clinic's word lists; used for every file checked afterwards"
+      x-contains-phi: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/WordLists"}}}
+      responses:
+        "423": {$ref: "#/components/responses/Problem"}
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/WordLists"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_word_lists
   /history:
     get:
       summary: Task history, newest first (contract 0.4.0). Metadata only, never content

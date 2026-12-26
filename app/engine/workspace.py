@@ -27,7 +27,10 @@ from contracts import (
 from contracts.workspace import parse_time
 
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # Crockford base32, as contracts.TASK_ID
-_RESIDUAL_REASONS = ("verifier", "final_check", EXPORT_RESCAN_REASON)
+# The words the History screen shows for each type, so a search for "Word" finds Word files (QA-032).
+_SOURCE_WORDS = {"txt": "text", "csv": "csv", "docx": "word", "pdf": "pdf", "xlsx": "excel", "json": "json",
+                 "image": "picture", "paste": "pasted text"}
+_RESIDUAL_REASONS = ("verifier", "final_check", "download_check", EXPORT_RESCAN_REASON)
 
 
 def _now() -> str:
@@ -75,27 +78,38 @@ class HistoryStore:
         self._records: dict[str, dict] = {}
         self._tasks: dict[str, str] = {}                # job id -> task code, memory only
         self._audit_day, self._audit_count = "", 0
-        self._load()
+        self._saved = True                               # whether the file holds every record of this copy
+        self._records = self._read() or {}
 
     # -- persistence ---------------------------------------------------------------------------
-    def _load(self) -> None:
-        if self.path is None or not self.path.is_file():
-            return
+    def _read(self) -> dict[str, dict] | None:
+        """The records in the file, or None when there is none that can be read."""
+        if self.path is None:
+            return None
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            records = data.get("records", []) if isinstance(data, dict) else []
         except (OSError, ValueError):
-            records = []                                 # an unreadable history is started afresh
-        for record in records:
-            if isinstance(record, dict) and not validate_history_record(record):
-                self._records[record["task_id"]] = record
+            return None                                  # an unreadable history is started afresh
+        records = data.get("records", []) if isinstance(data, dict) else []
+        return {r["task_id"]: r for r in records if isinstance(r, dict) and not validate_history_record(r)}
+
+    def _catch_up(self) -> None:
+        """Before every change and every reading: what the file holds now. Another running copy of the
+        app writes the same file, and each used to overwrite the other's entries (D-56). While this
+        copy could not save (a full disk), its own records stand."""
+        if self._saved:
+            found = self._read()
+            if found is not None:
+                self._records = found
 
     def _save(self) -> None:
-        if self.path is not None:
-            try:
-                _write_atomic(self.path, {"version": 1, "records": list(self._records.values())})
-            except OSError:                              # a full or read-only disk: kept in memory, work goes on
-                pass
+        if self.path is None:
+            return
+        try:
+            _write_atomic(self.path, {"version": 1, "records": list(self._records.values())})
+            self._saved = True
+        except OSError:                                  # a full or read-only disk: kept in memory, work goes on
+            self._saved = False
 
     def _purge(self) -> None:
         cutoff = datetime.now(timezone.utc) - timedelta(days=int(self.retention_days()))
@@ -150,6 +164,7 @@ class HistoryStore:
         if problems:                                     # never store a record the contract refuses
             raise ValueError("history record refused: " + problems[0].split(":")[0])
         with self._lock:
+            self._catch_up()
             self._records[record["task_id"]] = record
             self._purge()
             self._save()
@@ -157,13 +172,15 @@ class HistoryStore:
     # -- reading -----------------------------------------------------------------------------------
     def list(self, state: str | None = None, query: str | None = None) -> list[dict]:
         with self._lock:
+            self._catch_up()
             self._purge()
             items = sorted(self._records.values(), key=lambda r: r["created_at"], reverse=True)
         if state:
             items = [r for r in items if r["state"] == state]
         if query:
             q = query.strip().upper()
-            items = [r for r in items if q in r["task_id"] or q.lower() == r["source"] or q.lower() in r["source"]]
+            items = [r for r in items if q in r["task_id"] or q.lower() in r["source"]
+                     or q.lower() in _SOURCE_WORDS.get(r["source"], "")]
         return [dict(r) for r in items]
 
     def get(self, task_id: str) -> dict | None:
@@ -173,6 +190,7 @@ class HistoryStore:
 
     def clear(self) -> int:
         with self._lock:
+            self._catch_up()
             n = len(self._records)
             self._records.clear()
             self._save()

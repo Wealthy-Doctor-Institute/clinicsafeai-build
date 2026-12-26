@@ -24,16 +24,22 @@ import asyncio
 import json
 import os
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 
 from app.engine import launch
 from app.engine.desktop import Desktop, StartError, build, dev_switch
+from app.launcher.single import SingleInstance
 
 APP_NAME = "ClinicSafeAI"
 SELF_TEST_NOTE = ("Patient: Maria Gonzalez  MRN: 4482913  DOB: 03/14/1961\n"
                   "Seen today for follow-up of seropositive RA. Phone (419) 555-0182.\n").encode("utf-8")
 SELF_TEST_PIN = "602914"
+# In the user's own temporary folder: nothing is created next to the saved names before the disk check (R1.6).
+INSTANCE_FILE = Path(tempfile.gettempdir()) / "clinicsafeai.lock"
+INSTANCE_WAIT_SECONDS = 8.0           # a window just closed is still locking the saved names
 
 
 def frozen() -> bool:
@@ -105,12 +111,44 @@ def _window_pipes():
     return out, inp
 
 
-def prepare(rules_only: bool = False, status=lambda message: None) -> Desktop:
-    """Everything up to a built engine; raises StartError with a plain message."""
+def prepare(rules_only: bool = False, status=lambda message: None, wait: bool = True) -> Desktop:
+    """Everything up to a built engine; raises StartError with a plain message. With `wait` False the
+    models are still being loaded when it returns (app/engine/late.py)."""
     models = find_models()
     if models is not None:
         os.environ["DEID_MODELS_DIR"] = str(models)
-    return build(ui=True, rules_only=rules_only, status=status)
+    return build(ui=True, rules_only=rules_only, status=status, wait=wait)
+
+
+def _until_closed(pipe) -> None:
+    """Returns when the window has closed its end of the pipe; nothing is ever sent through it.
+
+    On Windows the pipe is looked at four times a second instead of read. While a read waits there, Windows
+    holds back every other question about the same pipe, and some libraries ask one as they load (what
+    kind of file standard input is). The models load while this waits (D-58), so with a read they never
+    finished: the window stayed at its first screen and gave up after ten minutes (found by the first
+    Windows build of 1.6.0).
+
+    Args:
+        pipe: Standard input of the engine child, or None when it has none.
+    """
+    try:
+        if sys.platform != "win32":
+            while pipe is not None and pipe.read(65536):
+                pass
+            return
+        import ctypes
+        import msvcrt
+
+        look = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+        look.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        waiting = ctypes.c_ulong()
+        while pipe is not None and look(msvcrt.get_osfhandle(pipe.fileno()), None, 0, None, ctypes.byref(waiting), None):
+            if waiting.value:
+                os.read(pipe.fileno(), waiting.value)
+            time.sleep(0.25)
+    except (OSError, ValueError):
+        pass
 
 
 # --- in-process calls for the self-test (no sockets) -------------------------------------------
@@ -258,10 +296,16 @@ def main(argv=None) -> int:
         # so plainly: the review screen is never moved into a web browser behind their back.
         from app.launcher import native
         if native.available():
+            place = SingleInstance(INSTANCE_FILE)
+            if not place.acquire(INSTANCE_WAIT_SECONDS):
+                show_window_problem(_ALREADY_OPEN)
+                return 8
             try:
                 return native.run_native(rules_only=args.rules_only, close_after=args.close_after)
             except RuntimeError:
                 pass
+            finally:
+                place.release()
         show_window_problem(_WINDOW_PROBLEM)
         return 7
     # Developers only: --browser (or CLINICSAFEAI_BROWSER=1) serves the screen to a web browser.
@@ -269,6 +313,8 @@ def main(argv=None) -> int:
     return run_window(rules_only=args.rules_only, open_browser=not args.no_browser, close_after=args.close_after)
 
 
+_ALREADY_OPEN = ("ClinicSafeAI is already open, or is still starting or closing. Look for its window among your open "
+                 "windows, or wait a moment and open it again.")
 _WINDOW_PROBLEM = ("ClinicSafeAI can't open its window on this computer. On Windows it needs Microsoft Edge "
                    "WebView2, which comes with Windows 10 and 11: run Windows Update, then open ClinicSafeAI "
                    "again. If it still does not open, ask your IT support.")
@@ -293,27 +339,39 @@ def run_engine_child(args) -> int:
     standard output, a pipe only the window reads, then serves until standard input closes, which
     happens when the window lets go or its process is gone; then it stops and locks the vault."""
     out, inp = _window_pipes()
+    writing = threading.Lock()
 
     def say(kind: str, value) -> None:
-        out.write(json.dumps({kind: value}) + "\n")
-        out.flush()
+        with writing:
+            out.write(json.dumps({kind: value}) + "\n")
+            out.flush()
+
+    def refused(exc: Exception) -> int:
+        """Tells the window why the app cannot go on. Returns the exit code."""
+        code, message = (exc.code, exc.message) if isinstance(exc, StartError) else (
+            1, f"ClinicSafeAI can't start because of an unexpected problem ({type(exc).__name__}). Open it again, "
+               "or ask your IT support.")                       # the type only, never a value
+        say("clinicsafeai_error", {"code": code, "message": message})
+        return code
 
     say("clinicsafeai_status", "Starting")                     # before anything is loaded
     try:
-        desk = prepare(rules_only=args.rules_only, status=lambda message: say("clinicsafeai_status", message))
+        desk = prepare(rules_only=args.rules_only, status=lambda message: say("clinicsafeai_status", message), wait=False)
         desk.start(out=out, ui=True, open_browser=False)       # the start-up line: port and token
-    except StartError as exc:
-        say("clinicsafeai_error", {"code": exc.code, "message": exc.message})
-        return exc.code
-    except Exception as exc:                                    # noqa: BLE001 - the type only, never a value
-        say("clinicsafeai_error", {"code": 1, "message": "ClinicSafeAI can't start because of an unexpected "
-                                   f"problem ({type(exc).__name__}). Open it again, or ask your IT support."})
-        return 1
+    except Exception as exc:                                    # noqa: BLE001
+        return refused(exc)
+
+    def report() -> None:                                       # the PIN screen shows while the models load (D-58)
+        try:
+            desk.wait_ready()
+        except Exception as exc:                                # noqa: BLE001
+            refused(exc)                                        # the window shows it and lets this process go
+        else:
+            say("clinicsafeai_ready", True)
+
+    threading.Thread(target=report, name="clinicsafeai-ready", daemon=True).start()
     try:
-        while inp is not None and inp.read(65536):
-            pass                                                # nothing is sent: only the end counts
-    except (OSError, ValueError):
-        pass
+        _until_closed(inp)
     finally:
         desk.stop()
     return 0

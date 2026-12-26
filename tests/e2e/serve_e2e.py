@@ -8,6 +8,10 @@ given (with DEID_MODELS_DIR pointing to verified models). Prints the usual one-l
 --second-check WORD makes the second check (and the download re-scan) report WORD wherever it shows,
 as OpenMed reported "Heberden" in a synthetic note, so the D-22 path (a kept item the final check
 still finds) runs the same way with rules only and with the models.
+
+--withhold-key FILE: while FILE exists the key store answers as if it held nothing, as on a new
+computer or on a Mac that did not pass the key on (D-52); once FILE is gone it answers again. The
+sign-in test (app/ui/e2e/signin.mjs) makes and removes FILE.
 """
 
 import argparse
@@ -30,7 +34,20 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--models", action="store_true", help="use the verified models in DEID_MODELS_DIR")
 parser.add_argument("--second-check", action="append", default=[], metavar="WORD",
                     help="a word the second check always reports (test stand-in for a model finding)")
+parser.add_argument("--withhold-key", metavar="FILE",
+                    help="while FILE exists, the key store answers as if it held nothing (test stand-in)")
 args = parser.parse_args()
+
+
+class WithheldKeyStore(MemoryKeyStore):
+    """Reads find nothing while the marker file exists; what is written is kept all the same."""
+
+    def __init__(self, marker: str) -> None:
+        super().__init__()
+        self._marker = Path(marker)
+
+    def get(self, name):
+        return None if self._marker.exists() else super().get(name)
 
 
 def also_report(engine, words):
@@ -51,7 +68,8 @@ def also_report(engine, words):
     engine._deid.residual = residual
 
 with tempfile.TemporaryDirectory() as tmp:
-    access = DesktopVault(Path(tmp) / "vault.db", MemoryKeyStore())
+    key_store = WithheldKeyStore(args.withhold_key) if args.withhold_key else MemoryKeyStore()
+    access = DesktopVault(Path(tmp) / "vault.db", key_store)
     if args.models:
         engine = ClinicPrivacyEngine(vault=access)
     else:

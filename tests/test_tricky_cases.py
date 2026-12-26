@@ -69,8 +69,10 @@ def _look(text, word, entity="PATIENT"):
 @pytest.mark.parametrize("text, word, expected", [
     ("Today, I, wIll take a break.", "wIll", "left"),                # odd case: a word
     ("patient will return in two weeks", "will", "left"),            # lower case: a word
-    ("Iris coloboma, right eye.", "Iris", "review"),                 # capitalised, no evidence: asked
-    ("Sandy stool reported.", "Sandy", "review"),
+    ("Iris coloboma, right eye.", "Iris", "left"),                   # a noun follows: a word (D-49)
+    ("Sandy stool reported.", "Sandy", "left"),
+    ("Thanks to Iris.", "Iris", "review"),                           # capitalised, nothing settles it: asked
+    ("Iris reports less pain.", "Iris", "replaced"),                 # a person's verb follows (D-49)
     ("Spoke with Hope, the patient's sister, by phone.", "Hope", "replaced"),   # appositive relative
     ("Her son Will called.", "Will", "replaced"),                    # relative word before
     ("Note from wILL (son): dad will stay with me.", "wILL", "replaced"),

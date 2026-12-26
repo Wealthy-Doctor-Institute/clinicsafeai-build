@@ -60,7 +60,20 @@
             "strict_recall": {"type": "number", "minimum": 0, "maximum": 1},
             "precision": {"type": "number", "minimum": 0, "maximum": 1},
             "per_category": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}},
-            "source_file": {"type": "string"}
+            "source_file": {"type": "string"},
+            "unfamiliar": {
+              "type": "object",
+              "description": "Contract 0.15.0: the same version on notes written by someone who had not seen the detection rules. Shares of the identifiers in them: hidden without a question, held for the reviewer, left visible with nothing asked.",
+              "required": ["dataset", "hidden", "held", "visible", "precision"],
+              "additionalProperties": false,
+              "properties": {
+                "dataset": {"type": "string"},
+                "hidden": {"type": "number", "minimum": 0, "maximum": 1},
+                "held": {"type": "number", "minimum": 0, "maximum": 1},
+                "visible": {"type": "number", "minimum": 0, "maximum": 1},
+                "precision": {"type": "number", "minimum": 0, "maximum": 1}
+              }
+            }
           }
         },
         "confidence": {
@@ -107,7 +120,7 @@
         }
       }
     },
-    "rules_applied": {"type": "array", "items": {"enum": ["dates_to_year", "age_over_89", "zip3_restricted_000"]}},
+    "rules_applied": {"type": "array", "items": {"enum": ["dates_to_year", "age_over_89", "zip3_restricted_000", "names_joined_across_files"]}},
     "release": {
       "type": "object",
       "required": ["gate", "reviewer", "approved_at", "attestation"],

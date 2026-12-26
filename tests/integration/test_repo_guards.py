@@ -11,6 +11,8 @@ import re
 import sys
 from pathlib import Path
 
+from deid import __version__
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # Which top-level project packages each folder may import.
@@ -122,3 +124,16 @@ def test_model_pins_match_dockerfile():
 def test_network_matcher_catches_submodules():
     assert _is_network("urllib.request") and _is_network("azure.identity") and _is_network("requests")
     assert not _is_network("urllib.parse") and not _is_network("http") and not _is_network("requests_like")
+
+
+def test_r1_1_the_install_guide_names_the_version_that_is_built():
+    """The guide is copied into every release as it is (installers.yml); on 2026-12-21 it still told
+    physicians to open the installer of 1.3.1 (D-56)."""
+    guide = (ROOT / "docs" / "install" / "INSTALL.md").read_text(encoding="utf-8")
+    named = set(re.findall(r"ClinicSafeAI(?:-Setup)?-(\d+\.\d+\.\d+)", guide))
+    assert named == {__version__}
+
+
+def test_r6_3_the_version_has_its_benchmark_and_release_notes():
+    assert (ROOT / "benchmark" / f"{__version__}.json").is_file()       # the report's accuracy evidence
+    assert (ROOT / "docs" / "release" / f"v{__version__}.md").is_file()

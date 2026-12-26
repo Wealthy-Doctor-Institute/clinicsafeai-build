@@ -199,3 +199,89 @@ def test_lock_closes_open_files_and_blocks_every_patient_data_route(api):
     # The job was discarded on lock: unlocking does not bring the original text back.
     r = api.get(f"/v1/jobs/{job_id}/view")
     assert r.status_code == 404 and r.json()["code"] == "job_not_found"
+
+
+# -- D-52, contract 0.11.0: a vault that is here while the way into it is not --------------------------
+def _client(access):
+    from app.engine.registry import Registry
+    registry = Registry()
+    registry.register(ReferenceTxtAdapter())
+    registry.writer = ReferenceWriter()
+    engine = ClinicPrivacyEngine(vault=access, engines=("rules",), verify_engines=())
+    app = create_app(engine=engine, vault=access, registry=registry, token=TOKEN, vault_access=access)
+    return TestClient(app, base_url="http://127.0.0.1", headers={"Authorization": f"Bearer {TOKEN}"})
+
+
+def test_d52_a_vault_without_its_key_is_marked_on_the_status_and_answers_recovery_needed(api, tmp_path, capsys):
+    passphrase = setup(api).json()["recovery_passphrase"]
+    api.post("/v1/vault/lock")
+    assert api.get("/v1/vault").json() == {"state": "locked", "retention_days": None}     # key and PIN here: no mark
+
+    moved = DesktopVault(tmp_path / "vault.db", MemoryKeyStore())      # the same vault file, no key on this computer
+    other = _client(moved)
+    capsys.readouterr()
+    assert other.get("/v1/vault").json() == {"state": "locked", "retention_days": None, "recovery_needed": True}
+    r = other.post("/v1/vault/unlock", json={"pin": PIN})
+    assert r.status_code == 409 and r.json()["code"] == "recovery_needed"
+    message = r.json()["message"]
+    assert "recovery passphrase" in message and "not set up" not in message and "choose your PIN" not in message
+    event = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")][-1]
+    assert event["event"] == "vault_unlock" and event["outcome"] == "refused" and event["reason"] == "recovery_needed"
+
+    ok = other.post("/v1/vault/recover", json={"recovery_passphrase": passphrase, "new_pin": NEW_PIN})
+    assert ok.status_code == 200 and ok.json() == {"state": "unlocked", "retention_days": 30}
+    other.post("/v1/vault/lock")
+    assert other.get("/v1/vault").json() == {"state": "locked", "retention_days": None}
+    moved.lock()
+
+
+def test_d52_a_vault_from_another_version_is_named(api, access, tmp_path):
+    from deid.vault import SqlCipherVault
+    from deid.vault.store import SCHEMA_VERSION
+    passphrase = setup(api).json()["recovery_passphrase"]
+    api.post("/v1/vault/lock")
+    key = bytes.fromhex(access._store.get("vault-key"))
+    with SqlCipherVault.open(tmp_path / "vault.db", key) as db:
+        db._set_meta("schema_version", str(SCHEMA_VERSION + 1))
+    r = api.post("/v1/vault/unlock", json={"pin": PIN})
+    assert r.status_code == 409 and r.json()["code"] == "vault_other_version"
+    assert "version" in r.json()["message"] and "checking this file" not in r.json()["message"]
+    r = api.post("/v1/vault/recover", json={"recovery_passphrase": passphrase, "new_pin": NEW_PIN})
+    assert r.status_code == 409 and r.json()["code"] == "vault_other_version" and passphrase not in r.text
+
+
+def test_d52_a_key_store_that_does_not_answer_is_not_an_internal_error(tmp_path):
+    from deid.vault import KeyStoreUnavailable
+
+    class Silent(MemoryKeyStore):
+        down = False
+
+        def get(self, name):
+            if self.down:
+                raise KeyStoreUnavailable("the operating system key store is not available")
+            return super().get(name)
+
+    store = Silent()
+    access = DesktopVault(tmp_path / "vault.db", store)
+    api = _client(access)
+    setup(api)
+    api.post("/v1/vault/lock")
+    store.down = True
+    assert api.get("/v1/vault").json() == {"state": "locked", "retention_days": None}     # the status still answers
+    r = api.post("/v1/vault/unlock", json={"pin": PIN})
+    assert r.status_code == 503 and r.json()["code"] == "key_store_unavailable"
+    assert "checking this file" not in r.json()["message"]
+    store.down = False
+    assert api.post("/v1/vault/unlock", json={"pin": PIN}).status_code == 200
+    access.lock()
+
+
+def test_d52_every_vault_code_has_its_own_plain_message():
+    from app.engine.problems import PROBLEMS
+    from contracts import VAULT_ERROR_STATUS
+    for name, status in VAULT_ERROR_STATUS.items():
+        assert name in PROBLEMS and PROBLEMS[name][0] == status, name
+    texts = [PROBLEMS[name][1] for name in VAULT_ERROR_STATUS]
+    assert len(set(texts)) == len(texts)
+    for word in ("Keychain", "key store", "SQLCipher", "schema", "database"):      # spec 7: no technical terms
+        assert not any(word.lower() in text.lower() for text in texts), word

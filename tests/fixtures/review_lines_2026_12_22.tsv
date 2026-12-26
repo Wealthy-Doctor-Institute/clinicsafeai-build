@@ -1,0 +1,456 @@
+# Lines of the review of 1.6.0 (2026-12-22), all invented: "what 1.5.1 did with each marked detail <TAB> line".
+# Written after reading the rules, to break them: a list of holes, not a measure of accuracy.
+# Details in lines that repeat an ordinary word ("unknown", "None") are not identifiers by themselves.
+# numbers followed by something read as a unit
+hidden	Patient [[30418827]] HR 88 BP 132/78
+hidden	Seen today, [[4482190]] HR 72, afebrile
+hidden	Follow up call to [[5539021]] Ms. Alvarez wants results
+hidden	Smith [[4482190]] fx clinic Tuesday
+asked	Transfer [[7719032]] min assist to chair
+hidden	Transfer from Joplin [[6620481]] MO records requested
+asked	Orders for [[4482190]] caps sent
+asked	Chart [[4482190]] FT job, smoker
+hidden	Admit [[88210934]] MS exacerbation
+visible	Re [[55190237]] L Hip pain
+hidden	Re [[55190237]] MIN assist x1
+# model/lot/version before a number
+visible	Patient lot [[48210955]] in waiting room
+hidden	Cat [[90311782]] Smith, needs callback
+# eponym surnames positive / negative
+hidden	[[Allen]] positive for COVID, moved to isolation
+hidden	[[Thomas]] negative for influenza, discharged
+hidden	[[Murphy]] positive for MRSA, contact precautions
+hidden	[[Patrick]] positive for strep, start amoxicillin
+hidden	[[Thompson]] negative for DVT, okay to go home
+hidden	[[Hoover]] positive for flu A, isolate
+hidden	[[Weber]] positive for C diff, bleach clean
+asked	[[Schober]] negative for covid, visitor allowed
+visible	[[Noble]] positive for RSV, on 2L
+asked	[[Faber]] positive for covid, family told
+asked	[[Moro]] negative for TB, ok to share room
+hidden	[[Cullen]] positive for influenza, isolate
+hidden	[[Barlow]] neg for strep, reassured mother
+hidden	[[Levine]] positive for UTI, start macrobid
+# eponym surnames and strict nouns
+hidden	[[Harris]] dressing changed at 0900, tolerated well
+hidden	[[Lewis]] drain pulled, site dry
+visible	[[Turner]] cath removed, voided x2
+visible	[[Thompson]] collar on until cleared
+visible	[[Wells]] tube feeds at 40, no residual
+visible	[[Kelly]] catheter out, voided 300 mL
+asked	[[Clark]] levels drawn before am dose
+visible	[[Murphy]] drain output 40 mL overnight
+hidden	[[Jackson]] dressing changed twice, wife helps at home
+asked	[[Jones]] procedure moved to Friday, daughter will drive
+hidden	[[Scott]] splint loose, rewrapped
+hidden	[[Mayo]] dressing changed, son at bedside
+hidden	[[Lawrence]] cath lab at 0800, NPO
+asked	[[Harrington]] shunt series done, headache better
+visible	[[Gardner]] disease progressing, family meeting Thursday
+visible	[[Fisher]] scores 7/10 for pain, wants more meds
+visible	[[Hunt]] levels pending, recheck in am
+hidden	[[Hamilton]] bypass on Tuesday, consent signed
+visible	[[Garden]] excision healing well
+hidden	[[Lynch]] tumor board Friday, please call wife
+hidden	[[Morrow]] position changed q2h, skin intact
+visible	[[Graham]] operation went well, daughter updated
+hidden	[[Foley]] discontinued his meds, wife upset
+hidden	[[Foley]] out to lunch, back at 2, wants to talk
+hidden	[[Foley]] discharged home with daughter
+hidden	[[Foley]] removed his IV again, sitter ordered
+hidden	Called [[Baker]] about cyst results
+visible	[[Bell]] palsy better, mom called to say thanks
+visible	[[Wilson]] disease free at 5 years, cried with husband
+# all-caps surnames that are abbreviations
+hidden	[[NG]], KEVIN here for follow up of diabetes
+hidden	Seen with [[RAI]], daughter, who interprets
+hidden	Told [[NG]] to stop aspirin before surgery
+hidden	Spoke with [[NG]], wife, about discharge
+hidden	[[RAI]] called about refill, please call back
+visible	CC: [[LE]], cardiology
+hidden	Handoff to [[TED]], night nurse
+hidden	[[TED]] called, wants results
+hidden	[[ART]] called, wants results
+hidden	[[MAC]] called, wants results
+hidden	Son [[MAC]] will drive her home
+hidden,hidden	Reviewed by [[HO]] and [[NG]] on rounds
+hidden	[[MI]], her sister, gave the history
+# names that are products, medicines, programmes, doses
+hidden	[[Chip]] called, wants results
+hidden	Spoke with [[Chip]] about the plan
+hidden	Her son [[Chip]] drives her
+hidden	[[Yaz]] called about her ride
+hidden	Seen by [[Im]] last week for the same thing
+hidden	Discussed with [[Im]], who agrees
+hidden	Consult from [[Po]] appreciated
+hidden	Her daughter [[Mirena]] lives with her
+hidden	Her neighbor [[Soma]] checks on her
+hidden	[[Carbo]] called, wants results
+hidden	Seen by [[Carbo]] in clinic last month
+visible	[[Concerta]] called, wants results
+hidden	Her aide [[Evista]] helps with bathing
+hidden	[[Savella]] called, says rash is worse
+visible	Seen by [[Pain]] last year
+# makers as people
+hidden	Insulin pump site changed by [[Abbott]], no redness
+hidden	Valve replaced by [[Zimmer]] in 2019
+hidden	Stent placed by [[Baxter]] last spring
+hidden	Hearing aid fitted by [[Stryker]], doing well
+hidden	Lens implant by [[Philips]] went well
+hidden	Hip done by [[Zimmer]] in Tulsa
+hidden	CPAP mask teaching by [[Roche]], good fit
+hidden	[[Baxter]] pump alarm, daughter called
+hidden	Pacemaker checked by [[Medtronic]] rep
+# names before a number read as a day
+hidden	Wei [[Sun]], 64, presents with chest pain
+hidden	Anna [[March]], 54, presents with cough
+hidden	Wei [[Sun]] 64 here for follow up
+hidden	Min-ji [[Jun]], 45, new patient
+hidden	Li [[Sun]] 12 Rm waiting
+hidden	Patient Anna [[March]] 22 weeks pregnant
+hidden	Grace [[Sun]], 7, with mom
+hidden	Mei [[Sun]] 3 doses given
+hidden	Tomas [[Mon]], 41, back pain
+visible	Peter [[Sat]], 63, knee pain
+# names cut before a department word
+hidden	Discussed with Maria [[Clinic]] today
+hidden	Saw John [[Page]] today
+visible	Saw Bob [[Exam]] today
+# dates after a measure
+visible	MMSE [[5/24]]: 26/30, stable from last year
+visible	MoCA [[4/12]] 24/30
+hidden	Berg [[3/12]] 48/56
+hidden	Pain clinic [[4/12]], then PT
+visible,hidden	Pain [[4/12]], better [[4/20]]
+visible	PHQ-9 [[3/20]] was 14
+visible	Vision [[10/12]] 20/40 both eyes
+visible	Reflexes [[6/20]] normal, now absent
+visible	Strength [[5/6]] 4/5, today 5/5
+visible	Gait and vision [[9/30]] ok
+hidden	Bishop [[7/8]] 6, induced next day
+hidden	ROM [[5/28]] 0-90, today 0-110
+visible	Grade [[4/12]] biopsy, stage pending
+visible	Apgar [[8/9]] at birth
+hidden,hidden	Fell [[2/2]] hip fracture, repaired [[2/4]]
+hidden	Braden [[6/20]] 18, skin intact
+visible	Stage [[3/12]] scan, no change
+visible	INR [[3/14]] 2.3
+visible	Moca [[3/10]] then 24/30
+# initials and small names
+asked	told [[bill]] to bring his meds
+asked	spoke with [[bill]], her husband
+asked	husband [[bill]] at bedside
+visible	her son [[will]] called
+asked	per [[grace]], ok to go home
+visible	aide [[hope]] will help with baths
+visible	[[page]] called back, wants results
+visible	[[ward]] called, wants results
+asked	son [[chase]] will drive
+asked	dtr [[faith]] updated
+asked	wife [[pat]] at bedside
+hidden	pt's friend [[church]] drove him
+asked	seen with [[page]], his wife
+# places among clinical words
+asked	Lives in [[Normal]] with her son
+hidden	Moved here from [[Normal]], IL last spring
+hidden	Born in [[Reading]], raised on a farm
+visible	She is from [[Mobile]] and lives alone
+hidden	Drove in from [[Superior]] this morning
+hidden	Grew up in [[Glasgow]], moved at 20
+hidden	Lives near [[Bethesda]] with two cats
+hidden	Lives alone in [[Lebanon]], daughter nearby
+hidden	Travels from [[Peru]] weekly for dialysis
+hidden	Home in [[Cuba]], needs ride, 90 min drive
+hidden	Trip to [[Florence]] was cancelled
+hidden	Visited [[Jordan]] and her baby last week, exposed to flu
+hidden	Visiting [[Jordan]] in the hospital when she fell
+hidden	Native of [[Paris]], retired teacher
+hidden	Vacation in [[Holland]], MI, fell on the pier
+hidden	Back from [[Poland]], OH where her sister lives
+asked	Served in [[Turkey]], hearing loss since
+hidden	Lives at [[4 West]] End, apt 2
+hidden	Drives a bus in [[Boston]], bowel prep given
+hidden	Works for the [[Mercy]] sisters
+hidden	Works at the [[General]] as a cook
+hidden	Employer: [[Center]] Tire
+# eponyms and hospitals, people in clinical positions
+visible	Seen by [[Hashimoto]] for thyroid
+visible	[[Parkinson]] follow up Tuesday, call daughter
+visible	[[Crohn]] called about his bill
+visible	[[Addison]] noted to be sleepy, mom worried
+visible	[[Graves]] is here with his wife
+visible	[[Graves]] called, eye pain worse
+visible	[[Paget]] seen in clinic, stable
+visible	[[Turner]] syndrome clinic, bring records
+visible	[[Down]] called, wants results
+visible	[[Still]] here at 5, wants to go home
+hidden	[[Barrett]] scoped last week, no dysplasia
+hidden	Hx per [[Barrett]], who lives with her
+visible	[[Marfan]] called, wants results
+visible	[[Hodgkin]] here for labs
+visible,hidden	[[Osler]] nodes: none; [[Osler]] will see him Monday
+hidden	[[Holter]] called, wants results
+hidden	[[Holter]]: no show today
+hidden	[[Kerley]] B, 64F, chest pain
+hidden	[[Broca]] called about the scan
+hidden	[[Whipple]] scheduled Thursday, wife driving
+hidden	[[Whipple]] here for wound check, wife driving
+hidden	[[Nissen]] here for wound check
+hidden	[[Lisfranc]] called, wants results
+hidden	[[Hickman]] removed the dressing himself
+hidden	[[Hickman]] patent attorney, retired
+hidden	[[Hoyer]] here with son
+hidden	[[Hoyer]] lift driver, retired
+visible	[[Romberg]] positive for covid
+visible	[[Homans]] positive for covid, isolate
+visible	[[Kernig]] positive for covid, isolate
+hidden	[[Bovie]] called, wants results
+hidden	[[Dercum]] called, wants results
+visible	[[Tinel]] here for injection
+visible	[[Babinski]] here for injection, wife waiting
+asked	[[Snellen]] here for injection
+hidden	[[Goldmann]] here for injection
+visible	[[Mallampati]] here for injection
+visible	[[Finkelstein]] positive for covid
+visible	[[Phalen]] positive for covid
+visible	[[Lachman]] positive for covid
+visible	[[Spurling]] positive for flu, isolate
+visible	[[Kaplan]] disease free since 2019
+hidden	Dx per [[Kaplan]]: gout
+hidden	history of [[Barrett]]'s with her husband
+# record numbers in clinical looking places
+hidden	O2 sat ok, ref [[RX4482190]] sent
+hidden	DRG [[448219]] billed
+hidden	Room 4 [[4482190]] waiting
+hidden	Call back [[555-0142]] after 3
+hidden	Level 3 [[99213]] apt code
+hidden	Badge [[4471]] signed out narcotics
+hidden	ID checked by [[1432]]
+visible	Last four [[1415]] confirmed
+visible	Patient's last 4 [[1987]]
+hidden	Locker [[A4471]] keys returned
+hidden	Claim denied, [[W7732190]] resubmitted
+hidden	Case [[24-1187]] with the coroner
+asked	Docket [[24-CR-1187]] on Friday
+hidden	Plate [[7XKR221]] in lot B
+hidden	Trial ID [[KEYNOTE-1187]]
+hidden	C5 [[C5-1187]] chart pulled
+partly	Study [[NRG-A1187]] subject number 12
+# ages
+hidden	[[9l]]-year-old woman with cough
+hidden	[[93]]F, cough
+hidden	Turned [[91]] last week, lives alone
+hidden	[[94]] y F with fall
+hidden	age [[97]] and sharp
+# relatives and roles
+hidden	Mother: [[unknown]] Smith
+hidden	Father [[None]] Ndlovu
+hidden	Sister [[Core]] present
+hidden	Brother [[Case]] at bedside
+hidden	Friend [[Post]] at bedside
+visible	Aide [[Day]] at bedside
+visible	Nephew [[Echo]] at bedside
+hidden	Dr [[Ice]] agrees
+hidden	Mr [[Part]] agrees
+hidden	Ms [[Bone]] agrees
+hidden	[[Bone]] agrees with plan, sign forms today
+hidden	[[Self]] here with wife for wound check
+visible	[[Reason]] here with wife for wound check
+visible	[[Heart]] here with wife for wound check
+visible	[[Center]] here with wife for wound check
+visible	[[Fellows]] here with wife for wound check
+visible	[[Head]] here with wife for wound check
+visible	[[Hand]] called, wife driving
+hidden	Signed, [[Hand]] MD
+hidden	Signed: [[Short]], RN
+visible	[[Short]] seen for wound check
+visible	[[Long]] seen for wound check, daughter present
+visible	[[Case]] seen for wound check
+visible	[[Page]] seen for wound check
+visible	[[Post]] seen for wound check
+visible	[[Ward]] seen for wound check
+visible	[[Day]] seen for wound check
+# handoff lists: a surname that is an eponym, and what a nurse writes after it
+hidden	Rm 4: [[Allen]], positive for COVID, on 2L
+hidden	Mrs. [[Allen]] positive for COVID
+hidden	Pt [[Allen]] positive for COVID
+hidden	[[Allen]] tested positive for COVID
+hidden	[[Smith]] positive for COVID, moved to isolation
+asked	[[Garcia]] dressing changed at 0900
+hidden,hidden	[[Harris]] and [[Lewis]] both positive for flu
+hidden	[[Murphy]] - drain pulled
+hidden	[[Murphy]]: drain pulled
+hidden	[[Bennett]] negative for TB, may return to work
+hidden	[[Kelly]] neg for covid, off precautions
+hidden	[[Simpson]] positive for norovirus, enteric precautions
+asked	[[Ross]] positive for MRSA nares
+hidden	[[Graham]] positive for influenza A
+visible	[[Hunter]] positive for strep
+hidden	[[Wright]] positive for c diff
+visible	[[Fisher]] negative for HIV, told by phone
+visible	[[Turner]] negative for gonorrhea, called her
+visible	[[Allen]] test positive, partner notified
+hidden	[[Thomas]] positive HIV test, needs counseling
+hidden	[[Barton]] neg, told mom
+hidden	[[Osler]] negative for covid
+hidden	[[Kaplan]] positive for covid
+hidden	[[Bell]] positive for pertussis, household treated
+hidden	[[Wilson]] positive for syphilis, treated
+visible	[[Parkinson]] positive for covid
+visible	[[Rose]] positive for flu
+visible	[[Hope]] positive for flu
+visible	[[Mason]] cath at 1000, NPO
+visible	[[Marshall]] catheter changed, urine clear
+hidden	[[Douglas]] splint off tomorrow
+asked	[[Bowman]] tube feeding at 55 mL/h
+visible	[[Clark]] boot fitted, NWB
+visible	[[Cooper]] ligament repair Friday
+hidden	[[Miller]] tube out, tolerating clears
+hidden	[[Henry]] shunt revision Monday, parents aware
+hidden	[[Lewis]] excision site clean
+hidden	[[Harris]] operation postponed, daughter told
+visible	[[Bishop]] class starts Monday, diabetes education
+hidden	[[Carey]] levels due at 0600
+hidden	[[Cameron]] scale weight 82 kg
+asked	[[Potter]] boot off for shower
+visible	[[Marshall]] scores low on memory testing
+# in a sentence, not a list
+hidden	Spoke with [[Allen]] about drain care
+hidden	Her aide [[Harris]] changed the dressing
+hidden	Dressing changed by [[Harris]]
+hidden	Told [[Lewis]] drain can come out Friday
+hidden	Asked [[Scott]] to hold splint
+hidden	Wound care nurse [[Jackson]] dressing changes daily
+# initials and short surnames in capitals
+hidden	PATIENT [[NG]] SEEN TODAY
+visible	[[NG]] called about refill, please call back
+hidden	Referred by [[NG]], cardiology
+hidden,hidden	Discussed with [[RAI]] and [[NG]]
+hidden	[[HO]] called about refill, please call back
+hidden	[[LE]] called about refill, please call back
+visible	[[DO]] called about refill, please call back
+hidden	[[LAM]] called about refill, please call back
+hidden	[[VU]] called about refill, please call back
+hidden	Consented by [[MI]] on admission
+visible	Pt [[NG]] tube placement
+visible	Dtr [[ANA]] at bedside
+hidden	Seen with [[AMA]], sister
+# surnames that are days and months
+hidden	Li [[Sun]] 12 weeks postpartum
+hidden	Mei [[Sun]] 2 yo with fever
+hidden	Hao [[Sun]] 40 here for physical
+hidden	Robert [[March]] 31 M cough
+hidden	Ellen [[March]] 12 days post op
+hidden	David [[Sun]] 15 min visit
+hidden	Karen [[March]] 2 tabs daily given
+hidden	Joan [[Mar]], 71, fall
+# makers as clinicians
+hidden	IV restarted by [[Baxter]] at 0200
+hidden	Pump rate checked by [[Baxter]], RN
+hidden	Monitor alarm answered by [[Abbott]]
+hidden	Meter teaching with [[Abbott]] tomorrow
+hidden	[[Abbott]] lead placement Friday, NPO
+hidden	[[Zimmer]] knee pain worse, wants injection
+hidden	[[Stryker]] hip pain worse, wants injection
+asked	[[Baxter]] knee pain worse, wants injection
+hidden	[[Siemens]], insulin teaching done
+hidden	Spoke with [[Zimmer]] about hearing aid
+# numbers
+hidden	Fax to clinic, chart [[30418827]] fx clinic
+hidden	Jones [[30418827]] HR 88
+hidden	Pt [[30418827]] MO resident
+hidden	Garcia [[30418827]] fx clinic
+hidden	Garcia [[30418827]] min assist
+hidden	Garcia [[30418827]] times two
+hidden	Garcia [[30418827]] steps to follow
+visible	Garcia [[30418827]] units given
+hidden	Garcia [[30418827]] caps refilled
+hidden	Garcia [[30418827]] FT job
+hidden	Garcia [[30418827]] MS clinic
+hidden	Garcia [[30418827]] OS cataract
+visible	Garcia [[30418827]] L Hip pain
+visible	Garcia [[30418827]] L knee pain
+hidden	Garcia [[30418827]] knee pain
+hidden	Garcia [[418827]] fx clinic
+hidden	Garcia [[418827]] knee pain
+hidden	Garcia [[41882]] knee pain
+visible	Garcia lot [[30418827]]
+hidden	Garcia, cat [[30418827]], dog
+asked	Seen [[418827]] mos ago per chart
+hidden	Called [[418-8270]] twice
+asked	Room 212 [[30418827]] knee pain
+hidden	Case number [[24-1187]] with the coroner
+hidden	Employee [[44718]] exposed to TB
+hidden	Locker combination [[14-22-36]]
+hidden	Plate [[7XKR221]] in the lot
+hidden	Policy ends in [[8841]]
+hidden	Pharmacy BIN [[610014]]
+hidden	Social ends [[4471]]
+# dates beside scores
+hidden	Berg [[3/12]] 48/56, better
+hidden	Berg [[3/12]]: 48/56
+hidden	MMSE done [[5/24]], 26/30
+visible	MMSE [[5/24]] 26/30
+hidden	Tinetti [[6/20]] 18/28
+hidden	Katz [[5/6]] 4/6
+visible	KOOS [[4/20]] improved
+hidden	NIHSS [[5/12]] 4, today 2
+hidden	Braden [[9/20]] 14
+hidden	TUG [[5/8]] 14 s, today 11 s
+hidden	FIM [[7/18]] improved
+hidden	Barthel [[6/10]] improved, home soon
+hidden	SLUMS [[3/30]] 22/30
+hidden	Epworth [[8/24]] 11
+hidden	ROM [[5/28]] limited, today full
+visible	Pain [[4/10]] onset, worse since
+visible	Vision [[3/20]] blurry, now clear
+visible,hidden	Strength [[4/5]] improved, seen again [[4/12]]
+hidden	Shingles [[2/2]] infection cleared
+hidden	Seen [[2/2]] pneumonia, better now
+hidden,hidden	Admitted [[2/2]] sepsis, home [[2/9]]
+hidden	ED [[2/2]] fall with hip fracture
+hidden,hidden	Sick [[2/2]] UTI, rechecked [[2/9]]
+# towns and countries
+hidden	Moved from [[Lebanon]] last year, sister lives there
+hidden	Visiting from [[Peru]], IN for the week
+hidden	Drives in from [[Mexico]], MO every month
+hidden	Trip to [[Cuba]], MO for the funeral
+visible	Visited [[Poland]], ME with her sister
+hidden	Honeymoon in [[Jamaica]], VT was cut short
+hidden	Travels to [[Jordan]], MN for work
+hidden	Native of [[Norway]], ME, retired logger
+hidden	Vacationed in [[China]], ME last summer
+asked	Returned from [[Lebanon]] on Friday with cough
+# a relative, a friend or an aide who has the name of a thing
+asked	Lives with [[Chip]] and two cats
+hidden	Husband [[Chip]] will drive
+hidden	[[Chip]], her husband, will drive
+hidden	Sister [[Carbo]] will drive
+hidden	Neighbor [[Pain]] will drive
+visible	Patient [[Pain]], Thomas seen today
+asked	[[Bone]], Mary seen today
+visible	[[Head]], James seen today
+asked	[[Hand]], Cheryl seen today
+asked	[[Case]], Alma seen today
+hidden	[[Center]], Alma seen today
+visible	[[Line]], Alma seen today
+hidden	[[Board]], Alma seen today
+visible	[[Room]], Alma seen today
+visible	[[Fellows]], Alma seen today
+hidden	[[Church]], Alma seen today
+asked	[[Sharp]], Alma seen today
+visible	[[Good]], Alma seen today
+visible	[[Strong]], Alma seen today
+asked	[[Hart]], Alma seen today
+# names in small letters
+asked	spoke with [[ward]] about meds
+asked	told [[page]] to call back
+asked	her son [[chase]] will drive
+visible	seen by [[good]] last week
+asked	[[sharp]] called, wants results
+visible	[[church]] called, wants results
+asked	[[strong]] called, wants results
+asked	her husband [[bill]] agrees
+asked	her friend [[case]] agrees
+asked	wife [[grace]] agrees
+asked	mother [[joy]] agrees

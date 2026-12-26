@@ -8,7 +8,8 @@ in "C:\\Program Files (x86)\\Inno Setup 6", or given with --iscc). If the progra
 fit in one 2 GB setup file, the setup is split into Setup.exe plus .bin files kept together.
 
 macOS: dist/installer/ClinicSafeAI-<version>.dmg with ClinicSafeAI.app (the models inside the app,
-where the launcher looks for them) and a link to Applications, so the physician drags one icon.
+where the launcher looks for them) and a link to Applications, so the physician drags one icon. The
+image is one file while a release can hold it (2.14 GB); a larger one is split into parts.
 
 Nothing is downloaded. The models are checked against MANIFEST.json before they are packed, the
 same check the app runs at every start. Build on the system the installer is for.
@@ -60,10 +61,11 @@ def find_iscc(given: str | None) -> str:
     raise SystemExit("Inno Setup 6 not found. Install it (choco install innosetup) or pass --iscc <path to ISCC.exe>.")
 
 
-MAX_FILE_BYTES = 2_000_000_000            # under GitHub's 2 GiB limit for one release file
+MAX_FILE_BYTES = 2_000_000_000            # one part of an installer that is split
+MAX_WHOLE_BYTES = 2_140_000_000           # one file in a GitHub release: under 2 GiB (2,147,483,648 bytes)
 
 
-def windows(iscc: str, ver: str) -> list[Path]:
+def windows(iscc: str, ver: str, *, split: bool = False) -> list[Path]:
     app = DIST / "ClinicSafeAI"
     if not (app / "ClinicSafeAI.exe").is_file():
         raise SystemExit("dist/ClinicSafeAI/ClinicSafeAI.exe not found: run scripts/build_launcher.py --models models first.")
@@ -72,12 +74,16 @@ def windows(iscc: str, ver: str) -> list[Path]:
     for old in OUT.glob("ClinicSafeAI-Setup-*"):
         old.unlink()
     command = [iscc, "/Q", f"/DAppVersion={ver}", f"/DSourceDir={app}", f"/DOutputDir={OUT}", str(ISS)]
-    done = subprocess.run(command, cwd=ISS.parent)
-    if done.returncode != 0:
-        # The usual reason is size: one setup file holds at most about 2 GB. Split it instead.
-        print("One setup file was not possible; building Setup.exe with .bin parts.", file=sys.stderr)
+    if not split:
+        done = subprocess.run(command, cwd=ISS.parent)
+        # Inno Setup can succeed even though the result exceeds our release asset limit.
+        split = done.returncode != 0 or any(f.stat().st_size > MAX_FILE_BYTES for f in OUT.glob("ClinicSafeAI-Setup-*"))
+    if split:
+        print("Building Setup.exe with .bin parts.", file=sys.stderr)
         subprocess.run(command[:-1] + ["/DSpan=1", str(ISS)], cwd=ISS.parent, check=True)
     files = sorted(OUT.glob("ClinicSafeAI-Setup-*"))
+    if split and not any(f.suffix.lower() == ".bin" for f in files):
+        raise SystemExit("Inno Setup did not write the data parts.")
     if not any(f.suffix.lower() == ".exe" for f in files):
         raise SystemExit("Inno Setup did not write the installer.")
     if any(f.stat().st_size > MAX_FILE_BYTES for f in files):
@@ -114,11 +120,11 @@ def macos(ver: str) -> list[Path]:
     OUT.mkdir(parents=True, exist_ok=True)
     dmg = OUT / f"ClinicSafeAI-{ver}.dmg"
     dmg.unlink(missing_ok=True)
-    # LZMA (ULMO, macOS 10.15 and later; the app needs macOS 12) packs the models tighter than zlib.
+    # LZMA (ULMO, macOS 10.15 and later; the app needs macOS 14) packs the models tighter than zlib.
     subprocess.run(["hdiutil", "create", "-volname", "ClinicSafeAI", "-srcfolder", str(stage), "-fs", "HFS+",
                     "-format", "ULMO", "-ov", str(dmg)], check=True)
     shutil.rmtree(stage, ignore_errors=True)
-    if dmg.stat().st_size <= MAX_FILE_BYTES:
+    if dmg.stat().st_size <= MAX_WHOLE_BYTES:      # one file to open (R1.1); 1.3.1 is 2.06 GB
         return [dmg]
     # Like the Windows .bin parts: GitHub release files are limited to 2 GiB, so a larger image is
     # split into ClinicSafeAI-<v>.dmg plus .002.dmgpart parts, which macOS opens together from one
@@ -136,10 +142,11 @@ def macos(ver: str) -> list[Path]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--iscc", help="path to Inno Setup's ISCC.exe (Windows)")
+    parser.add_argument("--split-windows", action="store_true", help="Build the Windows installer in parts immediately")
     args = parser.parse_args(argv)
     ver = version()
     if sys.platform == "win32":
-        files = windows(find_iscc(args.iscc), ver)
+        files = windows(find_iscc(args.iscc), ver, split=args.split_windows)
     elif sys.platform == "darwin":
         files = macos(ver)
     else:

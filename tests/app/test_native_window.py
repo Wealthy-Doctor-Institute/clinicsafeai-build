@@ -36,6 +36,9 @@ class FakeWindow:
         for handler in self.events.loaded:
             handler()
 
+    def load_html(self, page):
+        self.loaded.append(page)
+
     def evaluate_js(self, script):
         # pywebview wraps this call in eval(); the screen's content security policy forbids eval,
         # so in the real window it fails. The app must never depend on it (D-40).
@@ -114,6 +117,9 @@ class FakeDesk:
     def url(self):
         return "http://127.0.0.1:5555/#token=launch-token"
 
+    def wait_ready(self):
+        pass
+
     def stop(self):
         self.stopped += 1
 
@@ -139,6 +145,17 @@ def test_a_start_up_refusal_is_shown_in_the_window(fake_webview, monkeypatch):
     assert native.run_native() == 4
     window = fake_webview.windows[0]
     assert window.loaded == [] and any("BitLocker" in s and "stop" in s for s in window.scripts)
+
+
+def test_d58_models_that_cannot_be_used_stop_the_screen_that_is_already_open(fake_webview, monkeypatch):
+    """The PIN screen shows while the models are checked: a file that is not as delivered closes it."""
+    class Failing(FakeDesk):
+        def wait_ready(self):
+            raise StartError("ClinicSafeAI's files are damaged. Install it again.", 5)
+    monkeypatch.setattr(native, "prepare", lambda rules_only, status: Failing())
+    assert native.run_native() == 5
+    screen, stopped = fake_webview.windows[0].loaded
+    assert screen.startswith("http://127.0.0.1") and "Install it again." in stopped and "card stop" in stopped
 
 
 def test_the_window_self_test_checks_the_screen_and_the_bridge(fake_webview, monkeypatch, capsys):

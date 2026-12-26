@@ -6,7 +6,7 @@
 import { saveThroughWindow, type WindowBridge } from "./desktop.ts";
 import type {
   Box, DeletedCounts, Health, HistoryRecord, Job, Preferences, Problem, Report, RestoreResult, RestoredFile,
-  TestLabRun, VaultStatus, View,
+  TableRisk, TestLabRun, VaultStatus, View, WordLists,
 } from "./types.ts";
 
 const KEY = "clinicsafeai.token";
@@ -59,7 +59,7 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
   try {
     res = await fetch(`/v1${path}`, { ...init, headers, cache: "no-store", credentials: "omit" });
   } catch {
-    throw new ApiError("ClinicSafeAI is not running. Please start it again, then reload this page.", "offline", 0);
+    throw new ApiError("ClinicSafeAI has stopped. Please close this window and open ClinicSafeAI again.", "offline", 0);
   }
   if (!res.ok) {
     let problem: Partial<Problem> = {};
@@ -130,26 +130,51 @@ export async function saveFile(name: string, blob: Blob): Promise<boolean> {
 
 export const api = {
   health: () => json<Health>("/health"),
-  upload: (file: File, origin: "file" | "paste" = "file") => {
+  /** With `background`, the engine answers at once and checks the file in turn (contract 0.8.0). */
+  upload: (file: File, origin: "file" | "paste" = "file", background = false) => {
     const form = new FormData();
     form.append("file", file);
     form.append("origin", origin);
-    return json<Job>("/jobs", { method: "POST", body: form });
+    return json<Job>(background ? "/jobs?wait=false" : "/jobs", { method: "POST", body: form });
   },
   job: (id: string) => json<Job>(`/jobs/${encodeURIComponent(id)}`),
   discard: (id: string) => call(`/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   view: (id: string) => json<View>(`/jobs/${encodeURIComponent(id)}/view`),
-  decide: (id: string, findingId: string, action: "remove" | "keep" | "undo") =>
-    post<Job>(`/jobs/${encodeURIComponent(id)}/findings/${encodeURIComponent(findingId)}`, { action }),
+  /** Decide an item; with scope "same" every open place of its value, and with remember also later
+   * files (contract 0.12.0). */
+  decide: (id: string, findingId: string, action: "remove" | "keep" | "undo" | "reopen",
+    options: { scope?: "one" | "same"; remember?: boolean } = {}) =>
+    post<Job>(`/jobs/${encodeURIComponent(id)}/findings/${encodeURIComponent(findingId)}`, { action, ...options }),
+  /** Give an item another type (contract 0.8.0). */
+  retype: (id: string, findingId: string, category: string) =>
+    post<Job>(`/jobs/${encodeURIComponent(id)}/findings/${encodeURIComponent(findingId)}`, { action: "retype", category }),
   add: (id: string, unitId: string, start: number, end: number, category: string, everywhere = false) =>
     post<Job>(`/jobs/${encodeURIComponent(id)}/findings`, { unit_id: unitId, start, end, category, everywhere }),
-  /** One page as a picture: as uploaded or as it will be shared. Patient data: shown, never kept. */
-  page: async (id: string, page: number, version: "original" | "shared") =>
-    (await call(`/jobs/${encodeURIComponent(id)}/pages/${page}?version=${version}`)).blob(),
+  /** Mark the words inside a box drawn on a page (contract 0.8.0). */
+  addOnPage: (id: string, page: number, box: Box, category: string, everywhere = false) =>
+    post<Job>(`/jobs/${encodeURIComponent(id)}/findings`, { page, box, category, everywhere }),
+  /** The reviewer's own wording in place of characters start..end of a unit (contract 0.8.0). */
+  edit: (id: string, unitId: string, start: number, end: number, text: string) =>
+    post<Job>(`/jobs/${encodeURIComponent(id)}/edits`, { unit_id: unitId, start, end, text }),
+  /** One page as a picture: as uploaded, as it will be shared, or the page of the PDF download
+   * (contract 0.8.0). Patient data: shown, never kept. */
+  page: async (id: string, page: number, version: "original" | "shared" | "download", signal?: AbortSignal) =>
+    (await call(`/jobs/${encodeURIComponent(id)}/pages/${page}?version=${version}`, { signal })).blob(),
   cover: (id: string, page: number, box: Box) => post<Job>(`/jobs/${encodeURIComponent(id)}/areas`, { page, box }),
   uncover: async (id: string, areaId: string) =>
     (await call(`/jobs/${encodeURIComponent(id)}/areas/${encodeURIComponent(areaId)}`, { method: "DELETE" })).json() as Promise<Job>,
   approve: (id: string) => post<Job>(`/jobs/${encodeURIComponent(id)}/approve`, { attestation: true }),
+  /** Takes the approval back: the file can be changed and approved again (contract 0.14.0). */
+  withdrawApproval: (id: string) =>
+    call(`/jobs/${encodeURIComponent(id)}/approve`, { method: "DELETE" }).then((r) => r.json() as Promise<Job>),
+  /** Re-identification risk of a table, and a column made coarser (contract 0.9.0). */
+  risk: (id: string) => json<TableRisk>(`/jobs/${encodeURIComponent(id)}/risk`),
+  coarsen: (id: string, sheet: number, column: number, action: string) =>
+    post<Job>(`/jobs/${encodeURIComponent(id)}/risk`, { sheet, column, action }),
+  wordLists: {
+    get: () => json<WordLists>("/wordlists"),
+    put: (lists: WordLists) => send<WordLists>("PUT", "/wordlists", lists),
+  },
   /** The engine re-checks the file as written before it returns any bytes (R5.4). */
   export: async (id: string, format: string, header = false) =>
     download(await call(`/jobs/${encodeURIComponent(id)}/export`, {

@@ -31,7 +31,42 @@ try {
   await page.locator(".review .badge").getByText(/Ready to share|Needs your check/).waitFor({ timeout: 180_000 });
   const opened = (Date.now() - t0) / 1000;
   await shot(page, "review");
-  assert.equal(await page.locator(".checklist button").count(), 0, "no items to check in a claims export");
+  assert.equal(await page.locator(".checklist button.item").count(), 0, "no items to check in a claims export");
+  await page.getByRole("button", { name: "Side by side" }).click();         // the one grid is tested in sheets.mjs
+  // The grid draws the rows in view only. The last row can be reached, both sides show the same rows at the
+  // same height and the same column first, and a cut edge says that more follows.
+  const rowsHere = (side) => page.evaluate((s) => [...document.querySelectorAll(`.sheet-body .cell.${s} tbody tr`)]
+    .map((tr) => `${tr.querySelector("th").textContent}@${Math.round(tr.getBoundingClientRect().top)}`), side);
+  assert.ok((await rowsHere("orig")).length < 80, "only the rows in view are drawn");
+  assert.ok(await page.evaluate(() => document.querySelector(".sheet-view").classList.contains("more-right")), "the cut edge is shaded");
+  await page.evaluate(() => { document.querySelector(".scroll").scrollTop = 1e9; document.querySelector(".sheet-body .orig .sheet-scroll").scrollLeft = 1e9; });
+  const total = data.toString("utf-8").trim().split(/\r?\n/).length;
+  await page.locator(".sheet-body .cell.red th", { hasText: new RegExp(`^${total}$`) }).waitFor();
+  assert.deepEqual(await rowsHere("red"), await rowsHere("orig"), "both sides show the same rows, line by line");
+  await page.waitForFunction(() => {
+    const at = [...document.querySelectorAll(".sheet-view .sheet-scroll, .sheet-view .sheet-bar")].map((el) => el.scrollLeft);
+    return at[0] > 0 && new Set(at).size === 1 && !document.querySelector(".sheet-view").classList.contains("more-right");
+  });
+  await shot(page, "end");
+  // J and K bring an item into view however far away its row is, and a word in the grid can be marked.
+  const pickedInView = () => page.waitForFunction(() => {
+    const box = document.querySelector(".cell.orig mark.sel")?.getBoundingClientRect();
+    const pane = document.querySelector(".sheet-body .cell.orig").getBoundingClientRect();
+    return box && box.top > 150 && box.bottom < innerHeight && box.left >= pane.left && box.right <= pane.right;
+  });
+  await page.keyboard.press("j");
+  await pickedInView();
+  assert.ok((await rowsHere("orig")).some((r) => r.startsWith("2@")), "the first item is in the second row");
+  await page.keyboard.press("k");
+  await pickedInView();
+  assert.ok((await rowsHere("orig")).some((r) => r.startsWith(`${total}@`)), "K goes round to the last row");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { document.querySelector(".scroll").scrollTop = 0; });
+  const word = page.locator(".sheet-body .cell.orig td .u span", { hasText: /^claim_id$/ });
+  await word.click();
+  const question = page.getByRole("dialog", { name: "Mark missed information" });
+  await question.getByText("“claim_id”").waitFor();
+  await question.getByRole("button", { name: "Cancel" }).click();
   await approve(page);
   await page.getByText("Business Associate Agreement").waitFor();          // R5.7 reminder
   await page.getByRole("button", { name: "I understand" }).click();

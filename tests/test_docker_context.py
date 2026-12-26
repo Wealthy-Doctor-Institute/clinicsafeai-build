@@ -20,7 +20,10 @@ def _docker() -> bool:
     BuildKit. GitHub's Windows machines run Docker for Windows containers, without either."""
     if shutil.which("docker") is None:
         return False
-    info = subprocess.run(["docker", "info", "--format", "{{.OSType}}"], capture_output=True, text=True, timeout=30)
+    try:
+        info = subprocess.run(["docker", "info", "--format", "{{.OSType}}"], capture_output=True, text=True, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return False                # a Docker engine that does not answer (GitHub's Windows machine, 2026-12-12)
     return info.returncode == 0 and info.stdout.strip() == "linux"
 
 

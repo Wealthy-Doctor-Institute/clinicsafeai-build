@@ -38,8 +38,8 @@ export function SheetDemo() {
   let index = 0;
   return (
     <figure className="sheet-demo" aria-label="An invented visit note: its names, dates and numbers are replaced with codes">
-      <div className="sheet" aria-hidden="true">
-        <p className="sheet-title">Visit note</p>
+      <div className="paper-note" aria-hidden="true">
+        <p className="title">Visit note</p>
         {LINES.map((line, i) => (
           <p key={i}>
             {line.map((piece, j) => {
@@ -55,10 +55,6 @@ export function SheetDemo() {
           </p>
         ))}
       </div>
-      <figcaption>
-        <span className={`tally-line${done >= COUNT ? " shown" : ""}`}>{COUNT} details replaced.</span>{" "}
-        The version you share has codes; the real details stay on this computer, encrypted.
-      </figcaption>
     </figure>
   );
 }

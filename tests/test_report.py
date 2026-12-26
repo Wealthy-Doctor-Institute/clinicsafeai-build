@@ -1,12 +1,15 @@
 """Report data (R6.1-R6.5; spec section 8; contracts/schemas/report.schema.json). Synthetic data only."""
 
 import hashlib
+import io
 import json
 from pathlib import Path
 
 import jsonschema
 import pytest
+from pdfminer.high_level import extract_text
 
+from app.engine import report_pdf
 from contracts import CanonicalDocument, ContentUnit, Locator
 from deid.engine import ClinicPrivacyEngine
 from deid.report import build_report, load_benchmark
@@ -137,6 +140,23 @@ def test_the_shipped_benchmark_file_for_this_engine_version_is_valid():
     bench = load_benchmark(__version__)
     assert bench["source_file"] == f"benchmark/{__version__}.json"
     assert 0.9 <= bench["strict_recall"] <= 1 and 0 < bench["precision"] <= 1 and bench["per_category"]
+
+
+UNFAMILIAR = {"dataset": "95 notes, 1892 identifiers", "hidden": 0.9075, "held": 0.0603, "visible": 0.0322, "precision": 0.8599}
+
+
+def test_r6_3_the_report_tells_how_the_version_does_on_unfamiliar_notes(tmp_path):
+    """The reference notes gave 100% while notes by another author gave 90.75% (D-60): both are told."""
+    (tmp_path / "1.0.0.json").write_text(json.dumps({"dataset": "synthetic", "strict_recall": 1.0, "precision": 0.95,
+                                                     "per_category": {}, "unfamiliar": UNFAMILIAR}), encoding="utf-8")
+    bench = load_benchmark("1.0.0", tmp_path)
+    assert bench["unfamiliar"] == UNFAMILIAR
+    _, doc, result = processed()
+    out = build_report(doc, result, processed_at="2026-11-14T10:00:00+00:00", approved_at=None, reviewer=None,
+                       attestation=False, threshold=0.3, benchmark=bench)
+    jsonschema.validate(out, SCHEMA)
+    text = " ".join(extract_text(io.BytesIO(report_pdf.render(out))).split())
+    assert "90.8% hidden" in text and "6.0% held for your check" in text and "3.2% missed" in text
 
 
 def test_r6_2_detailed_variant_has_original_values_and_replacements(bench_dir):

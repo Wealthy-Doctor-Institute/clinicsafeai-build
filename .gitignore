@@ -28,6 +28,7 @@ models/
 real_data/
 exports/
 reports/benchmark_run.log
+exam/results/
 
 # Node / UI / Tauri
 node_modules/

@@ -41,6 +41,7 @@ LOCK_MINUTES = 5
 _KDF = {"time_cost": 3, "memory_cost": 65536, "parallelism": 4}
 _OS_KEY_STORES = {"keyring.backends.macOS.Keyring", "keyring.backends.Windows.WinVaultKeyring"}
 _VAULT_KEY, _PIN_HASH, _PIN_STATE = "vault-key", "pin-hash", "pin-attempts"
+_RECOVERY_STATE = "recovery-attempts"       # wrong recovery passphrases, counted like wrong PINs (QA-028)
 
 
 class KeyStoreUnavailable(Exception):
@@ -64,6 +65,10 @@ class RecoveryFailed(Exception):
 
 
 class KeyStore(Protocol):
+    """A key store may also have `refresh(older=False)`: read the entries again, because another
+    running copy of the app may have changed them; `older=True` also looks once more for entries an
+    earlier version kept (`MacKeychainStore`). Stores that read the system each time have none."""
+
     def get(self, name: str) -> str | None: ...
     def set(self, name: str, value: str) -> None: ...
     def delete(self, name: str) -> None: ...
@@ -111,9 +116,17 @@ class MacKeychainStore:
     Keychain did not keep stops the app (fail closed).
 
     Entries kept by earlier versions as three items with the default access (`legacy`) are copied
-    once, the first time no slot exists; reading them may show the old window one last time. They
-    are not deleted, because deleting them asks again. If they cannot be read, the store starts empty
-    and the recovery passphrase opens the vault (`deid.vault.access`)."""
+    once, while the slots hold no vault key (D-52: not only while no slot exists, since a wrong
+    recovery passphrase writes its count into a slot); reading them may show the old window one last
+    time. They are not deleted, because deleting them asks again. If they cannot be read, the store
+    has no vault key: the recovery passphrase opens the vault, or `refresh(older=True)` looks once
+    more when the person tries the PIN again (`deid.vault.access`). They are looked for once at the
+    first read and once after each such call, never during a write, so a key that was forgotten
+    stays forgotten and no window opens at each status call.
+
+    The entries are kept in memory between calls. Another running copy of the app may write in
+    between (D-52), so every write starts from what the Keychain holds at that moment, with the
+    next generation number after it, and `refresh()` drops the copy in memory."""
 
     SLOTS = ("vault-store-1", "vault-store-2")
 
@@ -126,6 +139,7 @@ class MacKeychainStore:
         self._items: dict[str, str] | None = None
         self._generation = 0
         self._slot: str | None = None             # the slot that holds the newest copy
+        self._older_read = False                  # the older entries were looked for since the last ask
 
     def __repr__(self) -> str:
         return "MacKeychainStore()"
@@ -162,20 +176,29 @@ class MacKeychainStore:
             raise KeyStoreUnavailable("the key store entry cannot be read")
         return generation, items
 
+    def _read_slots(self) -> dict[str, str]:
+        """The newest copy in the Keychain now; notes its slot and generation for the next write."""
+        copies = []
+        for slot in self.SLOTS:
+            text = self._find(slot)
+            if text is not None:
+                copies.append((*self._parse(text), slot))
+        self._generation, items, self._slot = max(copies, key=lambda c: c[0]) if copies else (0, {}, None)
+        return dict(items)
+
     def _load(self) -> dict[str, str]:
         if self._items is None:
-            copies = []
-            for slot in self.SLOTS:
-                text = self._find(slot)
-                if text is not None:
-                    copies.append((*self._parse(text), slot))
-            if copies:
-                self._generation, self._items, self._slot = max(copies, key=lambda c: c[0])
-            else:
-                self._items = self._move_older_entries()
+            items = self._read_slots()
+            look, self._older_read = not self._older_read, True
+            if look and _VAULT_KEY not in items:
+                older = self._older_entries()
+                if _VAULT_KEY in older:              # the key an earlier version kept: copy it, keep the rest
+                    items = {**items, **older}
+                    self._write(items)
+            self._items = items
         return self._items
 
-    def _move_older_entries(self) -> dict[str, str]:
+    def _older_entries(self) -> dict[str, str]:
         legacy = self._legacy
         if legacy is _FROM_KEYRING:
             try:
@@ -184,17 +207,29 @@ class MacKeychainStore:
                 legacy = None
         if legacy is None:
             return {}
-        moved: dict[str, str] = {}
+        found: dict[str, str] = {}
         try:
             for name in _LEGACY_NAMES:
                 value = legacy.get(name)
                 if value is not None:
-                    moved[name] = value
-        except Exception:                             # declined or unreadable: start empty, see above
+                    found[name] = value
+        except Exception:                             # declined or unreadable: no key from them, see above
             return {}
-        if moved:
-            self._write(moved)
-        return moved
+        return found
+
+    def _now(self) -> dict[str, str]:
+        """What the Keychain holds at this moment, as the start of a write."""
+        self._load()                                  # the first read of this run, older entries included
+        return self._read_slots()
+
+    def refresh(self, older: bool = False) -> None:
+        """Forget the copy in memory, so the next call reads the Keychain again. With `older`, the
+        entries of earlier versions are looked for once more if the slots hold no vault key: the
+        Mac's window, refused or failed before, is shown again."""
+        with self._lock:
+            self._items = None
+            if older:
+                self._older_read = False
 
     def _write(self, items: dict[str, str]) -> None:
         old = self._slot
@@ -222,17 +257,16 @@ class MacKeychainStore:
 
     def set(self, name: str, value: str) -> None:
         with self._lock:
-            items = {**self._load(), name: value}
+            items = {**self._now(), name: value}
             self._write(items)
             self._items = items
 
     def delete(self, name: str) -> None:
         with self._lock:
-            items = self._load()
-            if name not in items:
-                return
-            items = {k: v for k, v in items.items() if k != name}
-            self._write(items)
+            items = self._now()
+            if name in items:
+                items = {k: v for k, v in items.items() if k != name}
+                self._write(items)
             self._items = items
 
 
@@ -298,6 +332,12 @@ class VaultKeys:
         self._store.set(_VAULT_KEY, key.hex())
         return key
 
+    def complete(self) -> bool:
+        """True when this computer holds both the vault key and a PIN for it. False on a new computer
+        or profile, and when the key-store entries are missing or could not be read: the recovery
+        passphrase is then the way in."""
+        return bool(self._store.get(_VAULT_KEY)) and bool(self._store.get(_PIN_HASH))
+
     def install_vault_key(self, key: bytes) -> None:
         """Put a recovered key into the key store, replacing whatever is there."""
         if not isinstance(key, bytes) or len(key) != KEY_BYTES:
@@ -305,7 +345,7 @@ class VaultKeys:
         self._store.set(_VAULT_KEY, key.hex())
 
     def forget(self) -> None:
-        for name in (_VAULT_KEY, _PIN_HASH, _PIN_STATE):
+        for name in (_VAULT_KEY, _PIN_HASH, _PIN_STATE, _RECOVERY_STATE):
             self._store.delete(name)
 
     # -- PIN ----------------------------------------------------------------------------------
@@ -315,20 +355,15 @@ class VaultKeys:
         self._store.delete(_PIN_STATE)
 
     def check_pin(self, pin: str, now: datetime | None = None) -> bool:
-        """True when the PIN is right. Raises PinLocked during a lock and VaultLocked when no PIN
-        is set. Wrong attempts are counted in the key store."""
+        """True when the PIN is right, False when it is wrong. Raises PinLocked during a lock, and
+        for the wrong PIN that starts one (the fifth in a row), so the person is told at once;
+        VaultLocked when no PIN is set. Wrong attempts are counted in the key store."""
         now = _utc(now)
         with self._lock:
             stored = self._store.get(_PIN_HASH)
             if not stored:
                 raise VaultLocked("no PIN is set up")
-            state = json.loads(self._store.get(_PIN_STATE) or "{}")
-            failed = int(state.get("failed", 0))
-            if state.get("locked_until"):
-                until = datetime.fromisoformat(state["locked_until"])
-                if now < until:
-                    raise PinLocked(until)
-                failed = 0
+            failed = self._failed(_PIN_STATE, now)
             try:
                 correct = isinstance(pin, str) and self._hasher.verify(stored, pin)
             except (argon2_errors.VerificationError, argon2_errors.InvalidHashError):
@@ -336,13 +371,54 @@ class VaultKeys:
             if correct:
                 self._store.delete(_PIN_STATE)
                 return True
-            failed += 1
-            if failed >= MAX_FAILED_PINS:
-                until = now + timedelta(minutes=LOCK_MINUTES)
-                self._store.set(_PIN_STATE, json.dumps({"failed": 0, "locked_until": until.isoformat()}))
-            else:
-                self._store.set(_PIN_STATE, json.dumps({"failed": failed}))
+            self._count(_PIN_STATE, failed, now)
             return False
+
+    def pin_locked_until(self, now: datetime | None = None) -> datetime | None:
+        """When the next PIN may be tried, while a lock is running; None otherwise. Counts nothing."""
+        return self._until(_PIN_STATE, _utc(now))
+
+    # -- wrong attempts: five in a row start a five-minute wait, kept in the key store -----------
+    def _until(self, name: str, now: datetime) -> datetime | None:
+        state = json.loads(self._store.get(name) or "{}")
+        if state.get("locked_until"):
+            until = datetime.fromisoformat(state["locked_until"])
+            if now < until:
+                return until
+        return None
+
+    def _failed(self, name: str, now: datetime) -> int:
+        """Wrong attempts so far. Raises PinLocked while the wait is running."""
+        until = self._until(name, now)
+        if until is not None:
+            raise PinLocked(until)
+        state = json.loads(self._store.get(name) or "{}")
+        return 0 if state.get("locked_until") else int(state.get("failed", 0))
+
+    def _count(self, name: str, failed: int, now: datetime) -> None:
+        """One more wrong attempt; the one that reaches the limit starts the wait and raises PinLocked."""
+        failed += 1
+        if failed >= MAX_FAILED_PINS:
+            until = now + timedelta(minutes=LOCK_MINUTES)
+            self._store.set(name, json.dumps({"failed": 0, "locked_until": until.isoformat()}))
+            raise PinLocked(until)
+        self._store.set(name, json.dumps({"failed": failed}))
+
+    # -- recovery passphrase attempts (QA-028) ---------------------------------------------------
+    def recovery_allowed(self, now: datetime | None = None) -> None:
+        """Raises PinLocked while recovery attempts are on hold after five wrong passphrases."""
+        with self._lock:
+            self._failed(_RECOVERY_STATE, _utc(now))
+
+    def recovery_failed(self, now: datetime | None = None) -> None:
+        """Count a wrong recovery passphrase. Raises PinLocked when it is the fifth in a row."""
+        now = _utc(now)
+        with self._lock:
+            self._count(_RECOVERY_STATE, self._failed(_RECOVERY_STATE, now), now)
+
+    def recovery_succeeded(self) -> None:
+        with self._lock:
+            self._store.delete(_RECOVERY_STATE)
 
 
 # -- recovery key -----------------------------------------------------------------------------------

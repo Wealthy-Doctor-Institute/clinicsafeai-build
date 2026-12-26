@@ -186,9 +186,10 @@ def test_d32_a_workbook_download_with_a_seeded_leak_is_stopped(client, monkeypat
 
 
 # -- marking every place and taking a mark back -------------------------------------------------------
+# "plumlantern" is a word no detector reports: only the reviewer knows that it identifies somebody.
 NOTE = (b"Seen with Bramblewick Okonkwo-Pyle today.\n"
-        b"Bramblewick Okonkwo-Pyle will call back. Chart ref ZQ-77310.\n"
-        b"Copy to bramblewick okonkwo-pyle; ref ZQ-77310 again.\n")
+        b"Bramblewick Okonkwo-Pyle will call back. The gate word is plumlantern.\n"
+        b"Copy to bramblewick okonkwo-pyle; plumlantern again.\n")
 
 
 def first(v, text):
@@ -201,7 +202,7 @@ def first(v, text):
 
 def test_d32_marking_every_place_replaces_the_same_words_everywhere(client):
     jid = send(client, generate.Fixture("visit.txt", NOTE))
-    unit, a, b = first(view(client, jid), "ZQ-77310")
+    unit, a, b = first(view(client, jid), "plumlantern")
     r = client.post(f"/v1/jobs/{jid}/findings", json={"unit_id": unit, "start": a, "end": b, "category": "ID",
                                                     "everywhere": True})
     assert r.status_code == 200
@@ -210,15 +211,15 @@ def test_d32_marking_every_place_replaces_the_same_words_everywhere(client):
                                                 "everywhere": True})
     clear_review(client, jid)
     text = download(client, jid, "txt").text
-    assert "ZQ-77310" not in text and "bramblewick" not in text.lower() and "okonkwo" not in text.lower()
+    assert "plumlantern" not in text and "bramblewick" not in text.lower() and "okonkwo" not in text.lower()
 
 
 def test_d32_marking_one_place_leaves_the_other_codes(client):
     jid = send(client, generate.Fixture("visit.txt", NOTE))
-    unit, a, b = first(view(client, jid), "ZQ-77310")
+    unit, a, b = first(view(client, jid), "plumlantern")
     client.post(f"/v1/jobs/{jid}/findings", json={"unit_id": unit, "start": a, "end": b, "category": "ID"})
     redacted = "\n".join(u["redacted"] for u in view(client, jid)["units"])
-    assert redacted.count("ZQ-77310") == 1
+    assert redacted.count("plumlantern") == 1
 
 
 def test_d32_a_mark_the_reviewer_added_can_be_taken_back_with_the_mentions_it_found(client):

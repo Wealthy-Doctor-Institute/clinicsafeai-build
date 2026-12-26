@@ -126,14 +126,23 @@ def test_a_doctor_who_shares_the_patients_surname_keeps_a_separate_token(engine)
 
 
 def test_a_name_part_that_is_also_a_common_word_becomes_a_review_item(engine):
-    doc = make_doc(["Patient: May Chen", "May we call the pharmacy?", "Chen tolerated the infusion."])
+    """When the words around it do not settle it (D-49), such a mention is asked about."""
+    doc = make_doc(["Patient: May Chen", "Thanks to May.", "Chen tolerated the infusion."])
     result = engine.process_document(doc)
     out = redacted(result)
     review = [f for f in result.findings if f.status == "review" and f.detectors == ["propagation"]]
     assert [doc.units[1].text[f.start:f.end] for f in review] == ["May"]
-    assert "May we" not in out                    # hidden behind a category tag until decided
+    assert "to May" not in out                    # hidden behind a category tag until decided
     assert "Chen" not in out
     assert result.gate == "REVIEW"
+
+
+def test_d49_a_name_part_used_as_a_word_is_neither_replaced_nor_asked(engine):
+    """"May we call" is the verb: the grammar settles it (D-49)."""
+    doc = make_doc(["Patient: May Chen", "May we call the pharmacy?", "Chen tolerated the infusion."])
+    result = engine.process_document(doc)
+    assert "May we call the pharmacy?" in redacted(result) and "Chen" not in redacted(result)
+    assert not [f for f in result.findings if f.status == "review"]
 
 
 def test_lower_case_words_are_not_propagated(engine):
@@ -231,12 +240,12 @@ def test_a_second_check_item_on_a_known_name_part_is_promoted(engine, monkeypatc
 
 
 def test_removing_a_review_item_that_names_the_patient_gives_the_patients_token(engine):
-    doc = make_doc(["Patient: May Chen", "May we call the pharmacy?"])
+    doc = make_doc(["Patient: May Chen", "Thanks to May."])
     result = engine.process_document(doc)
     item = next(f for f in result.findings if f.status == "review")
     result = engine.apply_decision(result, item.finding_id, "remove")
     out = redacted(result)
-    assert len(set(tokens(out, "PATIENT"))) == 1 and "May we" not in out
+    assert len(set(tokens(out, "PATIENT"))) == 1 and "to May" not in out
 
 
 def test_a_name_after_a_family_word_is_a_relative_even_if_a_model_says_patient(engine, monkeypatch):

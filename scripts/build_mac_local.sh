@@ -4,7 +4,7 @@
 #
 #   cd clinicsafeai && bash scripts/build_mac_local.sh
 #
-# Needs: macOS 12 or later, Apple silicon or Intel (the app is built for this Mac's kind only),
+# Needs: macOS 14 or later on Apple silicon (the pinned torch has no wheel for an Intel Mac or an earlier macOS),
 # Homebrew (https://brew.sh), about 15 GB free, the internet once (Python packages, the pinned
 # models, Homebrew). Takes 30 to 60 minutes. Synthetic data only: no patient file is opened.
 # Result: dist/installer/ClinicSafeAI-<version>.dmg and logs in dist/mac-build/, with a summary
@@ -54,10 +54,9 @@ prerequisites() {
   uname -m
   xcode-select -p || { echo "Install the command line tools first: xcode-select --install"; return 1; }
   command -v brew || { echo "Install Homebrew first from https://brew.sh, then run this again."; return 1; }
-  for formula in python@3.12 node tesseract; do
+  for formula in python@3.12 node; do
     brew list --formula "$formula" >/dev/null 2>&1 || brew install "$formula" || return 1
   done
-  "$(brew --prefix)/bin/tesseract" --version
 }
 
 python_env() {
@@ -104,12 +103,13 @@ playwright() {
 }
 
 note "ClinicSafeAI Mac build, $(date '+%Y-%m-%d %H:%M'), $(uname -m)"
-step "prerequisites (command line tools, Homebrew, Python 3.12, Node, Tesseract)" must prerequisites
+step "prerequisites (command line tools, Homebrew, Python 3.12, Node)" must prerequisites
 step "Python environment" must python_env
 step "review screen: install, unit tests and build" must screen
 step "models (pinned, checked against MANIFEST.json)" must models
+step "text recognition for the app (pinned packages built for macOS 11, D-57)" must "$PY" scripts/mac_tesseract.py build/tesseract-macos
 step "build the app (PyInstaller, models, text recognition inside)" must \
-  "$PY" scripts/build_launcher.py --models models --tesseract "$(brew --prefix)"
+  "$PY" scripts/build_launcher.py --models models --tesseract build/tesseract-macos
 step "build the disk image (.dmg), signed again after the models go in" must "$PY" scripts/build_installer.py
 step "open the disk image and copy the app out, signature intact" must open_dmg
 
@@ -121,12 +121,12 @@ step "installed app in its own window (WKWebView): set-up, approve, download sav
   env "${TEST_ENV[@]}" "$PY" .github/scripts/run_built_app.py --home "$TMPD/home-window" --app "$APP" -- --self-test-window
 step "this Mac: Keychain probe and FileVault" check keychain_and_filevault
 step "lint" check "$PY" -m ruff check .
-step "Python tests (rules only)" check env "${OFFLINE[@]}" "$PY" -m pytest -q -p no:cacheprovider
+step "Python tests (rules only)" check env "${OFFLINE[@]}" DEID_TESSERACT="$ROOT/build/tesseract-macos/tesseract" "$PY" -m pytest -q -p no:cacheprovider
 step "accuracy release gate (verified models, 1,380 synthetic identifiers)" check \
   env "${OFFLINE[@]}" DEID_DEV_UNVERIFIED_MODELS=0 DEID_MODELS_DIR=models "$PY" -m pytest -q -m models tests/test_release_gate.py -p no:cacheprovider
 step "browser test driver (Playwright 1.63.0, Chromium)" check playwright
 step "every screen feature (from source, rules only)" check \
-  bash -c "cd app/ui && NODE_PATH='$PW/node_modules' PYTHON='$PY' DEID_TESSERACT='$(brew --prefix)/bin/tesseract' node e2e/flow.mjs"
+  bash -c "cd app/ui && NODE_PATH='$PW/node_modules' PYTHON='$PY' DEID_TESSERACT='$ROOT/build/tesseract-macos/tesseract' node e2e/flow.mjs"
 step "every file type through the installed app with the verified models" check \
   bash -c "cd app/ui && NODE_PATH='$PW/node_modules' PYTHON='$PY' E2E_APP='$APP' E2E_MODELS=1 CI=true node e2e/formats.mjs"
 

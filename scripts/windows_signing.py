@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterable
@@ -63,6 +64,7 @@ def pe_files(root: Path) -> list[Path]:
 
 _PS = r"""
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $paths = Get-Content -LiteralPath $args[0] -Encoding UTF8
 $out = foreach ($p in $paths) {
   $s = Get-AuthenticodeSignature -LiteralPath $p
@@ -83,11 +85,16 @@ def powershell_runner(paths: list[Path], scratch: Path) -> list[dict]:
     listing = scratch / "signature-paths.txt"
     script = scratch / "signatures.ps1"
     script.write_text(_PS, encoding="utf-8")
+    # A nested Windows PowerShell 5 process can inherit PowerShell 7's incompatible
+    # security module. Let the selected shell discover its own system modules.
+    shell = shutil.which("pwsh") or "powershell"
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
     rows: list[dict] = []
     for start in range(0, len(paths), BATCH):
         listing.write_text("\n".join(str(p) for p in paths[start:start + BATCH]), encoding="utf-8")
-        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                               "-File", str(script), str(listing)], capture_output=True, text=True, check=True)
+        done = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                               "-File", str(script), str(listing)], stdout=subprocess.PIPE, encoding="utf-8",
+                              env=env, check=True)
         data = json.loads(done.stdout or "[]")
         rows.extend(data if isinstance(data, list) else [data])
     return rows

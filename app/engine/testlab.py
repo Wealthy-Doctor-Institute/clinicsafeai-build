@@ -22,9 +22,6 @@ from collections import Counter
 from typing import Callable
 
 from contracts import TESTLAB_CORPORA, TESTLAB_NOTES, CanonicalDocument, ContentUnit, Locator
-from deid.evaluate import scored_span
-from deid.synth import SyntheticCorpus
-from deid.synth_holdout import HoldoutCorpus
 
 _REPLACED = ("auto", "removed_by_user", "added_by_user")
 
@@ -32,16 +29,23 @@ _REPLACED = ("auto", "removed_by_user", "added_by_user")
 def corpus(name: str, seed: int):
     if name not in TESTLAB_CORPORA:
         raise ValueError("unknown corpus")
+    from deid.synth import SyntheticCorpus            # here, not at the top: they load the detectors' libraries (D-58)
+    from deid.synth_holdout import HoldoutCorpus
+
     return SyntheticCorpus(seed) if name == "original" else HoldoutCorpus(seed)
 
 
 def sample_text(name: str) -> str:
     """One synthetic note to try the review with."""
-    return corpus(name, secrets.randbelow(900_000) + 1).generate(8)[secrets.randbelow(8)].text
+    generator = corpus(name, secrets.randbelow(900_000) + 1)
+    notes = generator.generate(8) if name == "original" else generator.generate(8, preview=True)
+    return secrets.choice(notes).text
 
 
 def score_note(note, result) -> dict:
     """Per-note counts: identifiers replaced, held for review (shown as a tag until decided), missed."""
+    from deid.evaluate import scored_span
+
     text = note.text
     replaced, held = [False] * len(text), [False] * len(text)
     for f in result.findings:

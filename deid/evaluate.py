@@ -22,6 +22,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .names import NAME_TYPES
 from .pipeline import DeidConfig, Deidentifier
 from .synth import Note, SyntheticCorpus
 from .taxonomy import CLINICAL_TERMS
@@ -72,11 +73,10 @@ def load_jsonl(path: str | Path) -> list[Note]:
 # part of the name and are still scored.
 _GOLD_TITLE = re.compile(r"(?:Mr|Mrs|Ms|Mx|Miss|Dr|Prof)\.?\s+")
 _GOLD_CREDENTIALS = re.compile(r"(?:,?\s+(?:MD|M\.D\.|DO|DDS|DMD|DVM|PhD|Ph\.D\.|RN|NP|PA-C|FNP|APRN|Esq\.?))+$")
-_NAME_TYPES = {"PATIENT", "PERSON", "DOCTOR"}
 
 
 def scored_span(text: str, start: int, end: int, entity: str) -> tuple[int, int]:
-    if entity not in _NAME_TYPES:
+    if entity not in NAME_TYPES:
         return start, end
     value = text[start:end]
     if m := _GOLD_TITLE.match(value):

@@ -34,6 +34,18 @@ class DocumentAdapter(Protocol):
         ...
 
 
+class Cancelled(Exception):
+    """Contract 0.8.0: the work was stopped through its `progress` callback (D-46)."""
+
+
+class WordingRefused(ValueError):
+    """Contract 0.8.0: wording the reviewer typed contains an identifier of `category` (D-46)."""
+
+    def __init__(self, category: str) -> None:
+        super().__init__(category)
+        self.category = category
+
+
 class ExportNotPossible(ValueError):
     """Raised by ExportWriter.write when this document cannot be written in the requested format
     (for example characters the PDF font cannot show). Nothing is released and the job does not
@@ -52,6 +64,17 @@ class ExportWriter(Protocol):
         no hidden part, property or picture of the source can carry over (D-25, D-33). "pdf" here is
         the plain PDF built from the redacted text of a PDF that has a text layer (D-40): the engine
         service uses it only when page downloads (PageWriter) are not available on this computer.
+
+        Contract 0.7.0 (D-45): a "docx", "xlsx" or "csv" download of a file of the same type keeps
+        the source's formatting. The writer reads the layout from `source` through an allow-list
+        (Word: page size and margins, paragraph and character styles, lists, tables with their widths,
+        borders and shading, headers and footers; workbook: sheet order and names, cell positions,
+        fonts, fills, borders, alignment, number formats, column widths, row heights, merged cells,
+        frozen panes; CSV: delimiter, quoting, line ending, byte order mark) and writes the redacted
+        text into it. No text of the source is taken from `source`: every piece of text comes from
+        `result.redacted_units`, and anything not on the allow-list is left out (comments, tracked
+        changes, properties, fields other than page numbers, links, notes, formulas, names, charts,
+        embedded objects, unknown parts). A replacement takes the formatting of the text it replaces.
 
         `header` is the optional first line (R5.5), built by the caller with
         `contracts.export_header_text()`. The writer puts it on a line of its own before the
@@ -81,7 +104,17 @@ class PageWriter(Protocol):
     Built from the original pages (`source`, the uploaded bytes): every replaced item is painted
     over at its `ContentUnit.char_boxes` and shows its replacement, the reviewer's covered areas
     are painted over, and in each picture area of a page (`Page.pictures`) only the words read from
-    it stay visible. The result has pages only: no text layer, no metadata, no form fields."""
+    it stay visible. The result has pages only: no text layer, no metadata, no form fields.
+
+    Contract 0.7.0 (D-45): a "pdf" download has a text layer that holds the redacted text and
+    nothing else. For a PDF with a text layer, each page is a picture of the page with all of its
+    text removed (lines, shading, shapes; pictures and covered areas painted over as above) with
+    every word of the redacted text drawn on it as real text, at its place and size, in the app's
+    own fonts; a replacement is fitted into the space of the text it replaces. For a scan or a
+    picture file, the page picture is as above and the redacted text lies over it as an invisible
+    text layer at the places it was read. No font, metadata, note, link, form field, bookmark or
+    attached file of the source is carried. `read_back` returns the text layer, followed by the
+    text OCR reads on the page pictures (text drawn as shapes or pictures)."""
 
     formats: tuple[str, ...]                 # ("pdf", "png", "jpg", "tiff")
 
@@ -112,16 +145,48 @@ class PageWriter(Protocol):
 class PrivacyEngine(Protocol):
     """Detection, transformation, verification and gate over canonical units (R4)."""
 
-    def process_document(self, doc: CanonicalDocument) -> DocumentResult: ...
+    def process_document(self, doc: CanonicalDocument,
+                         progress: Callable[[int, int], bool] | None = None) -> DocumentResult:
+        """Contract 0.8.0: `progress(done, total)` is called as units are checked; when it returns
+        False the work stops and `Cancelled` is raised (D-46)."""
+        ...
 
-    def apply_decision(self, result: DocumentResult, finding_id: str, action: str) -> DocumentResult:
+    def apply_decision(self, result: DocumentResult, finding_id: str, action: str,
+                       scope: str = "one") -> DocumentResult:
         """action is "remove" or "keep" for a review item, or "undo" for an item the reviewer added
-        (contract 0.3.0), which takes it out again; re-runs replacement and verification for that
-        unit. A kept item stays kept: the second check does not send it back to review (D-25)."""
+        (contract 0.3.0), which takes it out again; "reopen" (contract 0.8.0) returns a decided item
+        to the state the check gave it, so a decision can be undone and done again. Re-runs
+        replacement and verification. A kept item stays kept while it is kept: the second check
+        does not send it back to review (D-25).
+
+        Contract 0.12.0 (D-53): with scope "same", "remove" and "keep" also decide every item of
+        the finding's group that is still to check (`Finding.group`), and the file is worked out
+        again once; "reopen" with scope "same" takes back exactly the items that the last such
+        decision on this finding changed. Items already decided, or replaced without a question,
+        are left as they are. Raises ValueError for another scope."""
         ...
 
     def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
                     start: int, end: int, category: str) -> DocumentResult: ...
+
+    def add_findings(self, doc: CanonicalDocument, result: DocumentResult, places: list[tuple[str, int, int]],
+                     category: str) -> DocumentResult:
+        """Contract 0.14.0 (D-56): mark many places, (unit_id, start, end) each, in one step: the file
+        is worked out again once, and `apply_decision(finding_id, "undo", scope="same")` on any of the
+        items takes them all back. Raises ValueError, with nothing marked, when one cannot be."""
+        ...
+
+    def retype_finding(self, result: DocumentResult, finding_id: str, category: str) -> DocumentResult:
+        """Contract 0.8.0: give an item another type (a PERSON that is the PATIENT); it gets the
+        code of its new type and counts as decided by the reviewer (D-46)."""
+        ...
+
+    def reword(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str, start: int, end: int,
+               text: str) -> DocumentResult:
+        """Contract 0.8.0: the reviewer's own wording in place of characters start..end of a unit
+        (category "WORDING"; empty text deletes them). The span holds items whole or none; raises
+        WordingRefused with the category found when `text` itself contains an identifier (D-46)."""
+        ...
 
     def rescan_export(self, data: bytes, result: DocumentResult | None = None,
                       table: int | None = None) -> list[Finding]:
@@ -146,7 +211,10 @@ class FileRestorer(Protocol):
     def restore(self, data: bytes, kind: str, lookup: Callable[[str], str | None]) -> tuple[bytes, int, list[str]]:
         """Replace every token (`contracts.TOKEN_PATTERN`) that `lookup` knows. Returns (file,
         tokens replaced, tokens not known). Raises ValueError for a file it cannot read. A PDF or a
-        picture is read with OCR; without it the call raises, as PageWriter.read_back does."""
+        picture is read with OCR; without it the call raises, as PageWriter.read_back does.
+        Contract 0.7.0: a PDF with a text layer (every "pdf" page download made by the app) is
+        restored from that text layer, exactly, and keeps its layout (D-45); OCR is used only for a
+        page that has no text layer."""
         ...
 
 
@@ -155,11 +223,25 @@ class TokenVault(Protocol):
     """Random re-identification tokens and their mapping (spec section 9; 45 CFR 164.514(c))."""
 
     def token_for(self, category: str, value: str, doc_id: str) -> str:
-        """Return the existing token for (category, normalized value) or issue a new random one."""
+        """Return the existing token for (category, normalized value) or issue a new random one.
+
+        Contract 0.13.0 (D-54): for a name type (PATIENT, DOCTOR, PERSON) the vault first looks for
+        the person: a full name of two or more words that reduces to a known person's name key
+        (order, titles, credentials, accents and case ignored, a generational suffix kept) gets that
+        person's oldest token for this type. One person has at most one token per type. Initials and
+        single words are never joined across files. Tokens stay random (SEC-5) and no token is
+        reissued. Optional ability, used when an implementation has it: `joined_in(doc_id) -> int`,
+        the number of this document's name tokens that were joined to a person another document
+        wrote differently."""
         ...
 
     def restore(self, text: str) -> tuple[str, int, list[str]]:
-        """Replace known tokens with values. Returns (text, restored_count, unknown_tokens)."""
+        """Replace known tokens with values. Returns (text, restored_count, unknown_tokens).
+
+        Contract 0.6.0: a token whose case or spacing changed on the way back is read as that token;
+        each value comes back as the document the tokens belong to wrote it; `unknown_tokens` lists,
+        as written, the tokens this vault does not hold and what looks like a damaged token (a
+        missing bracket or character). Nothing is guessed."""
         ...
 
 
@@ -179,7 +261,15 @@ class VaultAccess(Protocol):
         ...
 
     def unlock(self, pin: str) -> None:
-        """Open the vault for issuing tokens (R7.3). Raises wrong_pin or pin_locked."""
+        """Open the vault for issuing tokens (R7.3). Raises wrong_pin or pin_locked; the fifth
+        wrong PIN in a row is itself answered with pin_locked (contract 0.6.0). Raises
+        recovery_needed when the vault is here but this computer holds no key or PIN that opens it
+        (0.11.0; before: vault_not_set_up), vault_other_version for a vault written by another
+        version of the app, and key_store_unavailable when the key store does not answer.
+
+        Optional ability (0.11.0), used when an implementation has it: `recovery_needed() -> bool`,
+        True while the vault is locked and no key for it is on this computer, so the lock screen
+        can offer the recovery passphrase before a PIN is typed. It never raises."""
         ...
 
     def lock(self) -> None:
@@ -194,7 +284,10 @@ class VaultAccess(Protocol):
     def change_pin(self, current_pin: str, new_pin: str) -> None: ...
 
     def recover(self, recovery_passphrase: str, new_pin: str) -> None:
-        """Regain access with the recovery passphrase and set a new PIN; leaves the vault unlocked."""
+        """Regain access with the recovery passphrase and set a new PIN; leaves the vault unlocked.
+        Raises recovery_failed, and recovery_locked for five wrong passphrases in a row (0.6.0).
+        A vault written by another version of the app is answered with vault_other_version and is
+        not counted as a wrong passphrase (0.11.0)."""
         ...
 
     def retention_days(self) -> int | None:

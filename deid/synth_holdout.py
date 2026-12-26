@@ -124,17 +124,25 @@ class HoldoutCorpus:
         b.lit("Results called to ").phi(f.first_name(), "PERSON").lit(" RN at ").phi(self.phone(), "PHONE").lit(".\n")
         return b.build(nid)
 
-    def _pediatric_note(self, nid: str) -> Note:
+    def _pediatric_note(self, nid: str, *, preview: bool = False) -> Note:
         f, r = self.f, self.rng
         child, fam = f.first_name(), f.last_name()
         b = _Builder()
-        b.lit("WELL CHILD VISIT\n").phi(f"{child} {fam}", "PATIENT").lit(", DOB ").phi(self.dob(), "DATE")
-        b.lit(", seen ").phi(self.date(), "DATE").lit("\nMother: ").phi(f"{f.first_name_female()} {fam}", "PERSON")
+        if preview:
+            visit = date_between_years(f, 3)
+            from faker.providers.date_time import change_year
+            birth = change_year(visit, -r.randint(6, 10))
+            dob, seen = birth.strftime("%B %d, %Y"), visit.strftime("%m-%d-%Y")
+        else:
+            dob, seen = self.dob(), self.date()
+        b.lit("WELL CHILD VISIT\n").phi(f"{child} {fam}", "PATIENT").lit(", DOB ").phi(dob, "DATE")
+        b.lit(", seen ").phi(seen, "DATE").lit("\nMother: ").phi(f"{f.first_name_female()} {fam}", "PERSON")
         b.lit(" (cell ").phi(self.phone(), "PHONE").lit(")\nAttends ").phi(f"{f.last_name()} Elementary", "ORGANIZATION")
         b.lit(" in ").phi(f.city(), "CITY").lit(".\n\nBirth history: term, Apgar scores 8 and 9. ")
         b.lit("Lives with mom, older brother ").phi(f.first_name_male(), "PERSON").lit(" and grandmother ")
         b.phi(f.first_name_female(), "PERSON").lit(", who is ").phi(str(r.randint(90, 97)), "AGE").lit(".\n")
-        b.lit(f"Plan: vaccines today, {r.choice(NOT_NAMES)} discussed. Next visit with Dr. ").phi(f.last_name(), "DOCTOR").lit(".\n")
+        topic = "school progress" if preview else r.choice(NOT_NAMES)
+        b.lit(f"Plan: vaccines today, {topic} discussed. Next visit with Dr. ").phi(f.last_name(), "DOCTOR").lit(".\n")
         return b.build(nid)
 
     def _pharmacy_note(self, nid: str) -> Note:
@@ -173,7 +181,9 @@ class HoldoutCorpus:
         b.lit(". Referred to ").phi(f"{f.last_name()} Community Services", "ORGANIZATION").lit(".\n")
         return b.build(nid)
 
-    def generate(self, n: int) -> list[Note]:
+    def generate(self, n: int, *, preview: bool = False) -> list[Note]:
+        from functools import partial
+        pediatric = partial(self._pediatric_note, preview=preview)
         makers = [self._intake_form, self._discharge_summary, self._portal_message, self._lab_report,
-                  self._pediatric_note, self._pharmacy_note, self._imaging_report, self._social_work]
+                  pediatric, self._pharmacy_note, self._imaging_report, self._social_work]
         return [makers[i % len(makers)](f"holdout-{i:04d}") for i in range(n)]

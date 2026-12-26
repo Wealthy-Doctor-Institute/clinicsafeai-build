@@ -44,7 +44,7 @@ _MODEL_TEXT = re.compile(r"[A-Za-z0-9._/-]{1,120}")
 EVENTS = {"session_start", "access_denied", "deidentify", "batch", "raw_view", "evaluation",
           "idle_timeout", "config_error", "processing_error", "download",
           # engine service calls (spec section 10: one event per call)
-          "health", "job_status", "job_deleted", "view", "decision", "finding_added", "approve",
+          "health", "job_status", "job_deleted", "view", "decision", "finding_added", "approve", "approval_withdrawn",
           "report", "restore", "api_error",
           # page downloads (contract 0.3.0): page pictures and the areas a reviewer covers
           "page_view", "area_added", "area_removed",
@@ -53,7 +53,11 @@ EVENTS = {"session_start", "access_denied", "deidentify", "batch", "raw_view", "
           "vault_retention", "patient_deleted",
           # workspace calls (contract 0.4.0): counts only, never a task's content
           "history", "history_cleared", "audit_report", "preferences", "preferences_changed",
-          "testlab", "testlab_status", "testlab_sample"}
+          "testlab", "testlab_status", "testlab_sample",
+          # contract 0.8.0 (D-46): a file checked in the background, wording typed by the reviewer
+          "job_checked", "wording_edited",
+          # contract 0.9.0 (D-47): table risk and the clinic's word lists (counts only, never a word)
+          "table_risk", "word_lists", "word_lists_changed"}
 
 class _StdoutHandler(logging.StreamHandler):
     """Writes to the current sys.stdout (resolved per record, so redirection is honored)."""
@@ -66,6 +70,25 @@ class _StdoutHandler(logging.StreamHandler):
     def stream(self, _value):
         pass
 
+
+# Libraries whose records can quote document text: presidio-analyzer prints the words around each
+# detection at DEBUG ("Context list is: ..."), Pillow prints a picture's tags (an Artist name), pdfminer
+# and python-multipart quote what they could not parse. Logs never carry PHI (invariant 3, SEC-3), so
+# these loggers write nothing at any level, whatever logging is set up later. Errors still raise.
+DOCUMENT_LOGGERS = ("presidio-analyzer", "presidio-anonymizer", "PIL", "pdfminer", "multipart", "python_multipart",
+                    "gliner", "gliner2", "spacy", "transformers", "huggingface_hub", "pypdfium2", "openpyxl")
+
+
+def silence_document_loggers() -> None:
+    for name in DOCUMENT_LOGGERS:
+        logger = logging.getLogger(name)
+        logger.setLevel(logging.CRITICAL + 1)
+        logger.propagate = False
+        if not logger.handlers:
+            logger.addHandler(logging.NullHandler())
+
+
+silence_document_loggers()
 
 _logger = logging.getLogger("deid.audit")
 if not _logger.handlers:

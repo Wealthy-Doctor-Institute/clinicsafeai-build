@@ -14,6 +14,18 @@ look-alikes left as written; traps asked: left as written but asked about.
     python -m deid.cli tricky                                                    # rules only
     DEID_MODELS_DIR=models python -m deid.cli tricky --engines rules,gliner2 --verify openmed
 
+## Engine 1.3.1, 2026-12-08 (D-44)
+
+After the fixes from the clinic's test plan, the same set gives:
+
+- Shipped detectors (rules + GLiNER2, OpenMed second check): recall 97.5%, precision 97.3%, F1 97.4%,
+  10 held for review, 1 leak (the known limit below), no look-alike replaced, 8 look-alikes asked
+  about (11 before).
+- Rules only: recall 58.7%, precision 99.0%, F1 73.7%, 176 leaks (45.6%, 98.7%, 62.4% and 234
+  before). The rules for the person a visit note is about find more names without the models.
+
+The tables below are the 2026-12-04 measurement.
+
 ## Shipped detectors (rules + GLiNER2, OpenMed second check), 2026-12-04
 
 Before D-43: recall 96.6%, precision 89.7%, F1 93.0%, 15 leaks, 49 look-alikes replaced.
