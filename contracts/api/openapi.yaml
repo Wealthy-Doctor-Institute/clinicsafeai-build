@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.15.0
+  version: 0.17.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -312,7 +312,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status, engine_version, contract_version, models_verified, models_loading, text_recognition]
+                required: [status, engine_version, contract_version, models_verified, models_loading, text_recognition, drive_encrypted]
                 properties:
                   status: {type: string, enum: [ok, degraded]}
                   engine_version: {type: string}
@@ -320,6 +320,7 @@ paths:
                   models_verified: {type: boolean}
                   models_loading: {type: boolean, description: "Contract 0.15.0 (D-58): the models are still being verified and loaded behind the PIN screen; a file added now waits. Until it is false, models_verified says nothing yet"}
                   text_recognition: {type: boolean, description: "Pictures can be read (OCR installed); page downloads need it (contract 0.3.0)"}
+                  drive_encrypted: {type: boolean, description: "Contract 0.17.0 (D-64): BitLocker or FileVault was confirmed when the app started (R1.6). The app does not start without it, except under the development switch, which answers false"}
   /jobs:
     post:
       summary: Upload a file and start processing (R2.2)
@@ -859,9 +860,20 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, retention_days]
+                required: [items, restored, retention_days]
                 properties:
                   items: {type: array, items: {$ref: "#/components/schemas/HistoryRecord"}}
+                  restored:
+                    type: array
+                    description: "Contract 0.17.0 (D-64): for each day, how many AI answers had their names put back here and how many codes that were; oldest first, only days with one"
+                    items:
+                      type: object
+                      required: [day, answers, codes]
+                      additionalProperties: false
+                      properties:
+                        day: {type: string, format: date}
+                        answers: {type: integer, minimum: 1}
+                        codes: {type: integer, minimum: 1}
                   retention_days: {type: integer}
     delete:
       summary: Clear the whole history on this workstation

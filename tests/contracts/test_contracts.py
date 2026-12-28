@@ -216,7 +216,7 @@ def test_r6_openapi_report_json_and_pdf():
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.15.0"   # 0.15.0: unfamiliar notes in the report (D-60)
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.17.0"   # 0.17.0: what the dashboard is given (D-64)
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --

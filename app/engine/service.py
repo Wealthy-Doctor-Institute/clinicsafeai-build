@@ -119,7 +119,7 @@ class EngineService:
                  models_verified: Callable[[], bool] = lambda: False, engine_version: str = "",
                  vault_access: VaultAccess | None = None, idle_lock_seconds: float = IDLE_LOCK_SECONDS,
                  history: HistoryStore | None = None, preferences: PreferencesStore | None = None,
-                 lab_engine: Callable[[], object] | None = None):
+                 lab_engine: Callable[[], object] | None = None, drive_encrypted: bool = False):
         self.engine = engine
         self.vault = vault
         self.access = vault_access
@@ -128,6 +128,7 @@ class EngineService:
         self.pin_check = pin_check           # None until the vault PIN exists (M3): restore is refused
         self.models_verified = models_verified
         self.engine_version = engine_version
+        self.drive_encrypted = drive_encrypted       # confirmed at start-up (R1.6), False under the development switch
         self.jobs = JobStore()
         self._lock = threading.Lock()        # one engine call at a time (single reviewer per engine)
         self.preferences = preferences if preferences is not None else PreferencesStore()
@@ -176,7 +177,7 @@ class EngineService:
         return {"status": "ok" if verified else "degraded", "engine_version": self.engine_version,
                 "contract_version": CONTRACT_VERSION, "models_verified": verified,
                 "models_loading": bool(getattr(self.engine, "loading", False)),       # behind the PIN screen (D-58)
-                "text_recognition": self._ocr_available()}
+                "text_recognition": self._ocr_available(), "drive_encrypted": self.drive_encrypted}
 
     def _ocr_available(self) -> bool:
         """Whether pictures can be read (Tesseract installed): page downloads need it."""
@@ -1123,6 +1124,7 @@ class EngineService:
         elif not pin or not self.pin_check(pin):
             raise Problem("pin_required")
         restored_text, restored, unknown = self.vault.restore(text)
+        self.history.count_restored(restored)
         return {"text": restored_text, "restored": restored, "unknown_tokens": unknown}
 
     def restore_file(self, file_name: str | None, data: bytes, pin: str | None,
@@ -1156,6 +1158,7 @@ class EngineService:
         except Exception as exc:                    # a file that cannot be read is not guessed at
             log["error_type"] = type(exc).__name__
             raise Problem("restore_unreadable") from None
+        self.history.count_restored(restored)
         extension = "tiff" if kind in ("png", "jpg") and out[:4] in (b"II*\x00", b"MM\x00*") else kind
         return out, self.jobs.next_restored_name(extension), MEDIA_TYPES[extension], restored, len(unknown)
 
@@ -1247,7 +1250,8 @@ class EngineService:
     def history_list(self, state: str | None, query: str | None, log: dict) -> dict:
         items = self.history.list(state, query)
         log["documents"] = len(items)
-        return {"items": items, "retention_days": self.preferences.get()["history_retention_days"]}
+        return {"items": items, "restored": self.history.restored(),
+                "retention_days": self.preferences.get()["history_retention_days"]}
 
     def history_clear(self, log: dict) -> dict:
         deleted = self.history.clear()

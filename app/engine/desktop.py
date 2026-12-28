@@ -85,15 +85,16 @@ def _store_name() -> str:
     return {"win32": "Windows Credential Manager", "darwin": "the macOS Keychain"}.get(sys.platform, "the key store")
 
 
-def check_disk(vault_file: Path) -> None:
-    """R1.6. With the development override a warning goes to stderr and start-up continues."""
+def check_disk(vault_file: Path) -> bool:
+    """R1.6: whether the drive was confirmed as encrypted. With the development override a warning goes to
+    stderr and start-up continues, and the answer is False."""
     result = disk.check(vault_file)
     if result.state == "on":
-        return
+        return True
     if disk.overridden():
         print(f"Development only: {disk.DEV_OVERRIDE}=1, disk encryption not required (state: {result.state}).",
               file=sys.stderr)
-        return
+        return False
     raise StartError(disk.message(result), 4)
 
 
@@ -114,13 +115,14 @@ def audit_path() -> Path:
     return launch.vault_path().parent / "audit" / "audit.jsonl"
 
 
-def open_vault():
-    """The vault after the disk check, locked (setup from the terminal uses this too)."""
+def open_vault() -> tuple:
+    """The vault after the disk check, locked (setup from the terminal uses this too), and whether the
+    drive was confirmed as encrypted."""
     from deid.vault.access import DesktopVault
 
     path = launch.vault_path()
-    check_disk(path)
-    return DesktopVault(path, key_store())
+    encrypted = check_disk(path)
+    return DesktopVault(path, key_store()), encrypted
 
 
 @dataclass
@@ -200,7 +202,7 @@ def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True, wait: boo
         raise start_error(exc) or exc from None
 
     status("Checking this computer")
-    access = open_vault()
+    access, encrypted = open_vault()
     audit.keep_in_file(audit_path())            # the windowed app has no console (SEC-3)
     if ui and not (UI_DIST / "index.html").is_file():
         raise StartError(_UI_MESSAGE, 3)
@@ -245,7 +247,7 @@ def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True, wait: boo
                            retention_days=lambda: preferences.get()["history_retention_days"])
     app = create_app(engine=engine, vault=access, registry=default_registry(), token=token, vault_access=access,
                      models_verified=verified, ui_dir=UI_DIST if ui else None, history=history,
-                     preferences=preferences,
+                     preferences=preferences, drive_encrypted=encrypted,
                      # Test lab: same detectors (models cached per process), in-memory vault per run
                      lab_engine=lab_engine)
     return Desktop(app=app, access=access, engine=engine, token=token)

@@ -3,8 +3,9 @@
 History holds facts about each task and never its content: a random task code, times, the source
 type, the state, counts by category and versions (invariant 3). Every record is checked against
 the contract before it is written, so a field that could carry text is refused, not stored. The
-link from a job to its task code is kept in memory only. Records older than the chosen number of
-days are removed when the history is read or written.
+link from a job to its task code is kept in memory only. Beside the tasks it counts, for each day, how
+many AI answers had their names put back (contract 0.17.0, D-64): a date and two numbers. Records and
+counts older than the chosen number of days are removed when the history is read or written.
 
 Both files live next to the vault (CLINICSAFEAI_HOME or the per-user folder) and are written
 atomically (a temporary file in the same folder, then a rename). With no folder (tests), both stay
@@ -23,6 +24,7 @@ from pathlib import Path
 
 from contracts import (
     DEFAULT_PREFERENCES, EXPORT_RESCAN_REASON, HISTORY_SOURCES, validate_history_record, validate_preferences,
+    validate_restored_day,
 )
 from contracts.workspace import parse_time
 
@@ -76,22 +78,25 @@ class HistoryStore:
         self.retention_days = retention_days
         self._lock = threading.Lock()
         self._records: dict[str, dict] = {}
+        self._restored: dict[str, dict] = {}            # day -> its count
         self._tasks: dict[str, str] = {}                # job id -> task code, memory only
         self._audit_day, self._audit_count = "", 0
         self._saved = True                               # whether the file holds every record of this copy
-        self._records = self._read() or {}
+        self._catch_up()
 
     # -- persistence ---------------------------------------------------------------------------
-    def _read(self) -> dict[str, dict] | None:
-        """The records in the file, or None when there is none that can be read."""
+    def _read(self) -> tuple[dict[str, dict], dict[str, dict]] | None:
+        """The records and the counts in the file, or None when there is none that can be read."""
         if self.path is None:
             return None
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None                                  # an unreadable history is started afresh
-        records = data.get("records", []) if isinstance(data, dict) else []
-        return {r["task_id"]: r for r in records if isinstance(r, dict) and not validate_history_record(r)}
+        data = data if isinstance(data, dict) else {}
+        records, restored = ([*part] if isinstance(part, list) else [] for part in (data.get("records"), data.get("restored")))
+        return ({r["task_id"]: r for r in records if isinstance(r, dict) and not validate_history_record(r)},
+                {d["day"]: d for d in restored if not validate_restored_day(d)})
 
     def _catch_up(self) -> None:
         """Before every change and every reading: what the file holds now. Another running copy of the
@@ -100,13 +105,14 @@ class HistoryStore:
         if self._saved:
             found = self._read()
             if found is not None:
-                self._records = found
+                self._records, self._restored = found
 
     def _save(self) -> None:
         if self.path is None:
             return
         try:
-            _write_atomic(self.path, {"version": 1, "records": list(self._records.values())})
+            _write_atomic(self.path, {"version": 1, "records": list(self._records.values()),
+                                      "restored": list(self._restored.values())})
             self._saved = True
         except OSError:                                  # a full or read-only disk: kept in memory, work goes on
             self._saved = False
@@ -115,6 +121,8 @@ class HistoryStore:
         cutoff = datetime.now(timezone.utc) - timedelta(days=int(self.retention_days()))
         for task_id in [t for t, r in self._records.items() if parse_time(r["updated_at"]) < cutoff]:
             del self._records[task_id]
+        first = cutoff.astimezone().date().isoformat()                 # the days are this computer's
+        self._restored = {day: count for day, count in self._restored.items() if day >= first}
 
     # -- updates from the engine service ---------------------------------------------------------
     def start(self, job_id: str, source: str, result, engine_version: str, state: str) -> str:
@@ -155,6 +163,18 @@ class HistoryStore:
         with self._lock:
             self._tasks.pop(job_id, None)
 
+    def count_restored(self, codes: int) -> None:
+        """One more AI answer with names put back today. An answer without a code of this computer is none."""
+        if codes < 1:
+            return
+        today = date.today().isoformat()
+        with self._lock:
+            self._catch_up()
+            before = self._restored.get(today, {"answers": 0, "codes": 0})
+            self._restored[today] = {"day": today, "answers": before["answers"] + 1, "codes": before["codes"] + codes}
+            self._purge()
+            self._save()
+
     def task_of(self, job_id: str) -> str | None:
         with self._lock:
             return self._tasks.get(job_id)
@@ -183,6 +203,13 @@ class HistoryStore:
                      or q.lower() in _SOURCE_WORDS.get(r["source"], "")]
         return [dict(r) for r in items]
 
+    def restored(self) -> list[dict]:
+        """The counts of `count_restored`, oldest day first."""
+        with self._lock:
+            self._catch_up()
+            self._purge()
+            return [dict(self._restored[day]) for day in sorted(self._restored)]
+
     def get(self, task_id: str) -> dict | None:
         with self._lock:
             record = self._records.get(task_id)
@@ -193,6 +220,7 @@ class HistoryStore:
             self._catch_up()
             n = len(self._records)
             self._records.clear()
+            self._restored.clear()
             self._save()
             return n
 

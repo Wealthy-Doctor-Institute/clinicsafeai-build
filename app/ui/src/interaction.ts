@@ -8,6 +8,10 @@ export interface Point {
 
 /** A press and a release closer together than this, in screen pixels, make a click, not a drag
  * (Windows starts a drag after 4 pixels, macOS after about 3 points). */
+/** SEC-7: minutes without use after which the app locks. The engine applies the same limit
+ * (app/engine/service.py IDLE_LOCK_SECONDS). */
+export const IDLE_LOCK_MINUTES = 15;
+
 export const CLICK_SLOP_PX = 5;
 
 /** True when the pointer moved between the press and the release, but less than a drag: the press

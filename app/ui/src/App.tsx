@@ -9,8 +9,9 @@ import { Spinner } from "./components/Spinner.tsx";
 import { WordLists } from "./components/WordLists.tsx";
 import { useNoStrayDrops } from "./hooks.ts";
 import { I18n, translator } from "./i18n.ts";
-import { scrollMemory } from "./interaction.ts";
+import { IDLE_LOCK_MINUTES, scrollMemory } from "./interaction.ts";
 import { remember, remembered } from "./remember.ts";
+import { Dashboard } from "./screens/Dashboard.tsx";
 import { Help } from "./screens/Help.tsx";
 import { History } from "./screens/History.tsx";
 import { Home, type OpenFile } from "./screens/Home.tsx";
@@ -36,8 +37,7 @@ function Gate({ children, demo = false }: { children: ReactNode; demo?: boolean 
   );
 }
 
-/** SEC-7 automatic lock. The engine applies the same limit (app/engine/service.py IDLE_LOCK_SECONDS). */
-const IDLE_LOCK_MS = 15 * 60 * 1000;
+const IDLE_LOCK_MS = IDLE_LOCK_MINUTES * 60 * 1000;        // SEC-7
 const IDLE_WARNING_MS = 60 * 1000;
 const ACTIVITY_PING_MS = 60 * 1000;
 const STARTING_MS = 1000;         // how often it asks whether the models are ready
@@ -46,7 +46,7 @@ const INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchst
 
 const OPEN_FILES = "clinicsafeai.open-files";
 
-type Screen = { name: ScreenName } | { name: "review"; jobId: string };
+type Screen = { name: ScreenName; task?: string } | { name: "review"; jobId: string };
 
 export function App({ connected }: { connected: boolean }) {
   const [screen, setScreen] = useState<Screen>({ name: "home" });
@@ -302,7 +302,13 @@ export function App({ connected }: { connected: boolean }) {
                 setFiles((fs) => fs.filter((f) => f.job.job_id !== jobId));
                 void api.discard(jobId).catch(() => undefined);
               }}
+              onRestore={() => setScreen({ name: "restore" })}
+              onHistory={(task) => setScreen({ name: "history", task })}
             />
+          )}
+          {screen.name === "dashboard" && (
+            <Dashboard files={files} health={health} vault={vault} onFile={(jobId) => setScreen({ name: "review", jobId })}
+              onHistory={(task) => setScreen({ name: "history", task })} onNewFile={() => setScreen({ name: "home" })} />
           )}
           {screen.name === "review" && open && (
             <Review
@@ -322,7 +328,7 @@ export function App({ connected }: { connected: boolean }) {
             />
           )}
           {screen.name === "history" && (
-            <History openTask={openTask} isOpen={(taskId) => files.some((f) => f.job.task_id === taskId)}
+            <History openTask={openTask} task={screen.task} isOpen={(taskId) => files.some((f) => f.job.task_id === taskId)}
               onNewFile={() => setScreen({ name: "home" })} />
           )}
           {screen.name === "restore" && <Restore />}

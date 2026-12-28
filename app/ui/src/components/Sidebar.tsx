@@ -7,11 +7,12 @@ import { Brand } from "./Brand.tsx";
 import { FileIcon, Icon, type IconName } from "./Icon.tsx";
 import { StateMark } from "./Spectrum.tsx";
 
-export type ScreenName = "home" | "history" | "restore" | "testlab" | "settings" | "help";
+export type ScreenName = "home" | "dashboard" | "history" | "restore" | "testlab" | "settings" | "help";
 
-/** The screens in the order of Ctrl+1 to Ctrl+6 (Cmd on macOS); the open files stand after the first. */
+/** The screens in the order of Ctrl+1 to Ctrl+7 (Cmd on macOS); the open files stand after the first. */
 export const NAV: { name: ScreenName; key: Key; icon: IconName }[] = [
   { name: "home", key: "nav.new", icon: "plus" },
+  { name: "dashboard", key: "nav.dashboard", icon: "chart" },
   { name: "history", key: "nav.history", icon: "clock" },
   { name: "restore", key: "nav.restore", icon: "restore" },
   { name: "testlab", key: "nav.testlab", icon: "flask" },
@@ -87,11 +88,11 @@ export function Sidebar({ active, files, openId, narrow, onNarrow, onScreen, onF
             })}
           </ul>
         )}
-        {NAV.slice(1, 4).map(link)}
+        {NAV.slice(1, 5).map(link)}
       </nav>
       <nav className="sidebar-foot">
         {children}
-        {NAV.slice(4).map(link)}
+        {NAV.slice(5).map(link)}
         <button className="lock" title={t("nav.lock")} onClick={onLock}><Icon name="lock" /><span>{t("nav.lock")}</span></button>
         <p className="local" title={t("nav.local.body")}><Icon name="computer" size={14} /><span>{t("nav.local")}</span></p>
       </nav>

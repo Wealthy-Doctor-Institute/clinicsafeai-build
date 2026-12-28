@@ -8,7 +8,8 @@ import { Spinner } from "../components/Spinner.tsx";
 import { focusWhenDrawn } from "../hooks.ts";
 import { categoryName, useT, type Key } from "../i18n.ts";
 import { rovingIndex } from "../interaction.ts";
-import { family, familyCounts, stateKey } from "../labels.ts";
+import { family, familyCounts } from "../labels.ts";
+import { closedEarly, taskState, taskTone, unfinished } from "../tasks.ts";
 import type { HistoryRecord } from "../types.ts";
 
 // The filter lists the states as the State column shows them (QA-032): a file with nothing left to
@@ -20,10 +21,8 @@ interface Props {
   openTask: (taskId: string) => boolean; // true when the task's file is still open in this session
   isOpen: (taskId: string) => boolean;   // the file is open in this session (files are not kept after closing)
   onNewFile: () => void;
+  task?: string;                         // shown first, when another screen named one
 }
-
-/** A task that was still being worked on when ClinicSafeAI closed: its file is gone (not kept on disk). */
-const UNFINISHED = new Set(["NEEDS_REVIEW", "APPROVED", "BLOCKED"]);
 
 /** What was found on each of the last days, as bars in the colours of the types. */
 function Activity({ records }: { records: HistoryRecord[] }) {
@@ -47,12 +46,12 @@ function Activity({ records }: { records: HistoryRecord[] }) {
 }
 
 /** Task history (contract 0.4.0, D-35): metadata only. Search matches the task code or the type. */
-export function History({ openTask, isOpen, onNewFile }: Props) {
+export function History({ openTask, isOpen, onNewFile, task }: Props) {
   const { t, language } = useT();
   const [all, setAll] = useState<HistoryRecord[]>([]);
   const [query, setQuery] = useState("");
   const [state, setState] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(task ?? null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -70,8 +69,8 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
 
   useEffect(() => { void load(); }, [load]);
 
-  const closed = (r: HistoryRecord) => !isOpen(r.task_id) && UNFINISHED.has(r.state);
-  const shownState = (r: HistoryRecord): Key => (closed(r) ? "history.state.closed" : stateKey(r.state, r.gate));
+  const closed = (r: HistoryRecord) => closedEarly(r, isOpen(r.task_id));
+  const shownState = (r: HistoryRecord): Key => taskState(r, isOpen(r.task_id));
   // Search and filter work on what the table shows: the task code, the type as worded in the Type
   // column, and the state as worded in the State column.
   const wanted = query.trim().toLowerCase();
@@ -131,10 +130,10 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
     return last === checked ? null : last;
   };
   const stateLabel = (r: HistoryRecord) => t(shownState(r));
-  const stateBadge = (r: HistoryRecord) => (closed(r) ? "quiet" : badge(r));
+  const stateBadge = (r: HistoryRecord) => taskTone(r, isOpen(r.task_id));
 
   return (
-    <div className="page full history">
+    <div className={`page full history${loaded && all.length === 0 ? " none" : ""}`}>
       <div className="titlebar">
         <h1>{t("history.title")}</h1>
         <input type="search" value={query} placeholder={t("history.search")} aria-label={t("history.search")}
@@ -195,7 +194,7 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
               <p>{t("history.nomatch")}</p>
               <button onClick={() => { setQuery(""); setState(""); }}>{t("history.nomatch.clear")}</button>
             </div>
-          ) : <p className="empty muted">{t("history.empty")}</p>)}
+          ) : <div className="empty"><p>{t("history.empty")}</p><button className="primary" onClick={onNewFile}>{t("new.tab.file")}</button></div>)}
         </div>
 
         {current && (
@@ -221,7 +220,7 @@ export function History({ openTask, isOpen, onNewFile }: Props) {
 function Facts({ task, updated }: { task: HistoryRecord; updated: string | null }) {
   const { t, language } = useT();
   const done: [Key, number, string?][] = [
-    ["history.col.left", UNFINISHED.has(task.state) ? task.review_open : 0], ["history.kept", task.kept], ["history.removed", task.removed],
+    ["history.col.left", unfinished(task) ? task.review_open : 0], ["history.kept", task.kept], ["history.removed", task.removed],
     ["history.added", task.added], ["history.residual", task.residual],
     ["history.col.downloads", task.downloads, task.last_format ? ` (.${task.last_format})` : ""],
   ];
@@ -239,10 +238,4 @@ function Facts({ task, updated }: { task: HistoryRecord; updated: string | null 
       </ul>
     </>
   );
-}
-
-function badge(r: HistoryRecord): string {
-  if (r.state === "BLOCKED") return "stop";
-  if (r.state === "DISCARDED") return "quiet";
-  return r.state === "EXPORTED" || r.state === "APPROVED" || r.gate === "PASS" ? "ok" : "warn";
 }

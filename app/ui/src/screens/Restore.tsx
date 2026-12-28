@@ -160,7 +160,10 @@ export function Restore() {
 
   return (
     <div className={`review restore${empty ? " blank" : ""}`}>
-      <h1 className="sr">Restore names</h1>
+      <header className="lead">
+        <h1>Restore names</h1>
+        {empty && <p>Paste the AI’s answer or add its file, then enter your PIN. The codes turn back into the real names, on this computer only.</p>}
+      </header>
       <div className="desk-pair">
         <section className={`restore-card given${over ? " over" : ""}`} aria-label="From the AI" onDragOver={(e) => { e.preventDefault(); setOver(true); }}
           onDragLeave={() => setOver(false)} onDrop={drop}>

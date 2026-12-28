@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
 
 import { api, ApiError } from "../api.ts";
-import { BookDemo } from "../components/BookDemo.tsx";
 import { FileIcon, Icon } from "../components/Icon.tsx";
+import { LastFiles } from "../components/LastFiles.tsx";
 import { Spectrum } from "../components/Spectrum.tsx";
 import { Spinner } from "../components/Spinner.tsx";
-import { useT } from "../i18n.ts";
+import { Steps } from "../components/Steps.tsx";
+import { type Key, useT } from "../i18n.ts";
 import { MAX_FILES, takeFiles } from "../intake.ts";
 import { familyCounts, stateKey } from "../labels.ts";
 import type { HistoryRecord, Job } from "../types.ts";
@@ -18,6 +19,8 @@ export interface OpenFile {
   refused?: string; // checked in the background and not opened: the reason, in plain words (contract 0.8.0)
 }
 
+const KINDS = ["docx", "xlsx", "pdf", "txt", "image"];            // the kinds people know; the others open too
+const LAST = 5;                                                  // files of the history shown below
 const ACCEPT = ".txt,.md,.csv,.docx,.xlsx,.json,.pdf,.png,.jpg,.jpeg,.tif,.tiff";
 
 interface Props {
@@ -25,25 +28,26 @@ interface Props {
   onOpened: (file: OpenFile, open: boolean) => void;
   onSelect: (jobId: string) => void;
   onDismiss: (jobId: string) => void;
+  onRestore: () => void;
+  onHistory: (taskId?: string) => void;
 }
 
-/** What was found in the open files, by their task code, from the history: numbers only. Read again when
- * another file is ready. */
-function useFindings(files: OpenFile[]): Map<string, HistoryRecord> {
-  const [found, setFound] = useState<Map<string, HistoryRecord>>(() => new Map());
+/** The history, newest first: numbers only. Read again when another file is ready. */
+function useHistory(files: OpenFile[]): HistoryRecord[] {
+  const [items, setItems] = useState<HistoryRecord[]>([]);
   const ready = files.filter((f) => f.job.state !== "PROCESSING" && !f.refused).length;
   useEffect(() => {
-    if (!ready) return undefined;
     let live = true;
-    api.history.list().then(({ items }) => { if (live) setFound(new Map(items.map((r) => [r.task_id, r]))); }, () => undefined);
+    api.history.list().then((h) => { if (live) setItems(h.items); }, () => undefined);
     return () => { live = false; };
   }, [ready]);
-  return found;
+  return items;
 }
 
 /** R2.1: a file (dropped anywhere on the screen, or chosen) or pasted text (contract 0.4.0, origin
- * "paste"), side by side: both go through the same check. Files opened in this session are listed below. */
-export function Home({ files, onOpened, onSelect, onDismiss }: Props) {
+ * "paste"): both go through the same check. Beside them, what happens next, in four steps (D-64); the
+ * files of this session and the last ones before it are listed below. */
+export function Home({ files, onOpened, onSelect, onDismiss, onRestore, onHistory }: Props) {
   const { t } = useT();
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
@@ -53,7 +57,8 @@ export function Home({ files, onOpened, onSelect, onDismiss }: Props) {
   const [added, setAdded] = useState(0);
   const [left, setLeft] = useState(0);          // files over the limit that were not added
   const [checking, setChecking] = useState<"file" | "paste">("file");   // what is on its way to the engine
-  const found = useFindings(files);
+  const history = useHistory(files);
+  const before = history.filter((r) => !files.some((f) => f.job.task_id === r.task_id)).slice(0, LAST);
 
   /** Every file is checked in the background, one after another (contract 0.8.0): one file opens
    * at once and shows its progress; several stay in the list below, each opened when ready. */
@@ -119,38 +124,12 @@ export function Home({ files, onOpened, onSelect, onDismiss }: Props) {
     setOver(true);
   };
   return (
-    <div className={`intake${files.length ? " with-files" : ""}${over ? " over" : ""}`} onDragOver={hold} onDrop={drop}
+    <div className={`page intake${over ? " over" : ""}`} onDragOver={hold} onDrop={drop}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false); }}>
-      <h1 className="sr">{t("nav.new")}</h1>
-      {files.length > 0 && (
-        <ul className="recent" aria-label={t("new.open.title")}>
-          {files.map((f) => <FileRow key={f.job.job_id} file={f} found={found.get(f.job.task_id ?? "")} onOpen={onSelect} onRemove={onDismiss} />)}
-        </ul>
-      )}
-      <section className="drop" aria-label={t("new.tab.file")}>
-        <div className="ask">
-          {busy && checking === "file" ? <p className="big" role="status"><Spinner />{t("new.checking")}</p> : (
-            <>
-              <p className="big">{t("new.drop")}</p>
-              <button className="primary" disabled={busy} onClick={() => input.current?.click()}>{t("new.choose")}</button>
-              <p className="muted">{t("new.types")}</p>
-            </>
-          )}
-        </div>
-        <BookDemo />
-        <input ref={input} type="file" accept={ACCEPT} multiple hidden onChange={(e) => open(e.target.files)} />
-      </section>
-      <section className="paste" aria-label={t("new.tab.paste")}>
-        <textarea aria-label={t("new.paste.label")} value={text} spellCheck={false} placeholder={t("new.paste.label")}
-          onChange={(e) => setText(e.target.value)} disabled={busy} />
-        <div className="actions">
-          <button className="primary" disabled={busy || !text.trim()} onClick={checkText}>
-            {busy && checking === "paste" ? <><Spinner />{t("new.checking")}</> : t("new.paste.check")}
-          </button>
-          <button className="quiet" disabled={busy} onClick={() => void sample()}>{t("new.paste.sample")}</button>
-        </div>
-      </section>
-
+      <header className="lead">
+        <h1>{t("new.title")}</h1>
+        <p>{t("new.lead")}</p>
+      </header>
       {(errors.length > 0 || left > 0 || added > 1) && (
         <div className="notes">
           {errors.length > 0 && <div className="banner stop" role="alert">{errors.map((e, n) => <p key={n}>{e}</p>)}</div>}
@@ -158,6 +137,42 @@ export function Home({ files, onOpened, onSelect, onDismiss }: Props) {
           {added > 1 && <p className="banner ok" role="status">{t("new.queue.added", { n: added })}</p>}
         </div>
       )}
+      <div className="ways-in">
+        <section className="drop" aria-label={t("new.tab.file")}>
+          {busy && checking === "file" ? <p className="big" role="status"><Spinner />{t("new.checking")}</p> : (
+            <>
+              <Icon name="upload" size={30} />
+              <p className="big">{t("new.drop")}</p>
+              <button className="primary" disabled={busy} onClick={() => input.current?.click()}>{t("new.choose")}</button>
+              <ul className="kinds">
+                {KINDS.map((k) => <li key={k}><FileIcon source={k} size={20} />{t(`source.${k}` as Key)}</li>)}
+              </ul>
+            </>
+          )}
+          <input ref={input} type="file" accept={ACCEPT} multiple hidden onChange={(e) => open(e.target.files)} />
+        </section>
+        <section className="paste" aria-labelledby="paste-title">
+          <h2 id="paste-title">{t("new.paste.or")}</h2>
+          <textarea aria-label={t("new.paste.label")} value={text} rows={4} spellCheck={false} placeholder={t("new.paste.label")}
+            onChange={(e) => setText(e.target.value)} disabled={busy} />
+          <div className="actions">
+            <button className={text.trim() ? "primary" : ""} disabled={busy || !text.trim()} onClick={checkText}>
+              {busy && checking === "paste" ? <><Spinner />{t("new.checking")}</> : t("new.paste.check")}
+            </button>
+            <button className="quiet" disabled={busy} onClick={() => void sample()}>{t("new.paste.sample")}</button>
+          </div>
+        </section>
+      </div>
+      <Steps onRestore={onRestore} />
+      {files.length > 0 && (
+        <section className="panel open-now" aria-labelledby="open-title">
+          <h2 id="open-title">{t("new.open.title")}</h2>
+          <ul className="recent">
+            {files.map((f) => <FileRow key={f.job.job_id} file={f} found={history.find((r) => r.task_id === f.job.task_id)} onOpen={onSelect} onRemove={onDismiss} />)}
+          </ul>
+        </section>
+      )}
+      {before.length > 0 && <LastFiles items={before} onHistory={onHistory} />}
     </div>
   );
 }
@@ -173,7 +188,7 @@ function FileRow({ file, found, onOpen, onRemove }: {
   if (refused) {
     return (
       <li className="item refused">
-        <FileIcon source={job.source_type} />
+        <FileIcon source={job.source_type} size={20} />
         <strong className="file">{name}</strong>
         <span className="why">{refused}</span>
         <button className="quiet" aria-label={`${t("new.queue.dismiss")}: ${name}`} onClick={() => onRemove(job.job_id)}>{t("new.queue.dismiss")}</button>
@@ -186,7 +201,7 @@ function FileRow({ file, found, onOpen, onRemove }: {
   return (
     <li>
       <button className="item" onClick={() => onOpen(job.job_id)}>
-        <FileIcon source={job.source_type} />
+        <FileIcon source={job.source_type} size={20} />
         <strong className="file">{name}</strong>
         <span className="found">
           {working ? <span className="bar"><span style={{ width: `${share}%` }} /></span>

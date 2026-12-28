@@ -23,7 +23,8 @@ Closing the engine discards open files; the vault keeps the codes, so Restore na
 | Screen | File | Requirements |
 |---|---|---|
 | Set up, Unlock, Recover: PIN twice and how long names are kept, recovery passphrase shown once, PIN entry with the five-try lock, recovery with the passphrase and a new PIN | `src/screens/Vault.tsx` | R7.3, R7.5 |
-| New file: the files of this session as one list (name, what was found, state, time); the rest of the window takes a file or pasted text | `src/screens/Home.tsx`, `src/components/BookDemo.tsx` | R2.1, R2.2, D-63 |
+| New file, the main page: a drop area and a box for pasted text, what happens next in four steps, then the open files and the last ones; a file may be dropped anywhere on it | `src/screens/Home.tsx`, `src/components/Steps.tsx`, `LastFiles.tsx` | R2.1, R2.2, D-64 |
+| Dashboard: files, what was hidden, what the reviewer decided, AI answers restored, files each day, types, the last files, and how the protection stands | `src/screens/Dashboard.tsx`, sums in `src/activity.ts` | R1.6, D-64 |
 | Sidebar: the screens, and the open files with how each stands | `src/components/Sidebar.tsx` | D-35, D-63 |
 | Review: the document (Original, To share), one panel beside it (what to check, opened in place; what was replaced; the next action, always in view), the file's actions in the top bar | `src/screens/Review.tsx` holds the file and the reviewer's steps; `src/screens/review/` draws the parts: `TopBar`, `DocumentPane`, `SidePanel`, `PickedItem`, `ShareStep`, `Popovers`, `Checking` | R2.3-R2.9, R5.1-R5.7 |
 | The document itself: text and tables, a spreadsheet that draws only the rows in view (one grid or side by side, tabs, zoom), the pages of a PDF or picture, the report; the map and Find beside them | `src/components/DocPanes.tsx`, `SheetGrid.tsx`, `SheetTabs.tsx`, `PageView.tsx`, `ReportView.tsx`, `MapStrip.tsx`, `FindBar.tsx` | R2.8, R6.1-R6.4, D-46, D-63 |
@@ -51,7 +52,7 @@ Offsets from the engine are Unicode code points; JavaScript strings are UTF-16, 
 ```bash
 npm test          # offset helpers, wording in both languages, the sheet's lines and columns, the pointer and keyboard rules (src/interaction.ts) and the sign-in rules (src/signin.ts) (node --test)
 npm run build     # type check and production build
-npm run e2e       # flow, marking, formats, claims, editing, interaction, signin, robust and sheets (e2e/*.mjs), in Chromium against a real engine
+npm run e2e       # flow, dashboard, marking, formats, claims, editing, interaction, signin, robust and sheets (e2e/*.mjs), in Chromium against a real engine
 E2E_MODELS=1 DEID_MODELS_DIR=../../models npm run e2e   # the same with the verified models
 E2E_BROWSER=webkit npm run e2e   # the same in WebKit, the engine of the Mac app window (npx playwright install webkit)
 ```

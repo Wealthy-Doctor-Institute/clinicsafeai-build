@@ -7,7 +7,7 @@ tests, and approval from every workstream owner (see contracts/README.md).
 Spec references: docs/design/PHASE1_SPEC.md sections 6 (data model), 8 (report), 10 (API).
 """
 
-CONTRACT_VERSION = "0.15.0"
+CONTRACT_VERSION = "0.17.0"
 
 from .document import (  # noqa: E402
     MARK_KINDS, Box, CanonicalDocument, ContentUnit, CoveredArea, Locator, LocatorKind, Page, SourceType,
@@ -32,7 +32,7 @@ from .interfaces import (  # noqa: E402
 from .workspace import (  # noqa: E402
     DEFAULT_HISTORY_RETENTION_DAYS, DEFAULT_PREFERENCES, DENSITIES, HISTORY_COUNTS, HISTORY_FIELDS,
     HISTORY_RETENTION_DAYS, HISTORY_SOURCES, LANGUAGES, SAME_FORMAT, TASK_ID, TESTLAB_CORPORA, TESTLAB_NOTES,
-    validate_history_record, validate_preferences,
+    validate_history_record, validate_preferences, validate_restored_day,
 )
 
 __all__ = [
@@ -46,5 +46,5 @@ __all__ = [
     "PrivacyEngine", "TokenVault", "VaultAccess", "WordingRefused",
     "DEFAULT_HISTORY_RETENTION_DAYS", "DEFAULT_PREFERENCES", "DENSITIES", "HISTORY_COUNTS", "HISTORY_FIELDS",
     "HISTORY_RETENTION_DAYS", "HISTORY_SOURCES", "LANGUAGES", "SAME_FORMAT", "TASK_ID", "TESTLAB_CORPORA",
-    "TESTLAB_NOTES", "validate_history_record", "validate_preferences",
+    "TESTLAB_NOTES", "validate_history_record", "validate_preferences", "validate_restored_day",
 ]

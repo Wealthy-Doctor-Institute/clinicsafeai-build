@@ -10,7 +10,7 @@ Standard library only.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 
 from .findings import CATEGORIES, EXPORT_FORMATS
 from .jobs import GateState, JobState
@@ -69,6 +69,28 @@ def validate_history_record(record: dict) -> list[str]:
 
 def parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+RESTORED_FIELDS: frozenset[str] = frozenset({"day", "answers", "codes"})
+
+
+def validate_restored_day(entry: dict) -> list[str]:
+    """Problems with the count of one day (contract 0.17.0, D-64): how many AI answers had their names put
+    back on this computer, and how many codes that were. A date and two numbers, so nothing of the answers
+    can be stored in it."""
+    if not isinstance(entry, dict) or set(entry) != RESTORED_FIELDS:
+        return ["a day holds exactly: " + ", ".join(sorted(RESTORED_FIELDS))]
+    problems = []
+    try:
+        if date.fromisoformat(entry["day"]).isoformat() != entry["day"]:
+            raise ValueError
+    except (TypeError, ValueError):
+        problems.append("day must be a date")
+    for name in ("answers", "codes"):
+        value = entry[name]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            problems.append(f"{name} must be a whole number")
+    return problems
 
 
 # -- preferences --------------------------------------------------------------------------------

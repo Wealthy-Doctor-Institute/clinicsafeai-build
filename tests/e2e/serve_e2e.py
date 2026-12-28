@@ -12,12 +12,19 @@ still finds) runs the same way with rules only and with the models.
 --withhold-key FILE: while FILE exists the key store answers as if it held nothing, as on a new
 computer or on a Mac that did not pass the key on (D-52); once FILE is gone it answers again. The
 sign-in test (app/ui/e2e/signin.mjs) makes and removes FILE.
+
+--past DAYS: the history starts with an invented month of work (counts and dates only, the same on every
+run), for the dashboard (app/ui/e2e/dashboard.mjs) and for pictures of it. --drive-encrypted: the status
+answers as on a computer whose drive was confirmed as encrypted.
 """
 
 import argparse
+import json
+import random
 import re
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +43,8 @@ parser.add_argument("--second-check", action="append", default=[], metavar="WORD
                     help="a word the second check always reports (test stand-in for a model finding)")
 parser.add_argument("--withhold-key", metavar="FILE",
                     help="while FILE exists, the key store answers as if it held nothing (test stand-in)")
+parser.add_argument("--past", type=int, default=0, metavar="DAYS", help="start with an invented history")
+parser.add_argument("--drive-encrypted", action="store_true", help="answer as on an encrypted drive")
 args = parser.parse_args()
 
 
@@ -67,6 +76,38 @@ def also_report(engine, words):
 
     engine._deid.residual = residual
 
+
+
+def past(days: int) -> dict:
+    """An invented history of `days` days up to yesterday: a clinic that sends claims sheets and notes."""
+    draw = random.Random(64)
+    usual = {"xlsx": {"PATIENT": 60, "DATE": 75, "MRN": 55, "HEALTH_PLAN": 40, "PHONE": 22, "ACCOUNT": 12},
+             "docx": {"PATIENT": 6, "DOCTOR": 3, "DATE": 7, "MRN": 1, "PHONE": 2, "STREET": 1, "CITY": 1, "PERSON": 1},
+             "pdf": {"PATIENT": 8, "DOCTOR": 4, "DATE": 9, "MRN": 2, "HEALTH_PLAN": 1, "HOSPITAL": 2, "ZIP": 1},
+             "paste": {"PATIENT": 2, "DATE": 2, "PERSON": 1, "AGE": 1}}
+    records, restored = [], []
+    for back in range(days, 0, -1):
+        day = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0) - timedelta(days=back)
+        done = 0
+        for n in range(0 if day.weekday() > 4 else draw.choice([1, 2, 2, 3, 4, 5])):
+            source = draw.choice(["xlsx", "xlsx", "docx", "docx", "pdf", "paste"])
+            found = {c: max(1, round(m * draw.uniform(0.5, 1.6))) for c, m in usual[source].items()}
+            saved = draw.random() < 0.8
+            done += saved
+            at = day.replace(hour=9 + n, minute=draw.randrange(60)).isoformat()
+            shown = draw.choice([0, 0, 1, 2])
+            records.append({
+                "task_id": "T-" + "".join(draw.choice("0123456789ABCDEFGHJKMNPQRSTVWXYZ") for _ in range(8)),
+                "created_at": at, "updated_at": at, "source": source, "state": "EXPORTED" if saved else "DISCARDED",
+                "gate": "PASS", "entities": sum(found.values()), "by_category": found, "review_open": 0, "kept": shown,
+                "removed": draw.choice([0, 1, 1, 3]), "added": draw.choice([0, 0, 0, 1]), "residual": 0,
+                "downloads": int(saved), "last_format": {"paste": "txt"}.get(source, source) if saved else None,
+                "approved": saved, "engine_version": "1.6.1"})
+        if done:
+            restored.append({"day": day.date().isoformat(), "answers": max(1, done - 1), "codes": done * 14})
+    return {"version": 1, "records": records, "restored": restored}
+
+
 with tempfile.TemporaryDirectory() as tmp:
     key_store = WithheldKeyStore(args.withhold_key) if args.withhold_key else MemoryKeyStore()
     access = DesktopVault(Path(tmp) / "vault.db", key_store)
@@ -80,11 +121,13 @@ with tempfile.TemporaryDirectory() as tmp:
     from app.engine.workspace import HistoryStore, PreferencesStore  # noqa: E402
 
     preferences = PreferencesStore(Path(tmp) / "preferences.json")
+    if args.past:
+        (Path(tmp) / "history.json").write_text(json.dumps(past(args.past)), encoding="utf-8")
     history = HistoryStore(Path(tmp) / "history.json",
                            retention_days=lambda: preferences.get()["history_retention_days"])
     app = create_app(engine=engine, vault=access, registry=default_registry(), token=token, vault_access=access,
                      models_verified=models.all_verified if args.models else (lambda: False), ui_dir=UI_DIST,
-                     history=history, preferences=preferences,
+                     history=history, preferences=preferences, drive_encrypted=args.drive_encrypted,
                      lab_engine=lambda: ClinicPrivacyEngine(vault=None, **options))
     try:
         serve(app, token, ui=True, open_browser=False)

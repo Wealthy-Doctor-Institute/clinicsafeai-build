@@ -18,7 +18,7 @@ const STEPS: [string, string][] = [
   ["Restore names", "You paste the AI's answer back, and the codes turn into the real names."],
 ];
 const KEYS: [string, string][] = [
-  ["Ctrl+1 to Ctrl+6", "Switch screens"], ["J, K", "Next and previous item"], ["H", "Keep the item hidden"], ["S", "Show the item as written"],
+  ["Ctrl+1 to Ctrl+7", "Switch screens"], ["J, K", "Next and previous item"], ["H", "Keep the item hidden"], ["S", "Show the item as written"],
   ["Ctrl+Z", "Undo"], ["Ctrl+Shift+Z", "Redo"], ["Ctrl+F", "Find in the file"], ["Ctrl+PgUp, PgDn", "Previous and next sheet"],
   ["Ctrl+B", "Narrow sidebar"], ["Esc", "Close what is open"],
 ];

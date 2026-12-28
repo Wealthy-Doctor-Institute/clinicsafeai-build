@@ -489,7 +489,7 @@ def _on_http_error(request: Request, exc: HTTPException) -> Response:
 def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None, models_verified=lambda: False,
                max_upload_bytes: int = MAX_UPLOAD_BYTES, engine_version: str | None = None,
                ui_dir: Path | None = None, vault_access=None, idle_lock_seconds: float | None = None,
-               history=None, preferences=None, lab_engine=None) -> Starlette:
+               history=None, preferences=None, lab_engine=None, drive_encrypted: bool = False) -> Starlette:
     """Build the API around a PrivacyEngine, a TokenVault and the registered format adapters.
     With `ui_dir`, the built review screen is also served at "/" (see the module docstring)."""
     if engine_version is None:
@@ -544,7 +544,7 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
     idle = {} if idle_lock_seconds is None else {"idle_lock_seconds": idle_lock_seconds}
     app.state.service = EngineService(engine, vault, registry, token, pin_check, models_verified, engine_version,
                                       vault_access, history=history, preferences=preferences, lab_engine=lab_engine,
-                                      **idle)
+                                      drive_encrypted=drive_encrypted, **idle)
     app.state.max_upload_bytes = max_upload_bytes
     app.state.ui = ui_dir is not None
     return app
@@ -616,7 +616,7 @@ def run(argv=None) -> None:
     args = _arguments(argv)
     try:
         if args.command == "setup":
-            access = open_vault()
+            access, _encrypted = open_vault()
             launch.setup(access)
             return
         desk = build(ui=args.ui)

@@ -133,6 +133,8 @@ export interface Health {
   /** Contract 0.15.0: the models are still being verified and loaded; a file added now waits. */
   models_loading: boolean;
   text_recognition?: boolean;
+  /** Contract 0.17.0: BitLocker or FileVault was confirmed when the app started. */
+  drive_encrypted?: boolean;
 }
 
 export interface Problem {
@@ -221,6 +223,19 @@ export interface HistoryRecord {
   last_format: string | null;
   approved: boolean;
   engine_version: string;
+}
+
+/** Contract 0.17.0: the AI answers that had their names put back on one day, and how many codes that were. */
+export interface RestoredDay {
+  day: string;
+  answers: number;
+  codes: number;
+}
+
+export interface HistoryAnswer {
+  items: HistoryRecord[];
+  restored: RestoredDay[];
+  retention_days: number;
 }
 
 export type Language = "en" | "zh-CN";

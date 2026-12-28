@@ -128,7 +128,7 @@ def test_d28_smart_app_control_block_gets_a_plain_message(monkeypatch):
             raise error
         return real_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(desktop, "open_vault", lambda: object())
+    monkeypatch.setattr(desktop, "open_vault", lambda: (object(), False))
     monkeypatch.setattr(builtins, "__import__", blocked)
     with pytest.raises(desktop.StartError) as raised:
         desktop.build(ui=False)

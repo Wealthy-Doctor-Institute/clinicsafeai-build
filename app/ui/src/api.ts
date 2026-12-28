@@ -5,7 +5,7 @@
 // never in storage, logs or caches.
 import { saveThroughWindow, type WindowBridge } from "./desktop.ts";
 import type {
-  Box, DeletedCounts, Health, HistoryRecord, Job, Preferences, Problem, Report, RestoreResult, RestoredFile,
+  Box, DeletedCounts, Health, HistoryAnswer, Job, Preferences, Problem, Report, RestoreResult, RestoredFile,
   TableRisk, TestLabRun, VaultStatus, View, WordLists,
 } from "./types.ts";
 
@@ -201,7 +201,7 @@ export const api = {
       if (state) params.set("state", state);
       if (q) params.set("q", q);
       const query = params.toString();
-      return json<{ items: HistoryRecord[]; retention_days: number }>(`/history${query ? `?${query}` : ""}`);
+      return json<HistoryAnswer>(`/history${query ? `?${query}` : ""}`);
     },
     clear: () => send<{ deleted: number }>("DELETE", "/history"),
     audit: async (taskId: string) => download(await call(`/history/${encodeURIComponent(taskId)}/audit`), "audit.json"),

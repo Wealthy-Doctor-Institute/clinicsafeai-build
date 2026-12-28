@@ -177,7 +177,7 @@ try {
     const by = { PATIENT: 3 + (i * 7) % 90, DATE: 2 + (i * 5) % 60, MRN: (i * 3) % 40, PHONE: i % 9, CITY: i % 6, ORGANIZATION: i % 4 };
     return { task_id: `T-${(1_000_000 + i * 76_543).toString(36).toUpperCase()}`, created_at: at, updated_at: at, source: ["xlsx", "docx", "xlsx", "pdf", "csv", "paste"][i % 6],
       state: i % 9 === 4 ? "BLOCKED" : i % 5 ? "EXPORTED" : "APPROVED", gate: "PASS", entities: Object.values(by).reduce((a, b) => a + b, 0), by_category: by, review_open: 0,
-      kept: i % 3, removed: i % 4, added: i % 2, residual: 0, downloads: 1, last_format: "xlsx", approved: true, engine_version: "1.6.1" };
+      kept: i % 3, removed: i % 4, added: i % 2, residual: 0, downloads: 1, last_format: "xlsx", approved: true, engine_version: "1.6.2" };
   });
   await answer("**/v1/history*", 200, { items: month });
   await nav(1);

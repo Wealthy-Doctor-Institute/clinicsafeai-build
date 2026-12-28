@@ -68,7 +68,8 @@ def test_requests_for_another_host_name_are_refused(client):
 def test_health_reports_versions_and_unverified_models(client, make_client):
     body = client.get("/v1/health")
     assert body.json() == {"status": "degraded", "engine_version": __version__, "contract_version": CONTRACT_VERSION,
-                           "models_verified": False, "models_loading": False, "text_recognition": False}
+                           "models_verified": False, "models_loading": False, "text_recognition": False,
+                           "drive_encrypted": False}
     assert body.headers["cache-control"] == "no-store"
     ok = make_client(models_verified=lambda: True).get("/v1/health").json()
     assert ok["status"] == "ok" and ok["models_verified"] is True
