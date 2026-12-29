@@ -41,6 +41,7 @@ from app.launcher.single import SingleInstance
 TASK = "ClinicSafeAI clinic server"
 AGENT = "org.wealthydoctorinstitute.clinicsafeai.server"
 PORT = 8443
+CLOCK_STEP_SECONDS = 0.1                # a file's time and the clock tick in steps on Windows, and are rounded differently
 READY_SECONDS = 240                     # a first start creates the vault on a slow disk; the models are not waited for
 AGAIN = ("Start again with an empty server?\n\nThe names, shared files and people of the server on this computer are set aside in "
          "{home}. They open only with their recovery passphrase. Everyone has to be added again.")
@@ -76,7 +77,7 @@ def read_about(home: Path, since: float = 0.0) -> About | None:
     """What the server wrote after `since` (a file time); None while it has not."""
     try:
         path = home / "connect.json"
-        if path.stat().st_mtime < since:
+        if path.stat().st_mtime < since - CLOCK_STEP_SECONDS:
             return None
         values = json.loads(path.read_text(encoding="utf-8"))
         code = home / "setup-code.txt"
