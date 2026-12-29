@@ -1,6 +1,7 @@
 """The clinic's server set up from the app's own screen, and what it needs of its computer (R1.3, D-65)."""
 
 import json
+import os
 import sys
 import threading
 import time
@@ -125,6 +126,16 @@ def test_d65_the_installing_program_says_how_to_reach_the_server(monkeypatch, tm
     assert clinic_server.install(tmp_path, True, lines, Answer(tmp_path / "answer.json")) == 0
     assert read(tmp_path / "answer.json") == {"state": DONE, "address": "localhost", "check_code": ABOUT["check_code"],
                                               "setup_code": "EEEE-FFFF-GGGG-HHHH"}
+
+
+def test_r1_3_what_the_server_wrote_in_the_same_moment_counts_as_new(tmp_path):
+    """Windows counts a file's time and the clock in steps, and the two are rounded differently: a file of this moment can look a
+    hair older than the moment (the build machine of 2026-12-29 waited four minutes for a server that had answered)."""
+    path, now = tmp_path / "connect.json", 1_798_573_084.9034217
+    path.write_text(json.dumps(ABOUT))
+    for older, seen in ((0, True), (0.000001, True), (0.02, True), (2, False)):
+        os.utime(path, (now - older, now - older))
+        assert (clinic_server.read_about(tmp_path, now) is not None) == seen, older
 
 
 def test_d65_without_an_administrator_windows_is_not_asked_twice(monkeypatch, tmp_path):
