@@ -29,9 +29,9 @@ on:
         options: [both, macos, windows]
         default: both
       delivery:
-        description: "artifact (organization), release (a personal account: its 500 MB artifact storage cannot hold an installer) or page (a public repository: one finished release with both installers)"
+        description: "artifact (organization), release (a personal account: its 500 MB artifact storage cannot hold an installer) or page (a public repository: one finished release with both installers); try-server delivers nothing: the app is built and only the clinic's server is tried, in about a quarter of an hour"
         type: choice
-        options: [artifact, release, page]
+        options: [artifact, release, page, try-server]
         default: artifact
   push:
     tags: ["v*"]
@@ -104,6 +104,7 @@ jobs:
       - name: Lint
         run: python -m ruff check .
       - name: Python tests (rules only)
+        if: inputs.delivery != 'try-server'
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
@@ -128,6 +129,7 @@ jobs:
         run: |
           if [ ! -f models/MANIFEST.json ]; then python scripts/fetch_models.py --out models; fi
       - name: Accuracy release gate (verified models, 1,380 synthetic identifiers)
+        if: inputs.delivery != 'try-server'
         env:
           DEID_DEV_UNVERIFIED_MODELS: "0"
           DEID_MODELS_DIR: models
@@ -140,15 +142,20 @@ jobs:
       - name: Build the app with the models next to it and text recognition inside (PyInstaller)
         shell: bash
         run: python scripts/build_launcher.py --models models --tesseract "$TESSERACT_HOME"
+      - name: The app as built stands in for the installed one (try-server)
+        if: inputs.delivery == 'try-server'
+        shell: bash
+        run: echo "INSTALLED_APP=$(python -c "import sys; sys.path.insert(0, '.github/scripts'); import run_built_app; print(run_built_app.built_app())")" >> "$GITHUB_ENV"
       - name: Inno Setup (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && inputs.delivery != 'try-server'
         shell: bash
         run: for try in 1 2 3; do choco install innosetup -y --no-progress && break; [ "$try" = 3 ] && exit 1; echo "Chocolatey did not answer, trying again in 60 s"; sleep 60; done
       - name: Build the installer
+        if: inputs.delivery != 'try-server'
         run: python scripts/build_installer.py --split-windows
 
       - name: Install it silently and self-test the installed app (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && inputs.delivery != 'try-server'
         shell: pwsh
         env:
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"     # build machines have no BitLocker
@@ -164,7 +171,7 @@ jobs:
           python .github/scripts/run_built_app.py --home (Join-Path $env:RUNNER_TEMP "home-installed") --app (Join-Path $target "ClinicSafeAI.exe") -- --self-test-vault --require-text-recognition
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Open the disk image, copy the app out and self-test it (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && inputs.delivery != 'try-server'
         env:
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"     # build machines have no FileVault
         run: |
@@ -180,6 +187,7 @@ jobs:
 
       # 4. The installed app: its window and every file type with the models
       - name: Installed app opens its own window and saves a download of a synthetic note inside it (D-35, D-40)
+        if: inputs.delivery != 'try-server'
         shell: bash
         env:
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
@@ -189,12 +197,14 @@ jobs:
         shell: bash
         run: python .github/scripts/clinic_server_check.py --app "$INSTALLED_APP"
       - name: Playwright and Chromium
+        if: inputs.delivery != 'try-server'
         shell: bash
         run: |
           npm install -g "playwright@${PLAYWRIGHT_VERSION}"
           npx -y "playwright@${PLAYWRIGHT_VERSION}" install chromium
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
       - name: Every file type end to end through the installed app with the verified models
+        if: inputs.delivery != 'try-server'
         working-directory: app/ui
         shell: bash
         env:
@@ -208,12 +218,13 @@ jobs:
 
       # 5. Sizes and upload
       - name: Every file fits in a GitHub release (under 2 GiB)
+        if: inputs.delivery != 'try-server'
         shell: bash
         run: |
           ls -l dist/installer/
           python -c "import pathlib,sys; big=[p.name for p in pathlib.Path('dist/installer').iterdir() if p.stat().st_size > 2_140_000_000]; sys.exit('too large for a release: ' + ', '.join(big) if big else 0)"
       - name: Upload the installer
-        if: inputs.delivery != 'release'
+        if: inputs.delivery != 'release' && inputs.delivery != 'try-server'
         uses: actions/upload-artifact@v4
         with:
           name: ClinicSafeAI-installer-${{ runner.os }}
