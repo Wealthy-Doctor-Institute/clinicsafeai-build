@@ -61,7 +61,8 @@ def set_up(program: str, what: str = "install") -> dict:
 
 def the_answer_can_be_read() -> None:
     """What the program with an administrator's rights writes belongs to the administrators, and this machine's user is one, so
-    the steps below would pass either way. A clinic's user is not: the rights have to come from the user's own folder."""
+    the steps below would pass either way. A clinic's user is not: the rights have to come from the folder, "(I)", which
+    names this user. A Temp folder that passes nothing on, as on the build machine of 2026-12-29, has to make no difference."""
     folder = server_setup.own_folder()
     try:
         (folder / "answer.json").write_text("{}")
