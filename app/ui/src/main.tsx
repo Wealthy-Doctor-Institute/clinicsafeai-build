@@ -2,10 +2,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { initToken } from "./api.ts";
-import { App } from "./App.tsx";
+import { Place } from "./Place.tsx";
+import "@fontsource/public-sans/300.css";
 import "@fontsource/public-sans/400.css";
 import "@fontsource/public-sans/600.css";
-import "@fontsource/public-sans/700.css";
 import "@fontsource/source-serif-4/400.css";
 import "@fontsource/source-serif-4/600.css";
 import "./styles.css";
@@ -19,6 +19,6 @@ window.addEventListener("hashchange", () => {
 const connected = initToken();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App connected={connected} />
+    <Place connected={connected} />
   </StrictMode>,
 );

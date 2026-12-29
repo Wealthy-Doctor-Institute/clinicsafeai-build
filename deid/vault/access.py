@@ -25,7 +25,8 @@ from contracts import VaultError, VaultState
 from . import retention
 from .keys import KeyStore, KeyStoreUnavailable, PinLocked, RecoveryFailed, VaultKeys, VaultLocked
 from .store import (
-    MAX_RETENTION_DAYS, SqlCipherVault, VaultKeyError, VaultVersionError, create_vault, open_vault, recover_vault,
+    MAX_RETENTION_DAYS, SqlCipherVault, VaultKeyError, VaultOutOfReach, VaultVersionError, create_vault, open_vault,
+    recover_vault,
 )
 from .tokens import TOKEN_RE
 
@@ -53,10 +54,16 @@ def _locked(exc: PinLocked, code: str = "pin_locked") -> VaultError:
 @contextmanager
 def _key_store():
     """A key store that does not answer is a refusal with its own code (D-52); before, it reached
-    the screen as an internal error worded for a file check."""
+    the screen as an internal error worded for a file check. A vault file another program holds (a
+    backup, a scan for viruses) is answered alike: nothing was changed, try once more. A full disk
+    goes on as it is: the service says so."""
     try:
         yield
     except KeyStoreUnavailable:
+        raise VaultError("key_store_unavailable") from None
+    except VaultOutOfReach as exc:
+        if exc.disk_full:
+            raise
         raise VaultError("key_store_unavailable") from None
 
 
@@ -285,6 +292,10 @@ class DesktopVault:
     def token_for(self, category: str, value: str, doc_id: str) -> str:
         with self._lock:
             return self._open_db().token_for(category, value, doc_id)
+
+    def codes(self) -> list[dict]:
+        with self._lock:
+            return self._open_db().codes()
 
     def restore(self, text: str) -> tuple[str, int, list[str]]:
         with self._lock:

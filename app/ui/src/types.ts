@@ -104,6 +104,10 @@ export interface WordLists {
   never: string[];
   /** Contract 0.12.0: optional on PUT; when sent, entries left out are removed. */
   remembered?: RememberedEntry[];
+  /** Contract 0.16.0: which lists these are; a save made from lists somebody has changed since is refused. */
+  version?: string;
+  /** Entries left out: names, for a person who may not see names. */
+  hidden?: number;
 }
 
 export interface PageBox {

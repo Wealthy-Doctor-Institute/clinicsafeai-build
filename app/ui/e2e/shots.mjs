@@ -50,9 +50,9 @@ const shot = async (number, name, still = true) => {
   await page.screenshot({ path: join(out, `${String(number).padStart(2, "0")}-${name}.png`) });
   words[name] = await page.evaluate(countWords);
 };
-const nav = (at) => page.keyboard.press(`Control+${at}`);
+const nav = (name) => page.locator("aside.sidebar nav").getByRole("button", { name, exact: true }).click();
 const add = async (path) => {
-  await nav(1);
+  await nav("New file");
   await page.setInputFiles("input[type=file]", path);
   await page.locator(".review .badge").waitFor({ timeout: 300_000 });
 };
@@ -166,9 +166,15 @@ try {
   await page.locator(".report-pane").waitFor();
   await shot(14, "report");
 
-  await nav(1);
+  await nav("New file");
   await shot(15, "new-file-with-files");
-  await nav(2);
+  await nav("Dashboard");
+  await page.locator(".work").waitFor();
+  await shot(40, "dashboard");
+  await nav("Shared files");
+  await page.locator(".clinic-map").waitFor();
+  await shot(41, "shared-files-without-a-server");
+  await nav("History");
   await page.locator("table.data tbody tr").first().waitFor();
   await shot(16, "history");
   // The same screen after a month of work: invented records.
@@ -177,15 +183,16 @@ try {
     const by = { PATIENT: 3 + (i * 7) % 90, DATE: 2 + (i * 5) % 60, MRN: (i * 3) % 40, PHONE: i % 9, CITY: i % 6, ORGANIZATION: i % 4 };
     return { task_id: `T-${(1_000_000 + i * 76_543).toString(36).toUpperCase()}`, created_at: at, updated_at: at, source: ["xlsx", "docx", "xlsx", "pdf", "csv", "paste"][i % 6],
       state: i % 9 === 4 ? "BLOCKED" : i % 5 ? "EXPORTED" : "APPROVED", gate: "PASS", entities: Object.values(by).reduce((a, b) => a + b, 0), by_category: by, review_open: 0,
-      kept: i % 3, removed: i % 4, added: i % 2, residual: 0, downloads: 1, last_format: "xlsx", approved: true, engine_version: "1.6.2" };
+      kept: i % 3, removed: i % 4, added: i % 2, residual: 0, downloads: 1, last_format: "xlsx", approved: true, engine_version: "1.7.0" };
   });
   await answer("**/v1/history*", 200, { items: month });
-  await nav(1);
+  await nav("New file");
+  await page.locator(".last-files").waitFor();
   await answer("**/v1/history*", 200, { items: month });
-  await nav(2);
+  await nav("History");
   await page.locator(".activity").waitFor();
   await shot(39, "history-month");
-  await nav(3);
+  await nav("Restore names");
   await page.getByLabel("AI answer").waitFor();
   await shot(32, "restore-empty");
   await page.getByLabel("AI answer").fill(`Summary for ${code}: continue methotrexate, review in six weeks. Unknown: [PATIENT-000000].`);
@@ -197,24 +204,24 @@ try {
   await page.locator(".restore button.primary").click();
   await page.locator("pre.result").waitFor();
   await shot(17, "restore");
-  await nav(4);
+  await nav("Test lab");
   await page.locator(".lab").waitFor();
   await shot(18, "test-lab");
   await page.locator("button.primary").first().click();
   await page.locator(".results").waitFor({ timeout: 600_000 });
   await shot(19, "test-lab-result");
-  await nav(5);
+  await nav("Settings");
   await page.locator(".word-lists .setting").first().waitFor();
   await shot(20, "settings");
   await page.evaluate(() => document.querySelector(".screen").scrollTo(0, 99999));
   await shot(21, "settings-end");
-  await nav(6);
+  await nav("How it works");
   await shot(22, "how-it-works");
   await page.evaluate(() => document.querySelector(".screen").scrollTo(0, 99999));
   await shot(34, "how-it-works-end");
 
   // -- the automatic lock, a wrong PIN and recovery ------------------------------------------------------------
-  await nav(1);
+  await nav("New file");
   await page.locator(".recent .item").first().waitFor();
   await page.waitForTimeout(400);
   await page.evaluate(() => { window.__now = Date.now; const late = 14 * 60_000 + 12_000; Date.now = () => window.__now() + late; });

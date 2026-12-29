@@ -19,6 +19,7 @@ import os
 import secrets
 import tempfile
 import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from contracts import (
 )
 from contracts.workspace import parse_time
 
+PATIENCE_SECONDS = 1.0
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # Crockford base32, as contracts.TASK_ID
 # The words the History screen shows for each type, so a search for "Word" finds Word files (QA-032).
 _SOURCE_WORDS = {"txt": "text", "csv": "csv", "docx": "word", "pdf": "pdf", "xlsx": "excel", "json": "json",
@@ -43,13 +45,28 @@ def new_task_id() -> str:
     return "T-" + "".join(secrets.choice(_ALPHABET) for _ in range(8))
 
 
+def _put(tmp: str, path: Path) -> None:
+    """Windows replaces no file that another program, a virus scanner say, has open: it lets go a moment later."""
+    until = time.monotonic() + PATIENCE_SECONDS
+    while True:
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if time.monotonic() > until:
+                raise
+            time.sleep(0.05)
+
+
 def _write_atomic(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(payload, stream, separators=(",", ":"), sort_keys=True)
-        os.replace(tmp, path)
+            stream.flush()
+            os.fsync(stream.fileno())                    # or a power cut can leave the new name with an empty file
+        _put(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)

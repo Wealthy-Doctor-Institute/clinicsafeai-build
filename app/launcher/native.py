@@ -77,6 +77,7 @@ BRIDGE_SCRIPT = """(function () {
   return 'ready';
 })()"""
 GUI = {"win32": "edgechromium", "darwin": "cocoa"}
+SIZE, LEAST = (1440, 920), (1080, 700)                   # of the window, as on a screen at 100 percent
 
 SPLASH = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>ClinicSafeAI</title><style>
 body{margin:0;height:100vh;display:grid;place-items:center;background:#f3f1ec;font:15px/1.5 -apple-system,
@@ -88,6 +89,42 @@ p{margin:6px 0;color:#4a5b58}.bar{height:6px;border-radius:6px;background:#e0eee
 <body><div class="card" id="card"><h1>ClinicSafeAI</h1><p id="status">Starting...</p>
 <p style="font-size:13px">Runs on this computer only. Nothing is sent anywhere until you copy or download a checked file.</p>
 <div class="bar"><span></span></div></div></body></html>"""
+
+
+def _room() -> tuple[int, int] | None:
+    """Windows: how much of the main screen a window can have, in the units of SIZE; None elsewhere, or when it is not told.
+    On a laptop of 1920 by 1080 with everything shown at 150 percent it is 1280 by 672."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        user, area = ctypes.windll.user32, wintypes.RECT()
+        user.SetProcessDPIAware()                        # as pywebview does a moment later, and before anything is measured
+        if not user.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0):       # SPI_GETWORKAREA: without the taskbar
+            return None
+        scale = user.GetDpiForSystem() / 96
+        return int((area.right - area.left) / scale), int((area.bottom - area.top) / scale)
+    except (OSError, AttributeError, ZeroDivisionError):  # an older Windows
+        return None
+
+
+def window_size(room: tuple[int, int] | None) -> dict:
+    """
+    A window that fits the screen: pywebview takes sizes as they are, and a window larger than the screen hides its
+    lower buttons behind the taskbar and cannot be made smaller.
+
+    Args:
+        room (tuple[int, int] | None): As `_room`.
+
+    Returns:
+        dict: What `webview.create_window` is told. Maximized when the screen has no room for SIZE.
+    """
+    width, height = room or SIZE
+    small = width < SIZE[0] or height < SIZE[1]
+    return {"width": min(SIZE[0], width), "height": min(SIZE[1], height), "min_size": (min(LEAST[0], width), min(LEAST[1], height)),
+            "maximized": small}
 
 
 def available() -> bool:
@@ -208,9 +245,8 @@ def run_native(rules_only: bool = False, close_after: float | None = None, self_
     import webview
 
     bridge = Bridge()
-    window = webview.create_window(APP_NAME, html=SPLASH, js_api=bridge, width=1440, height=920,
-                                   min_size=(1080, 700), confirm_close=not self_test, background_color="#F3F1EC",
-                                   text_select=True)
+    window = webview.create_window(APP_NAME, html=SPLASH, js_api=bridge, confirm_close=not self_test,
+                                   background_color="#F3F1EC", text_select=True, **window_size(_room()))
     bridge._window = window
     state = {"desk": None, "code": 0, "checks": []}
 
@@ -228,6 +264,11 @@ def run_native(rules_only: bool = False, close_after: float | None = None, self_
     window.events.loaded += lambda: _run(window, BRIDGE_SCRIPT)   # every page: see BRIDGE_SCRIPT
 
     def work() -> None:
+        if getattr(webview, "renderer", None) == "mshtml":
+            # No WebView2: pywebview took the old Internet Explorer without a word, where the screen stays empty.
+            state["no_view"], window.confirm_close = True, False
+            window.destroy()
+            return
         try:
             desk = prepare(rules_only=rules_only, status=lambda message: _set_status(window, message + "..."))
             desk.start(out=open(os.devnull, "w", encoding="utf-8"), ui=False, open_browser=False)
@@ -264,6 +305,8 @@ def run_native(rules_only: bool = False, close_after: float | None = None, self_
         raise RuntimeError(type(exc).__name__) from None
     finally:
         stop_engine()
+    if state.get("no_view"):
+        raise RuntimeError("no WebView2")
     if self_test and state["code"] == 0 and not all(ok for _, ok in state["checks"]):
         return 1
     return state["code"]

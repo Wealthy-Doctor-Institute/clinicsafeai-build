@@ -8,9 +8,14 @@ process ends, however it ends. Nothing is written to the file."""
 from __future__ import annotations
 
 import os
-import sys
 import time
 from pathlib import Path
+
+try:
+    import msvcrt
+except ImportError:                      # macOS and Linux
+    msvcrt = None
+    import fcntl
 
 _RETRY_SECONDS = 0.25
 
@@ -56,13 +61,9 @@ class SingleInstance:
 def _lock(handle: int) -> bool:
     """Locks an open file without waiting; False when another process or handle has it."""
     try:
-        if sys.platform == "win32":
-            import msvcrt
-
+        if msvcrt is not None:
             msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
         else:
-            import fcntl
-
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return False

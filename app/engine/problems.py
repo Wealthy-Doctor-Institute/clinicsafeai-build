@@ -5,7 +5,14 @@ app has a window of its own, so none of them asks to refresh or reload a page (D
 
 from __future__ import annotations
 
+import errno
+import sys
+
 from contracts import VAULT_ERROR_STATUS, VaultError
+
+# macOS 15 and later ask before an app may reach another computer of the network, and a refusal looks like a server that is off.
+_MAC_NETWORK = (" On this Mac, ClinicSafeAI also has to be allowed in System Settings, Privacy & Security, Local Network; then try "
+                "again.") if sys.platform == "darwin" else ""
 
 # code -> (HTTP status, plain-language message that says what to do next; spec 7.3). No PHI.
 PROBLEMS: dict[str, tuple[int, str]] = {
@@ -58,6 +65,7 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     # picture checks, table risk, word lists (contract 0.9.0, D-47)
     "column_not_found": (422, "That column can't be made coarser. Choose a column of ages, years, ZIP codes, race or "
                               "diagnoses."),
+    "word_lists_changed": (409, "Somebody else changed the word lists in the meantime. Please try again."),
     "invalid_word_lists": (422, "A word list could not be saved. Each always-replace entry needs a type; a never-replace "
                                 "entry must be a word or a name, not a number, a date, an email or a web address."),
     "word_lists_not_available": (501, "Word lists are not available in this mode."),
@@ -98,7 +106,41 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "key_store_unavailable": (503, "ClinicSafeAI could not get the key to your saved names from this computer. "
                                    "Nothing was changed. Please close ClinicSafeAI, open it again and try once more."),
     "vault_not_available": (501, "The vault is not available in this mode."),
+    "disk_full": (507, "The disk where ClinicSafeAI keeps the names is full. Nothing that was saved is lost. Make some room on it, "
+                       "then try again."),
     "internal_error": (500, "Something went wrong while checking this file. Please try again or contact support."),
+    # clinic server (contract 0.16.0, D-62)
+    "signed_out": (401, "You are signed out. Please sign in again."),
+    "sign_in_refused": (403, "That did not match. Check your login, your password and the six digits that show in your "
+                             "authenticator app now. Each code works once: after using one, wait for the next."),
+    "sign_in_wait": (423, "Too many wrong tries. Please wait a few minutes, then try again."),
+    "wrong_password": (403, "That password was not accepted. Please try again."),
+    "start_refused": (403, "That first sign-in code did not work for this login. It can be used once, within three days. "
+                           "Ask whoever manages ClinicSafeAI for a new one."),
+    "code_refused": (403, "Those six digits did not match. Type the ones that show in your authenticator app now."),
+    "enrolment_over": (409, "This took too long. Please start your first sign-in again."),
+    "invalid_password": (422, "Please choose a password of 10 to 128 characters."),
+    "invalid_account": (422, "Please check the fields: a name, a login of 3 to 40 letters, digits, dots or dashes, and at "
+                             "least one thing the person may do."),
+    "login_taken": (409, "Somebody already has that login. Please choose another."),
+    "account_not_found": (404, "That person is no longer on the list."),
+    "last_manager": (409, "Somebody has to manage ClinicSafeAI. Let another person manage it first, then change this."),
+    "own_account": (409, "You can't do this to yourself. Another manager can do it for you."),
+    "not_allowed": (403, "You can't do this with your sign-in. Ask whoever manages ClinicSafeAI."),
+    "clinic_set_up": (409, "This server is already set up. Please sign in."),
+    "setup_refused": (403, "That set-up code did not work. It is shown on the server when ClinicSafeAI is installed there."),
+    "shared_not_found": (404, "That file is no longer shared."),
+    "clinic_unreachable": (503, "The clinic's server does not answer. Check that it is on and that this computer is on the "
+                                "clinic's network." + _MAC_NETWORK),
+    "invalid_address": (422, "Please type the server's address as it shows on the server, for example clinic-pc."),
+    "wrong_server": (403, "The check code does not match this server. Compare it with the one on the server's screen. If it "
+                          "is typed right, do not connect, and ask whoever manages ClinicSafeAI."),
+    "models_not_loaded": (503, "This file was not checked: the clinic's server could not load its checking models. Ask "
+                               "whoever looks after the server to start it again."),
+    "clinic_other_version": (409, "The clinic's server has another version of ClinicSafeAI. Install the same version on both."),
+    # contract 0.18.0 (D-65)
+    "server_not_available": (501, "This copy of ClinicSafeAI can't make a computer the clinic's server. Please install "
+                                  "ClinicSafeAI on it and open it from there."),
     # workspace (contract 0.4.0)
     "task_not_found": (404, "That task is no longer in the history. Please open History again."),
     "invalid_preferences": (422, "That setting could not be saved. Please check the values and try again."),
@@ -120,6 +162,23 @@ SAVE_FIRST = {
     ".tsv": "This type of table (.tsv) is not read. Save it as CSV or .xlsx, then add it again.",
     ".heic": "Photos in the HEIC format are not read. Save the photo as JPEG or PNG, then add it again.",
 }
+
+
+def is_disk_full(exc: BaseException | None) -> bool:
+    """Whether a full disk is behind an error, as the system or the vault's database says it (D-65). Its text is compared and
+    goes nowhere."""
+    while exc is not None:
+        if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+            return True
+        if type(exc).__module__.startswith("sqlcipher3") and "disk is full" in str(exc):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def unexpected(exc: Exception) -> "Problem":
+    """What a person is told of an error nobody foresaw."""
+    return Problem("disk_full" if is_disk_full(exc) else "internal_error")
 
 
 class Problem(Exception):

@@ -9,6 +9,7 @@ import { Setting } from "./Setting.tsx";
 import { Spinner } from "./Spinner.tsx";
 
 type Row = { text: string; about?: string };
+type Change = (now: Lists) => Partial<Lists>;
 
 /** The words of one list, each with Remove. */
 function Words({ rows, busy, onRemove }: { rows: Row[]; busy: boolean; onRemove: (at: number) => void }) {
@@ -61,13 +62,22 @@ export function WordLists() {
       .catch((e: unknown) => setSaid({ ok: false, text: e instanceof ApiError ? e.message : t("words.unread") }));
   }, []);
 
-  const save = async (change: Partial<Lists>): Promise<boolean> => {
+  // A colleague may have saved a word since these lists were read (D-62): then the change is made again, to theirs.
+  const put = async (change: Change, now: Lists, tries = 3): Promise<Lists> => {
+    try {
+      return await api.wordLists.put({ always: now.always, never: now.never, remembered: now.remembered ?? [], version: now.version, ...change(now) });
+    } catch (e) {
+      if (tries > 1 && e instanceof ApiError && e.code === "word_lists_changed") return put(change, await api.wordLists.get(), tries - 1);
+      throw e;
+    }
+  };
+  const save = async (change: Change): Promise<boolean> => {
     if (!lists) return false;
     focusAfter();
     setBusy(true);
     setSaid(null);
     try {
-      setLists(await api.wordLists.put({ always: lists.always, never: lists.never, remembered: lists.remembered ?? [], ...change }));
+      setLists(await put(change, lists));
       setSaid({ ok: true, text: t("words.saved") });
       return true;
     } catch (e) {
@@ -77,8 +87,8 @@ export function WordLists() {
       setBusy(false);
     }
   };
-  const without = <T,>(rows: T[], at: number) => rows.filter((_, i) => i !== at);
-  const { always = [], never = [], remembered = [] } = lists ?? {};
+  const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
+  const { always = [], never = [], remembered = [], hidden = 0 } = lists ?? {};
 
   return (
     <section className="group word-lists" aria-labelledby="word-lists-title">
@@ -88,25 +98,26 @@ export function WordLists() {
         <>
           <Setting name={t("words.always")}>
             <Words busy={busy} rows={always.map((e) => ({ text: e.text, about: categoryName(e.category, language) }))}
-              onRemove={(i) => void save({ always: without(always, i) })} />
-            <AddWord label={t("words.always.label")} example="Dr. Ana Ruiz" busy={busy} onAdd={(text) => save({ always: [...always, { text, category: type }] })}>
+              onRemove={(i) => void save((l) => ({ always: l.always.filter((e) => !same(e, always[i])) }))} />
+            <AddWord label={t("words.always.label")} example="Dr. Ana Ruiz" busy={busy} onAdd={(text) => save((l) => ({ always: [...l.always, { text, category: type }] }))}>
               <select aria-label={t("words.as")} value={type} onChange={(e) => setType(e.target.value)}>
                 {ADDABLE.map((c) => <option key={c} value={c}>{categoryName(c, language)}</option>)}
               </select>
             </AddWord>
           </Setting>
           <Setting name={t("words.never")}>
-            <Words busy={busy} rows={never.map((text) => ({ text }))} onRemove={(i) => void save({ never: without(never, i) })} />
-            <AddWord label={t("words.never.label")} example="Heberden" busy={busy} onAdd={(text) => save({ never: [...never, text] })} />
+            <Words busy={busy} rows={never.map((text) => ({ text }))} onRemove={(i) => void save((l) => ({ never: l.never.filter((w) => w !== never[i]) }))} />
+            <AddWord label={t("words.never.label")} example="Heberden" busy={busy} onAdd={(text) => save((l) => ({ never: [...l.never, text] }))} />
           </Setting>
           {remembered.length > 0 && (
             <Setting name={t("words.remembered")}>
-              <Words busy={busy} onRemove={(i) => void save({ remembered: without(remembered, i) })} rows={remembered.map((e) => ({
+              <Words busy={busy} onRemove={(i) => void save((l) => ({ remembered: l.remembered?.filter((e) => !same(e, remembered[i])) }))} rows={remembered.map((e) => ({
                 text: e.text,
                 about: [e.action === "replace" ? t("words.hidden") : t("words.shown"), e.on].filter(Boolean).join(", "),
               }))} />
             </Setting>
           )}
+          {hidden > 0 && <p className="muted">{t("words.unseen", { n: hidden })}</p>}
         </>
       )}
       {said && <p className={`banner ${said.ok ? "ok" : "stop"}`} role={said.ok ? "status" : "alert"}>{said.text}</p>}

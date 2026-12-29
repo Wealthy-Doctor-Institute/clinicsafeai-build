@@ -46,6 +46,14 @@ def pdf_page_count(data: bytes) -> int:
             pdf.close()
 
 
+def whole_page(page) -> tuple[float, float, float, float]:
+    """Has PDFium draw all of a page's media box, the area pdfminer.six reads, whatever its crop box says. Returns that box
+    with its corners in order: left, bottom, right, top. An empty crop box means the media box; asking for the media box
+    itself gives it as it is written, in reverse too, and nothing for one the page takes from the node above it."""
+    page.set_cropbox(0, 0, 0, 0)
+    return page.get_bbox()
+
+
 def render_pdf_page(data: bytes, number: int, dpi: float) -> Image.Image:
     """Page `number` (1-based) of a PDF at `dpi`, as pdfminer.six lays it out."""
     import pypdfium2 as pdfium
@@ -54,7 +62,7 @@ def render_pdf_page(data: bytes, number: int, dpi: float) -> Image.Image:
         pdf = pdfium.PdfDocument(data)
         try:
             page = pdf[number - 1]
-            page.set_cropbox(*page.get_mediabox())            # the area pdfminer.six reads
+            whole_page(page)
             width, height = page.get_size()
             if width * height * (dpi / 72.0) ** 2 > MAX_PIXELS:
                 raise PictureTooLarge

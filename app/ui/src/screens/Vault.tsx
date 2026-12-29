@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Passphrase } from "../components/Passphrase.tsx";
 import { PinField } from "../components/PinField.tsx";
 import { DaysSetting, Setting } from "../components/Setting.tsx";
 import { Spinner } from "../components/Spinner.tsx";
@@ -81,7 +82,6 @@ export function Setup({ onDone }: { onDone: (status: VaultStatus) => void }) {
   const [shake, setShake] = useState(0);
   const [passphrase, setPassphrase] = useState<string | null>(null);
   const [status, setStatus] = useState<VaultStatus | null>(null);
-  const [stored, setStored] = useState(false);
 
   const refuse = (text: string) => {
     setError(text);
@@ -109,30 +109,11 @@ export function Setup({ onDone }: { onDone: (status: VaultStatus) => void }) {
   };
 
   if (passphrase && status) {
-    const groups = passphrase.split("-");
     return (
-      <div className="gate-form">
-        <h1>Save your recovery passphrase</h1>
-        <p>
-          If you forget your PIN or move to a new computer, this is the only way back to your saved names. It is shown
-          only now: write it down and keep it away from this computer.
-        </p>
-        <p className="passphrase">
-          <span className="rows">
-            {groups.map((g, i) => (
-              <span key={i} className="pair"><span className="grp">{g}</span>{i < groups.length - 1 && <span className="sep">-</span>}</span>
-            ))}
-          </span>
-        </p>
-        <p className="muted">There is no letter O, I or L: those are the digits 0 and 1.</p>
-        <label className="check">
-          <input type="checkbox" checked={stored} onChange={(e) => setStored(e.target.checked)} />
-          I have stored the recovery passphrase somewhere safe.
-        </label>
-        <button className="primary wide" disabled={!stored} onClick={() => { setPassphrase(null); onDone(status); }}>
-          Continue
-        </button>
-      </div>
+      <Passphrase passphrase={passphrase} title="Save your recovery passphrase" onDone={() => { setPassphrase(null); onDone(status); }}>
+        If you forget your PIN or move to a new computer, this is the only way back to your saved names. It is shown
+        only now: write it down and keep it away from this computer.
+      </Passphrase>
     );
   }
 

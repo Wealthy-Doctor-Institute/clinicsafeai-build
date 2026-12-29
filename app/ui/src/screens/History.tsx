@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "r
 import { daysOf } from "../activity.ts";
 import { api, ApiError, saveFile } from "../api.ts";
 import { FileIcon } from "../components/Icon.tsx";
-import { Spectrum } from "../components/Spectrum.tsx";
+import { Found } from "../components/Spectrum.tsx";
 import { Spinner } from "../components/Spinner.tsx";
 import { focusWhenDrawn } from "../hooks.ts";
 import { categoryName, useT, type Key } from "../i18n.ts";
@@ -165,23 +165,22 @@ export function History({ openTask, isOpen, onNewFile, task }: Props) {
       <div className="split">
         <div className="tablewrap">
           {items.length > 0 && (
-            <table className="data rows">
+            <table className="data rows files">
               <thead>
                 <tr>
-                  <th>{t("history.col.task")}</th><th>{t("history.col.created")}</th><th>{t("history.col.source")}</th>
-                  <th className="num">{t("history.col.found")}</th><th className="grow"><span className="sr">{t("history.col.types")}</span></th><th>{t("history.col.state")}</th>
+                  <th>{t("history.col.source")}</th><th>{t("history.col.state")}</th><th className="found">{t("history.col.found")}</th>
+                  <th className="when">{t("history.col.created")}</th><th className="task">{t("history.col.task")}</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((r, i) => (
                   <tr key={r.task_id} className={current?.task_id === r.task_id ? "on" : ""} tabIndex={current?.task_id === r.task_id ? 0 : -1}
                     onClick={() => setSelected(r.task_id)} onKeyDown={(e) => rowKeys(e, i)}>
-                    <td className="code">{r.task_id}</td>
-                    <td>{when.format(new Date(r.created_at))}</td>
-                    <td><span className="with-icon"><FileIcon source={r.source} size={18} />{t(`source.${r.source}` as Key)}</span></td>
-                    <td className="num">{r.entities.toLocaleString(language)}</td>
-                    <td className="grow">{r.entities > 0 && <Spectrum counts={familyCounts(r.by_category)} />}</td>
+                    <td><span className="with-icon"><FileIcon source={r.source} />{t(`source.${r.source}` as Key)}</span></td>
                     <td><span className={`badge ${stateBadge(r)}`}>{stateLabel(r)}</span></td>
+                    <td className="found"><Found n={r.entities} counts={familyCounts(r.by_category)} /></td>
+                    <td className="when figures">{when.format(new Date(r.created_at))}</td>
+                    <td className="task code">{r.task_id}</td>
                   </tr>
                 ))}
               </tbody>
@@ -234,6 +233,7 @@ function Facts({ task, updated }: { task: HistoryRecord; updated: string | null 
       <ul className="tally">
         {done.filter(([, n]) => n > 0).map(([key, n, more]) => <li key={key}>{t(key)}<b>{n}{more}</b></li>)}
         {updated && <li>{t("history.updated")}<b>{updated}</b></li>}
+        <li>{t("history.col.task")}<b className="code">{task.task_id}</b></li>
         <li>{t("history.version")}<b>{task.engine_version}</b></li>
       </ul>
     </>

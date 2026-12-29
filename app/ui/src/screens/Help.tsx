@@ -1,3 +1,5 @@
+import { screensFor, useClinic } from "../clinic.ts";
+
 // Safe Harbor list, 45 CFR 164.514(b)(2)(i)(A)-(R), and what ClinicSafeAI does with each.
 const CODED: [string, string][] = [
   ["A", "Names"], ["D", "Telephone numbers"], ["E", "Fax numbers"], ["F", "Email addresses"], ["G", "Social Security numbers"],
@@ -18,7 +20,7 @@ const STEPS: [string, string][] = [
   ["Restore names", "You paste the AI's answer back, and the codes turn into the real names."],
 ];
 const KEYS: [string, string][] = [
-  ["Ctrl+1 to Ctrl+7", "Switch screens"], ["J, K", "Next and previous item"], ["H", "Keep the item hidden"], ["S", "Show the item as written"],
+  ["Ctrl+1 to Ctrl+9", "Switch screens"], ["J, K", "Next and previous item"], ["H", "Keep the item hidden"], ["S", "Show the item as written"],
   ["Ctrl+Z", "Undo"], ["Ctrl+Shift+Z", "Redo"], ["Ctrl+F", "Find in the file"], ["Ctrl+PgUp, PgDn", "Previous and next sheet"],
   ["Ctrl+B", "Narrow sidebar"], ["Esc", "Close what is open"],
 ];
@@ -26,16 +28,28 @@ const KEYS: [string, string][] = [
 /** R8.1: how the check works, in plain language: the one place for explanation. No compliance claims
  * (invariant 8). */
 export function Help() {
+  const clinic = useClinic();
+  const sharedFiles = screensFor(clinic?.user.roles ?? null).includes("shared");      // whoever only manages has no such screen
   return (
     <div className="page help">
       <h1>How it works</h1>
       <ol className="steps">
         {STEPS.map(([name, what], i) => <li key={name}><span className="n">{i + 1}</span><h2>{name}</h2><p>{what}</p></li>)}
       </ol>
-      <p>
-        ClinicSafeAI runs on this computer only, without the internet. The file, the names and the codes never leave it; only
-        the version you approve and download or copy does.
-      </p>
+      {clinic ? (
+        <p>
+          Files are checked and names are kept on your clinic’s own server, without the internet. Between this computer and the
+          server everything is encrypted. {sharedFiles
+            ? "A file you approve and download is listed under Shared files, and its original is kept there too."
+            : "Files that are approved and downloaded are kept there too, with their originals."} Only people your clinic allows
+          can have the original or the real names.
+        </p>
+      ) : (
+        <p>
+          ClinicSafeAI runs on this computer only, without the internet. The file, the names and the codes never leave it; only
+          the version you approve and download or copy does.
+        </p>
+      )}
 
       <section>
         <h2>The 18 Safe Harbor identifiers</h2>

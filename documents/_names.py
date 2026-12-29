@@ -12,6 +12,10 @@ from __future__ import annotations
 
 import re
 
+# Fields of docProps/app.xml that are counts, flags or the name of the program: no text of the document.
+APP_NO_TEXT = frozenset("""Pages Words Characters CharactersWithSpaces Lines Paragraphs TotalTime DocSecurity ScaleCrop LinksUpToDate
+SharedDoc HyperlinksChanged AppVersion Application Slides Notes HiddenSlides MMClips""".split())
+
 # Every word of Word's built-in style names ("heading 1", "List Paragraph", "Grid Table 4 Accent 1",
 # "Heading 1 Char", "Normal (Web)", "HTML Preformatted", "TOC Heading", "Balloon Text"...).
 STYLE_WORDS = frozenset("""

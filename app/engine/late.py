@@ -21,25 +21,60 @@ class EngineNotReady(RuntimeError):
 class LateEngine:
     """Stands where the privacy engine will be. Any use of it waits for the real one."""
 
-    def __init__(self, load: Callable[[], object]) -> None:
+    def __init__(self, load: Callable[[], object], start: bool = True, unload: Callable[[], None] = lambda: None) -> None:
         """
         Args:
-            load (Callable): Verifies the models, loads them and returns the engine. Runs once, on a
-                thread of its own.
+            load (Callable): Verifies the models, loads them and returns the engine. Runs once for each
+                `start()`, on a thread of its own.
+            start (bool): Load now. An app joined to a clinic's server checks nothing itself and calls
+                `start()` only when it comes back to this computer (D-62).
+            unload (Callable): Lets go of what `load` keeps in this process besides the engine.
         """
         self.failure: Exception | None = None
         self._engine = None
         self._done = threading.Event()
-        self._load = load
-        threading.Thread(target=self._work, name="clinicsafeai-models", daemon=True).start()
+        self._load, self._unload = load, unload
+        self._state, self._loading = threading.Lock(), threading.Lock()       # the second one: one load at a time
+        self.started = False
+        if start:
+            self.start()
 
-    def _work(self) -> None:
-        try:
-            self._engine = self._load()
-        except Exception as exc:                 # kept for whoever waits: no file is checked without an engine
-            self.failure = exc
-        finally:
-            self._done.set()
+    def start(self) -> None:
+        """Loads the models, unless that was begun before."""
+        with self._state:
+            if self.started:
+                return
+            self.started = True
+            threading.Thread(target=self._work, args=(self._done,), name="clinicsafeai-models", daemon=True).start()
+
+    def stop(self) -> None:
+        """Lets go of the models, also of those on their way: about 3 GB that an app joined to a clinic's server does not
+        need (D-62). `start()` loads them again."""
+        with self._state:
+            if not self.started:
+                return
+            self.started, self._engine, self.failure, self._done = False, None, None, threading.Event()
+        threading.Thread(target=self._let_go, name="clinicsafeai-models", daemon=True).start()
+
+    def _let_go(self) -> None:
+        with self._loading:                      # after a load that was on its way
+            if not self.started:
+                self._unload()
+
+    def _work(self, done: threading.Event) -> None:
+        with self._loading:
+            if done is not self._done:           # stopped before it began
+                return
+            engine = failure = None
+            try:
+                engine = self._load()
+            except Exception as exc:             # kept for whoever waits: no file is checked without an engine
+                failure = exc
+            with self._state:
+                if done is self._done:           # else stopped meanwhile: nobody wants this one any more
+                    self._engine, self.failure = engine, failure
+                    done.set()
+            engine = None
 
     @property
     def ready(self) -> bool:

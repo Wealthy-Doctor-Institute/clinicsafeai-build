@@ -18,8 +18,8 @@ test("every English text has a Simplified Chinese text", () => {
 
 test("every text is used on a screen", () => {
   const code = source(import.meta.dirname);
-  // The names of states and file types are put together from what the engine answers.
-  assert.deepEqual(KEYS.filter((k) => !code.includes(`"${k}"`) && !/^(state|source)\./.test(k)), []);
+  // The names of states, file types and roles are put together from what the engine answers.
+  assert.deepEqual(KEYS.filter((k) => !code.includes(`"${k}"`) && !/^(state|source|role)\./.test(k)), []);
 });
 
 test("placeholders are filled in both languages", () => {

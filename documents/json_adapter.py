@@ -13,6 +13,7 @@ import json
 
 from contracts import CanonicalDocument, Locator
 
+from ._text import plain_breaks
 from .csv_adapter import MAX_CELLS, TOO_MANY_CELLS
 from .inventory import TOO_LARGE, UNREADABLE_ENCODING, UNREADABLE_FILE, Inventory
 
@@ -35,7 +36,7 @@ class _TooMany(Exception):
 
 def _scalar(value) -> str:
     if isinstance(value, str):
-        return value
+        return plain_breaks(value)
     return json.dumps(value, ensure_ascii=False)
 
 

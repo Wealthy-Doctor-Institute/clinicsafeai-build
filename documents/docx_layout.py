@@ -35,7 +35,8 @@ from contracts import CanonicalDocument, DocumentResult
 
 from ._names import builtin_style_name, known_font
 from ._styled import owners
-from .docx_adapter import MAX_PART_BYTES, _local, _parse, _Reader, _Story
+from ._symbols import shown, symbol
+from .docx_adapter import MAX_PART_BYTES, _local, _parse, _Reader, _Story, run_font
 from .inventory import Inventory, classify_docx_part
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -197,9 +198,11 @@ class _Package:
                     out.append(f" w:{slot}={quoteattr(font)}")
         return out
 
-    def style(self, rpr: ET.Element | None) -> int:
+    def style(self, rpr: ET.Element | None, own_font: bool = True) -> int:
         xml = self.copy(rpr, RPR, "rPr") if rpr is not None else ""
-        if xml == "<w:rPr/>":
+        if not own_font:
+            xml = re.sub(r"<w:rFonts[^<>]*/>", "", xml)
+        if xml in ("<w:rPr/>", "<w:rPr></w:rPr>"):
             xml = ""
         if xml not in self._rpr_index:
             self._rpr_index[xml] = len(self.rpr)
@@ -299,7 +302,10 @@ class _Builder:
                 self.inline(child, para, child.find(_w("rPr")), deleted)
             elif name == "t":
                 if not deleted:
-                    self._add(para, child.text or "", rpr, "text")
+                    self._add(para, shown(child.text or "", run_font(element)), rpr, "text", shown_by_font=child.text)
+            elif name == "sym":
+                if not deleted:
+                    self._add(para, symbol(child.get(_w("font")), child.get(_w("char"))), rpr, "text")
             elif name == "delText":
                 continue
             elif name in ("instrText", "delInstrText"):
@@ -350,14 +356,15 @@ class _Builder:
             else:
                 self.inline(child, para, rpr, deleted)
 
-    def _add(self, para: _Para, text: str, rpr: ET.Element | None, kind: str) -> None:
+    def _add(self, para: _Para, text: str, rpr: ET.Element | None, kind: str, shown_by_font: str | None = None) -> None:
         live = None
         if para.field_state == "result":
             code = para.instr.split()
             live = code[0].upper() if code and code[0].upper() in _PAGE_FIELDS else None
         elif para.field_stack:
             live = para.field_stack[-1]
-        para.segments.append(_Segment(text, self.pkg.style(rpr), kind, live))
+        own = shown_by_font in (None, "", text)              # else the sign itself is written, not its place in a picture font
+        para.segments.append(_Segment(text, self.pkg.style(rpr, own), kind, live))
 
     def runs(self, para: _Para, where: tuple[str, int] | None) -> str:
         """The paragraph's runs: whitespace around the text as it was, and the unit's redacted text

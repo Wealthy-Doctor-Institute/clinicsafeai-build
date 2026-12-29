@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.17.0
+  version: 0.18.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -9,16 +9,26 @@ info:
     Responses marked x-contains-phi carry patient data and must never be logged or cached to disk.
     Calls marked x-contains-secret carry a PIN, a recovery passphrase or a patient code in the
     request or the response; these are never logged, cached or echoed in an error. The /vault
-    paths are for desktop mode; server mode uses roles in place of the PIN (decision D-2).
+    paths are for desktop mode; server mode uses roles in place of the PIN (decision D-2). Each path says
+    in x-mode where it is served: computer (the app of one computer), clinic (the clinic's server, D-62)
+    or both; a path without it that is not under /vault or /testlab is served by both. On the server
+    x-role names the roles that may call it (contracts.ROLES).
 servers:
   - url: http://127.0.0.1:{port}/v1
     variables:
       port: {default: "0", description: "Random free port chosen at launch"}
+  - url: https://{server}:8443/v1
+    variables:
+      server: {default: "clinic-pc", description: "The clinic's server, contract 0.16.0"}
 security:
   - bearerAuth: []
+  - session: []
+    check: []
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer}
+    session: {type: apiKey, in: cookie, name: __Host-clinicsafeai, description: "Clinic server: HttpOnly, Secure, SameSite=Strict"}
+    check: {type: apiKey, in: header, name: X-ClinicSafeAI-Check, description: "Clinic server: the session's check value, with every change. Without a session any value: a page of another site can send none"}
   schemas:
     GateState: {type: string, enum: [PASS, REVIEW, BLOCK]}
     JobState: {type: string, enum: [DRAFT, PROCESSING, DETECTED, NEEDS_REVIEW, APPROVED, EXPORTED, BLOCKED]}
@@ -161,6 +171,14 @@ components:
           type: array
           maxItems: 2000
           items: {type: string, minLength: 2, maxLength: 200}
+        version:
+          type: string
+          description: >
+            Contract 0.16.0 (D-62): which lists these are. Sent back with PUT, it refuses a save that was made from
+            lists somebody else has changed since. The clinic's server refuses a PUT without it.
+        hidden:
+          type: integer
+          description: "Contract 0.16.0: entries left out, because this person may not see names. PUT leaves them as they are"
         remembered:
           type: array
           maxItems: 100000
@@ -213,6 +231,118 @@ components:
           description: "Contract 0.11.0: present, and true, while the vault is locked and this computer holds no key or PIN that opens it; the lock screen then offers the recovery passphrase first"
     Pin: {type: string, minLength: 6, maxLength: 64, description: "App PIN (desktop mode); never logged"}
     RetentionDays: {type: integer, minimum: 1, maximum: 3650, description: "Chosen by the clinic at setup; there is no default (D-8). At most ten years (contract 0.6.0)"}
+    ClinicRetentionDays: {type: integer, minimum: 0, maximum: 3650, default: 0, description: "On the clinic's server. 0: kept until somebody removes it (D-69)"}
+    Role: {type: string, enum: [check, restore, manage], description: "check: files and their review; restore: real names; manage: accounts and the server, no file content"}
+    Person:
+      type: object
+      required: [account_id, login, name, roles, active, waiting, last_sign_in, created_at]
+      properties:
+        account_id: {type: string, pattern: "^u[0-9a-f]{12}$", description: "Random; stands for the person in the audit log"}
+        login: {type: string}
+        name: {type: string}
+        roles: {type: array, items: {$ref: "#/components/schemas/Role"}}
+        active: {type: boolean}
+        waiting: {type: boolean, description: "Has not signed in for the first time, or was given a new first sign-in code"}
+        last_sign_in: {type: [string, "null"]}
+        created_at: {type: string}
+    Session:
+      type: object
+      required: [mode]
+      properties:
+        mode: {type: string, enum: [computer, clinic]}
+        state: {type: string, enum: [not_set_up, signed_out, signed_in]}
+        clinic: {type: string}
+        engine_version: {type: string}
+        contract_version: {type: string}
+        user: {$ref: "#/components/schemas/Person"}
+        check: {type: string, description: "For X-ClinicSafeAI-Check; only while signed in"}
+        addresses: {type: array, items: {type: string}, description: "Of the server now, so that a joined app finds it again when one changes; only while signed in (0.18.0)"}
+        port: {type: integer, description: "Only while signed in (0.18.0)"}
+        recovery_passphrase: {type: string, description: "Once, in the answer that set the server up. Never logged"}
+        lost: {type: boolean, description: "As in Connection"}
+    Enrolment:
+      type: object
+      required: [enrolment, secret, picture]
+      properties:
+        enrolment: {type: string}
+        secret: {type: string, description: "Base32, for the authenticator app (RFC 6238)"}
+        picture: {type: string, description: "The same as a QR code: a data URL of a PNG"}
+    Connection:
+      type: object
+      required: [mode]
+      properties:
+        mode: {type: string, enum: [computer, clinic]}
+        clinic: {type: string}
+        address: {type: string}
+        here: {type: boolean, description: "The server it is joined to runs on this very computer, whatever name it was joined by (0.18.0). In every answer of GET /connection, and of PUT"}
+        names_here: {type: boolean, description: "Names are saved on this computer, apart from the clinic's (GET /connection)"}
+        lost: {type: boolean, description: "It was joined to a server and what it kept of it cannot be read: connect again, or leave"}
+    SharedFile:
+      type: object
+      required: [file_id, name, kind, source_type, size, codes, made_by, made_at, patients, original, mine]
+      properties:
+        file_id: {type: string, pattern: "^f[0-9a-f]{12}$"}
+        name: {type: string, description: "The neutral name it was saved under"}
+        kind: {type: string}
+        source_type: {type: string}
+        size: {type: integer}
+        codes: {type: integer}
+        made_by: {type: [string, "null"], description: "The person's name; null when the account was removed"}
+        made_at: {type: string}
+        patients: {type: array, items: {type: string}, description: "PHI. Empty for a person without the role restore"}
+        original: {type: boolean, description: "Whether the file as it was before can be had. False for a person without the role restore"}
+        mine: {type: boolean}
+    ServerSetup:
+      type: object
+      required: [available, state]
+      description: "How far making this computer the clinic's server is (0.18.0)"
+      properties:
+        available: {type: boolean, description: "False in a copy of the app that is not installed"}
+        state: {type: string, enum: [none, asking, copying, starting, done, declined, failed]}
+        message: {type: string, description: "Why it failed, in plain words"}
+        address: {type: string}
+        check_code: {type: string}
+        setup_code: {type: string, description: "While the server waits for its first manager"}
+    NamesBrought:
+      type: object
+      required: [added, already, left, deleted, clashes]
+      description: "How many codes of one computer the clinic's vault took (0.18.0). No PHI"
+      properties:
+        added: {type: integer}
+        already: {type: integer, description: "The same code was there"}
+        left: {type: integer, description: "Past the clinic's period, or no code"}
+        deleted: {type: integer, description: "Of a patient who was deleted at the clinic: they do not come back"}
+        clashes: {type: array, items: {type: string}, description: "Codes that stand for something else there: only their own computer restores them"}
+    ClinicStatus:
+      type: object
+      required: [name, addresses, port, check_code, retention_days, engine_version, signed_in, last_backup, models_failed, public_network]
+      properties:
+        name: {type: string}
+        addresses: {type: array, items: {type: string}}
+        port: {type: integer}
+        check_code: {type: string, description: "80 bits of the fingerprint of the server's authority; not a secret"}
+        retention_days: {$ref: "#/components/schemas/ClinicRetentionDays"}
+        engine_version: {type: string}
+        signed_in: {type: integer}
+        last_backup: {type: [string, "null"]}
+        models_failed: {type: boolean, description: "No file can be checked until the server is started again"}
+        public_network: {type: boolean, description: "Windows calls every network of the server public: other computers cannot reach it (0.18.0)"}
+    Activity:
+      type: object
+      required: [ts, event, outcome, user_id, name, about]
+      description: "One audit event: who did what. No PHI"
+      properties:
+        ts: {type: string}
+        event: {type: string}
+        outcome: {type: string, enum: [ok, denied, refused, error]}
+        user_id: {type: string}
+        name: {type: [string, "null"]}
+        about: {type: [string, "null"], description: "The person whose account it was done to"}
+        account: {type: string}
+        shared_id: {type: string}
+        file_type: {type: string}
+        reason: {type: string}
+        documents: {type: integer}
     Problem:
       type: object
       required: [code, message]
@@ -846,6 +976,7 @@ paths:
       responses:
         "423": {$ref: "#/components/responses/Problem"}
         "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/WordLists"}}}}
+        "409": {$ref: "#/components/responses/Problem"}   # word_lists_changed (contract 0.16.0)
         "422": {$ref: "#/components/responses/Problem"}   # invalid_word_lists
   /history:
     get:
@@ -933,3 +1064,325 @@ paths:
             schema: {type: object, properties: {corpus: {type: string, enum: [original, holdout]}}}
       responses:
         "200": {description: OK, content: {application/json: {schema: {type: object, required: [text], properties: {text: {type: string}}}}}}
+  # Contract 0.16.0 (D-62): where the app works, and the clinic's server.
+  /session:
+    get:
+      summary: "Where the app works: this computer, or the clinic's server and as whom"
+      x-mode: both
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Session"}}}}
+    post:
+      summary: "Sign in. Refused with one answer whatever was wrong"
+      x-mode: clinic
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [login, password, code], properties: {login: {type: string}, password: {type: string}, code: {type: string}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Session"}}}}
+        "403": {$ref: "#/components/responses/Problem"}   # sign_in_refused
+        "423": {$ref: "#/components/responses/Problem"}   # sign_in_wait
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_request
+    delete:
+      summary: "Sign out: every file that is open is discarded"
+      x-mode: clinic
+      responses:
+        "204": {description: Done}
+        "401": {$ref: "#/components/responses/Problem"}   # signed_out
+  /session/start:
+    post:
+      summary: "A first sign-in: the code from a manager and a password of one's own"
+      x-mode: clinic
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [login, start_code, password], properties: {login: {type: string}, start_code: {type: string}, password: {type: string}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Enrolment"}}}}
+        "403": {$ref: "#/components/responses/Problem"}   # start_refused
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_password
+        "423": {$ref: "#/components/responses/Problem"}   # sign_in_wait
+  /session/start/finish:
+    post:
+      summary: "The first code of the authenticator app ends the first sign-in, and the set-up of the server"
+      x-mode: clinic
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [enrolment, code], properties: {enrolment: {type: string}, code: {type: string}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Session"}}}}
+        "403": {$ref: "#/components/responses/Problem"}   # code_refused
+        "409": {$ref: "#/components/responses/Problem"}   # enrolment_over
+        "423": {$ref: "#/components/responses/Problem"}   # sign_in_wait
+  /session/password:
+    put:
+      summary: "Another password; signs the person out on every other computer"
+      x-mode: clinic
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [current, new], properties: {current: {type: string}, new: {type: string}}}}}
+      responses:
+        "204": {description: Done}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_password
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_password
+        "423": {$ref: "#/components/responses/Problem"}   # sign_in_wait
+  /connection:
+    get:
+      summary: "The server this app is joined to"
+      x-mode: computer
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Connection"}}}}
+    put:
+      summary: "Join this app to the clinic's server: its address, and its check code to know it by. Locks this computer's vault"
+      x-mode: computer
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [address, check_code], properties: {address: {type: string}, check_code: {type: string}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Connection"}}}}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_server
+        "409": {$ref: "#/components/responses/Problem"}   # clinic_other_version; on the server's own computer also when only the app is newer
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_address
+        "503": {$ref: "#/components/responses/Problem"}   # clinic_unreachable
+    delete:
+      summary: "Back to the names saved on this computer"
+      x-mode: computer
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Connection"}}}}
+  /connection/names:
+    post:
+      summary: "Bring the names saved on this computer into the clinic's vault. They stay on this computer too"
+      x-mode: computer
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [pin], properties: {pin: {type: string}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/NamesBrought"}}}}
+        "401": {$ref: "#/components/responses/Problem"}   # signed_out
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_pin,not_allowed
+        "404": {$ref: "#/components/responses/Problem"}   # not_found
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up,recovery_needed
+        "423": {$ref: "#/components/responses/Problem"}   # pin_locked
+        "503": {$ref: "#/components/responses/Problem"}   # clinic_unreachable
+  /connection/server:
+    get:
+      summary: "How far making this computer the clinic's server is"
+      x-mode: computer
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/ServerSetup"}}}}
+    post:
+      summary: "Make this computer the clinic's server, or bring its server to this app's version (install); or only ask for its set-up code (code). Windows asks for permission"
+      x-mode: computer
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, properties: {what: {type: string, enum: [install, code]}}}}}
+      responses:
+        "202": {description: Accepted, content: {application/json: {schema: {$ref: "#/components/schemas/ServerSetup"}}}}
+        "501": {$ref: "#/components/responses/Problem"}   # server_not_available
+  /shared/search:
+    post:
+      summary: "The clinic's shared files, newest first. A POST, because the search can be a patient's name"
+      x-mode: clinic
+      x-role: [check, restore]
+      x-contains-phi: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [], properties: {query: {type: string, maxLength: 80}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, required: [names, items, total], properties: {total: {type: integer, description: "How many there are; items holds the newest 500"}, names: {type: boolean, description: "Whether this person sees real names"}, items: {type: array, items: {$ref: "#/components/schemas/SharedFile"}}}}}}}
+  /shared/{file_id}:
+    parameters: [{name: file_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: "A shared file as it was saved: codes in place of names"
+      x-mode: clinic
+      x-role: [check, restore]
+      responses:
+        "200":
+          description: The file, as an attachment with a neutral name
+          headers:
+            X-Restored-Count: {schema: {type: integer}}
+            X-Unknown-Count: {schema: {type: integer}}
+          content: {application/octet-stream: {schema: {type: string, format: binary}}}
+        "404": {$ref: "#/components/responses/Problem"}   # shared_not_found
+    delete:
+      summary: "Stop sharing a file: who shared it, or a manager"
+      x-mode: clinic
+      x-role: [check, restore, manage]
+      responses:
+        "204": {description: Done}
+        "403": {$ref: "#/components/responses/Problem"}   # not_allowed
+        "404": {$ref: "#/components/responses/Problem"}   # shared_not_found
+  /shared/{file_id}/names:
+    parameters: [{name: file_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: "A shared file with the real names back in it"
+      x-mode: clinic
+      x-role: [restore]
+      x-contains-phi: true
+      responses:
+        "200":
+          description: The file, as an attachment with a neutral name
+          headers:
+            X-Restored-Count: {schema: {type: integer}}
+            X-Unknown-Count: {schema: {type: integer}}
+          content: {application/octet-stream: {schema: {type: string, format: binary}}}
+        "404": {$ref: "#/components/responses/Problem"}   # shared_not_found
+        "422": {$ref: "#/components/responses/Problem"}   # needs_ocr,restore_unreadable
+  /shared/{file_id}/original:
+    parameters: [{name: file_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: "The file as it was before names were taken out, byte for byte. A POST, so that no address of it can be kept"
+      x-mode: clinic
+      x-role: [restore]
+      x-contains-phi: true
+      responses:
+        "200":
+          description: The file, as an attachment with a neutral name
+          content: {application/octet-stream: {schema: {type: string, format: binary}}}
+        "404": {$ref: "#/components/responses/Problem"}   # shared_not_found
+  /clinic:
+    get:
+      summary: "The server: its addresses, check code, copies and retention"
+      x-mode: clinic
+      x-role: [manage]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/ClinicStatus"}}}}
+  /clinic/setup:
+    post:
+      summary: "The first run: the set-up code and the first manager. Counts once the authenticator's first code is right"
+      x-mode: clinic
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [setup_code, clinic, name, login, password], properties: {setup_code: {type: string}, clinic: {type: string}, name: {type: string}, login: {type: string}, password: {type: string}, retention_days: {$ref: "#/components/schemas/ClinicRetentionDays"}}}}}
+      responses:
+        "201": {description: Continue with /session/start/finish, content: {application/json: {schema: {$ref: "#/components/schemas/Enrolment"}}}}
+        "403": {$ref: "#/components/responses/Problem"}   # setup_refused
+        "409": {$ref: "#/components/responses/Problem"}   # clinic_set_up
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_account,invalid_password,invalid_retention
+        "423": {$ref: "#/components/responses/Problem"}   # sign_in_wait
+  /clinic/recover:
+    post:
+      summary: "A manager who cannot sign in: the recovery passphrase gives a new first sign-in code"
+      x-mode: clinic
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [recovery_passphrase, login], properties: {recovery_passphrase: {type: string}, login: {type: string}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, required: [start_code], properties: {start_code: {type: string}}}}}}
+        "403": {$ref: "#/components/responses/Problem"}   # recovery_failed
+        "423": {$ref: "#/components/responses/Problem"}   # sign_in_wait
+  /clinic/recovery:
+    post:
+      summary: "A new recovery passphrase in place of the one before"
+      x-mode: clinic
+      x-role: [manage]
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [password], properties: {password: {type: string}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, required: [recovery_passphrase], properties: {recovery_passphrase: {type: string}}}}}}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_password
+        "423": {$ref: "#/components/responses/Problem"}   # sign_in_wait
+  /clinic/retention:
+    put:
+      summary: "How long names and shared files are kept"
+      x-mode: clinic
+      x-role: [manage]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [retention_days], properties: {retention_days: {$ref: "#/components/schemas/ClinicRetentionDays"}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/ClinicStatus"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_retention
+  /clinic/patients/delete:
+    post:
+      summary: "Delete one patient's codes and shared files, for everyone"
+      x-mode: clinic
+      x-role: [manage]
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [token, password], properties: {token: {type: string}, password: {type: string}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {documents: {type: integer}, tokens: {type: integer}, decisions: {type: integer}}}}}}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_password
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_token
+        "423": {$ref: "#/components/responses/Problem"}   # sign_in_wait
+  /clinic/names:
+    post:
+      summary: "Take over codes a computer gave before it was joined. None of the clinic's is changed"
+      x-mode: clinic
+      x-role: [restore]
+      x-contains-phi: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [codes], properties: {codes: {type: array, items: {type: object}, description: "code, value, used, files"}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/NamesBrought"}}}}
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_request
+  /clinic/activity:
+    get:
+      summary: "Who did what, newest first, from the audit log. No PHI"
+      x-mode: clinic
+      x-role: [manage]
+      parameters: [{name: account, in: query, required: false, schema: {type: string}}]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, required: [items, people], properties: {people: {type: array, description: "Everyone the log can name, also who was removed", items: {type: object, required: [account_id, name, removed], properties: {account_id: {type: string}, name: {type: string}, removed: {type: boolean}}}}, items: {type: array, items: {$ref: "#/components/schemas/Activity"}}}}}}}
+  /accounts:
+    get:
+      summary: "The people who may sign in"
+      x-mode: clinic
+      x-role: [manage]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: "#/components/schemas/Person"}}}}}}}
+    post:
+      summary: "Add a person; answers the first sign-in code, once"
+      x-mode: clinic
+      x-role: [manage]
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [login, name, roles], properties: {login: {type: string}, name: {type: string}, roles: {type: array, items: {$ref: "#/components/schemas/Role"}}}}}}
+      responses:
+        "201": {description: Added, content: {application/json: {schema: {type: object, required: [account, start_code], properties: {account: {$ref: "#/components/schemas/Person"}, start_code: {type: string, description: "Shown once; used once within three days"}}}}}}
+        "409": {$ref: "#/components/responses/Problem"}   # login_taken
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_account
+  /accounts/{account_id}:
+    parameters: [{name: account_id, in: path, required: true, schema: {type: string}}]
+    put:
+      summary: "Other roles, or stop and allow a sign-in; signs the person out everywhere"
+      x-mode: clinic
+      x-role: [manage]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [], properties: {roles: {type: array, items: {$ref: "#/components/schemas/Role"}}, active: {type: boolean}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Person"}}}}
+        "404": {$ref: "#/components/responses/Problem"}   # account_not_found
+        "409": {$ref: "#/components/responses/Problem"}   # last_manager
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_account
+    delete:
+      summary: "Remove a person; the files they shared stay"
+      x-mode: clinic
+      x-role: [manage]
+      responses:
+        "204": {description: Done}
+        "404": {$ref: "#/components/responses/Problem"}   # account_not_found
+        "409": {$ref: "#/components/responses/Problem"}   # last_manager,own_account
+  /accounts/{account_id}/reset:
+    parameters: [{name: account_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: "A new first sign-in code for a forgotten password or a lost phone"
+      x-mode: clinic
+      x-role: [manage]
+      x-contains-secret: true
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, required: [account, start_code], properties: {account: {$ref: "#/components/schemas/Person"}, start_code: {type: string, description: "Shown once; used once within three days"}}}}}}
+        "404": {$ref: "#/components/responses/Problem"}   # account_not_found
+        "409": {$ref: "#/components/responses/Problem"}   # own_account

@@ -159,6 +159,17 @@ def spoken_of(text: str, start: int, end: int) -> bool:
 _NOBODY = frozenset(("unknown", "none", "n/a", "not listed", "not applicable", "not provided", "not involved", "not known", "anonymous"))
 
 
+# "New patient", "Est. pt": what a visit is billed as, not a person called New (D-65).
+_KIND_OF_PATIENT = re.compile(r"(?i)(?:new|est\.?|estab\.?|established|existing|returning|return|current|former|prior|transfer|walk-?in|"
+                              r"referred|telehealth|virtual)[ ]+(?:patients?|pts?)\b")
+
+
+def _kind_of_patient(text: str, start: int, end: int) -> bool:
+    """Whether a finding is such a kind: all of it, or its first word with "patient" right after it."""
+    found = _KIND_OF_PATIENT.match(text, start)
+    return found is not None and found.end() >= end
+
+
 def name_verdict(text: str, start: int, end: int) -> str:
     """A model's person: credentials, a department or heading word, a medicine or a product are none."""
     value = text[start:end]
@@ -171,7 +182,7 @@ def name_verdict(text: str, start: int, end: int) -> str:
         return HARMLESS                                  # "Father: unknown"
     if field_label_before(before) and not (_all_plain(value) and len(value) > 4):
         return FOUND
-    if _CREDENTIAL_NAMES.fullmatch(value):
+    if _CREDENTIAL_NAMES.fullmatch(value) or _kind_of_patient(text, start, end):
         return HARMLESS
     words = _WORDS.findall(value)
     if all(w.lower() in FUNCTION_WORDS for w in words):

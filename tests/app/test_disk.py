@@ -42,6 +42,19 @@ def test_r1_6_windows_bitlocker_states(value, state):
     assert not any("manage-bde" in part for part in command)            # needs no administrator rights
 
 
+@pytest.mark.parametrize("answer, state", [("1 1\r\n", "on"), ("0 1", "off"), ("1 2", "off"), ("0 0", "off"), (" ", "unknown"), ("2", "unknown")])
+def test_d65_the_system_account_asks_bitlocker_itself(answer, state):
+    """The clinic's server runs as the system: when Explorer's property says nothing there, BitLocker is asked."""
+    asked = []
+
+    def run(command, timeout):
+        asked.append(command[-1])
+        return subprocess.CompletedProcess(command, 0, stdout="" if len(asked) == 1 else answer, stderr="")
+
+    assert disk.check(PureWindowsPath(r"C:\ProgramData\ClinicSafeAI Server\vault.db"), platform="win32", run=run).state == state
+    assert "Win32_EncryptableVolume" in asked[1] and "DriveLetter='C:'" in asked[1] and asked[1].count('"') == 4
+
+
 def test_r1_6_windows_checks_the_drive_that_holds_the_vault():
     run = runner(stdout="1")
     disk.check(PureWindowsPath(r"D:\Profiles\ClinicSafeAI\vault.db"), platform="win32", run=run)

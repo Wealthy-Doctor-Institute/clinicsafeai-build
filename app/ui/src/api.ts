@@ -4,14 +4,20 @@
 // Responses marked x-contains-phi (/view, /restore, /restore/file) are held in component state only:
 // never in storage, logs or caches.
 import { saveThroughWindow, type WindowBridge } from "./desktop.ts";
+import { canBeRead } from "./intake.ts";
 import type {
   Box, DeletedCounts, Health, HistoryAnswer, Job, Preferences, Problem, Report, RestoreResult, RestoredFile,
   TableRisk, TestLabRun, VaultStatus, View, WordLists,
 } from "./types.ts";
+import type { ActivityLog, ClinicStatus, Connection, Enrolment, Person, Role, Session, SharedFiles } from "./clinic.ts";
+import type { ServerSetup } from "./serverSetup.ts";
 
 const KEY = "clinicsafeai.token";
 let token: string | null = null;
 let onLocked: (() => void) | null = null;
+// On the clinic's server (contract 0.16.0): the value that proves a change comes from this screen. It is no
+// secret of a patient and no sign-in by itself: that is a cookie this code cannot read. In memory only.
+let check = "none";
 
 /** Called when the engine reports that the vault is locked, so the app can ask for the PIN. */
 export function whenLocked(handler: () => void) {
@@ -50,14 +56,22 @@ export class ApiError extends Error {
   }
 }
 
+async function readable(file: File): Promise<void> {
+  if (!(await canBeRead(file))) {
+    throw new ApiError("This file could not be read. If it is kept in iCloud or OneDrive, open it once so that it is on this "
+      + "computer, then add it again.", "unreadable_file", 0);
+  }
+}
+
 const FALLBACK = "Something went wrong. Please try again, or restart ClinicSafeAI.";
 
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
+  headers.set("X-ClinicSafeAI-Check", check);
   let res: Response;
   try {
-    res = await fetch(`/v1${path}`, { ...init, headers, cache: "no-store", credentials: "omit" });
+    res = await fetch(`/v1${path}`, { ...init, headers, cache: "no-store", credentials: "same-origin" });
   } catch {
     throw new ApiError("ClinicSafeAI has stopped. Please close this window and open ClinicSafeAI again.", "offline", 0);
   }
@@ -68,7 +82,7 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     } catch {
       /* not JSON */
     }
-    if (problem.code === "vault_locked" && onLocked) onLocked();
+    if ((problem.code === "vault_locked" || problem.code === "signed_out") && onLocked) onLocked();
     throw new ApiError(problem.message ?? FALLBACK, problem.code ?? "error", res.status, problem.reasons,
       problem.retry_after_seconds);
   }
@@ -128,10 +142,70 @@ export async function saveFile(name: string, blob: Blob): Promise<boolean> {
   return true;
 }
 
+/** Keeps the check value of a session the engine or the server just told about. */
+const took = (session: Session): Session => {
+  check = session.check ?? "none";
+  return session;
+};
+const withNames = async (res: Response) => {
+  const { name, blob } = await download(res, "restored");
+  return { name, blob, restored: Number(res.headers.get("X-Restored-Count") ?? 0), unknown: Number(res.headers.get("X-Unknown-Count") ?? 0) };
+};
+
 export const api = {
+  /** Where the app works: on this computer, or on the clinic's server and as whom (contract 0.16.0). */
+  session: {
+    get: async () => took(await json<Session>("/session")),
+    signIn: async (login: string, password: string, code: string) => took(await post<Session>("/session", { login, password, code })),
+    signOut: async () => { await call("/session", { method: "DELETE" }); check = "none"; },
+    begin: (login: string, startCode: string, password: string) =>
+      post<Enrolment>("/session/start", { login, start_code: startCode, password }),
+    finish: async (enrolment: string, code: string) => took(await post<Session>("/session/start/finish", { enrolment, code })),
+    password: (current: string, next: string) => call("/session/password", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ current, new: next }) }),
+  },
+  connection: {
+    join: (address: string, checkCode: string) => send<Connection>("PUT", "/connection", { address, check_code: checkCode }),
+    leave: () => send<Connection>("DELETE", "/connection"),
+    get: () => json<Connection>("/connection"),
+    /** The names saved on this computer, into the clinic's (contract 0.18.0). The PIN is this computer's. `deleted`: codes of
+     * patients who were deleted at the clinic, left out. */
+    names: (pin: string) => post<{ added: number; already: number; left: number; deleted?: number; clashes: string[] }>("/connection/names", { pin }),
+    server: () => json<ServerSetup>("/connection/server"),
+    /** Makes this computer the server, or only asks the one that is here for its set-up code. */
+    startServer: (what: "install" | "code") => post<ServerSetup>("/connection/server", { what }),
+  },
+  shared: {
+    /** The search is sent in the body: it can be a patient's name. */
+    list: (query: string) => post<SharedFiles>("/shared/search", { query }),
+    file: async (id: string) => download(await call(`/shared/${encodeURIComponent(id)}`), "deidentified"),
+    /** With the real names in it. Patient data: saved where the person chooses, never kept here. */
+    withNames: async (id: string): Promise<RestoredFile> => withNames(await call(`/shared/${encodeURIComponent(id)}/names`, { method: "POST" })),
+    /** The file as it was added, byte for byte. Patient data, handled like the one above. */
+    original: async (id: string) => download(await call(`/shared/${encodeURIComponent(id)}/original`, { method: "POST" }), "original"),
+    remove: (id: string) => call(`/shared/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  },
+  clinic: {
+    setup: (body: { setup_code: string; clinic: string; name: string; login: string; password: string }) =>
+      post<Enrolment>("/clinic/setup", body),
+    recover: (passphrase: string, login: string) => post<{ start_code: string }>("/clinic/recover", { recovery_passphrase: passphrase, login }),
+    status: () => json<ClinicStatus>("/clinic"),
+    retention: (days: number) => send<ClinicStatus>("PUT", "/clinic/retention", { retention_days: days }),
+    recovery: (password: string) => post<{ recovery_passphrase: string }>("/clinic/recovery", { password }),
+    deletePatient: (patientToken: string, password: string) => post<DeletedCounts>("/clinic/patients/delete", { token: patientToken, password }),
+    activity: (account?: string) => json<ActivityLog>(`/clinic/activity${account ? `?account=${encodeURIComponent(account)}` : ""}`),
+  },
+  people: {
+    list: () => json<{ items: Person[] }>("/accounts"),
+    add: (login: string, name: string, roles: Role[]) => post<{ account: Person; start_code: string }>("/accounts", { login, name, roles }),
+    change: (id: string, change: { roles?: Role[]; active?: boolean }) => send<Person>("PUT", `/accounts/${encodeURIComponent(id)}`, change),
+    reset: (id: string) => post<{ account: Person; start_code: string }>(`/accounts/${encodeURIComponent(id)}/reset`),
+    remove: (id: string) => call(`/accounts/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  },
   health: () => json<Health>("/health"),
   /** With `background`, the engine answers at once and checks the file in turn (contract 0.8.0). */
-  upload: (file: File, origin: "file" | "paste" = "file", background = false) => {
+  upload: async (file: File, origin: "file" | "paste" = "file", background = false) => {
+    await readable(file);
     const form = new FormData();
     form.append("file", file);
     form.append("origin", origin);
@@ -187,13 +261,11 @@ export const api = {
   restore: (text: string, pin: string) => post<RestoreResult>("/restore", { text, pin }),
   /** The same type of file with the names put back (contract 0.4.0). */
   restoreFile: async (file: File, pin: string): Promise<RestoredFile> => {
+    await readable(file);
     const form = new FormData();
     form.append("file", file);
     form.append("pin", pin);
-    const res = await call("/restore/file", { method: "POST", body: form });
-    const { name, blob } = await download(res, "restored");
-    return { name, blob, restored: Number(res.headers.get("X-Restored-Count") ?? 0),
-      unknown: Number(res.headers.get("X-Unknown-Count") ?? 0) };
+    return withNames(await call("/restore/file", { method: "POST", body: form }));
   },
   history: {
     list: (state?: string, q?: string) => {

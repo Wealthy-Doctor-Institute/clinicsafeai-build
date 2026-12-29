@@ -7,7 +7,7 @@ A page can hold text (a text layer), pictures (a scan, a photo, a stamp), shapes
   and columns are the cells of a table: they carry `table`, `row` and `col`, so the engine reads
   them by column (contract 0.7.0, D-45);
 - pictures, and shapes that are not plain lines or rectangles (text drawn as outlines, a drawn
-  signature): their areas are read with OCR (documents/ocr.py, decision D-32). Each block of words
+  signature, a box filled with a pattern): their areas are read with OCR (documents/ocr.py, decision D-32). Each block of words
   read becomes a visible "picture" unit with its boxes. A word the text layer already has at the
   same place is not read twice; a word read with low confidence is left out, with a warning;
 - a page with no text layer at all is read with OCR as a whole (a scan);
@@ -22,27 +22,34 @@ same way, but a shape holds nothing OCR does not read, so an empty one is neithe
 painted over.
 
 Values typed into form fields are visible units. Notes, link targets, properties, bookmarks, XMP
-metadata, signatures and form field names are hidden units. Attached files, scripts, XFA forms
+metadata, signatures and form field names are hidden units, and so is text that a field or a note
+only draws (`_Reader.only_drawn`), with a warning: it is on the page and in no download. Attached files, scripts, XFA forms
 and password-protected files are unsupported.
 """
 
 from __future__ import annotations
 
+import codecs
+import html
 import io
 import logging
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from decimal import Decimal
+from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
+from pdfminer.ascii85 import ascii85decode, asciihexdecode
 from pdfminer.converter import PDFPageAggregator
-from pdfminer.layout import LAParams, LTAnno, LTChar, LTCurve, LTFigure, LTImage, LTLine, LTRect, LTTextBox
+from pdfminer.layout import LAParams, LTAnno, LTChar, LTCurve, LTFigure, LTImage, LTLine, LTPage, LTRect, LTTextBox
 from pdfminer.pdfdocument import PDFDocument, PDFNoOutlines
 from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdfparser import PDFParser
-from pdfminer.pdftypes import PDFStream, resolve1
-from pdfminer.utils import decode_text
+from pdfminer.pdftypes import PDFStream, dict_value, resolve1
+from pdfminer.psparser import PSLiteral
+from pdfminer.utils import MATRIX_IDENTITY, decode_text
 
 from contracts import CanonicalDocument, Locator, Page
 from contracts.tables import field_category, name_shaped
@@ -50,6 +57,8 @@ from contracts.tables import field_category, name_shaped
 from . import ocr, pages, picture_checks
 from ._page_work import page_work
 from ._side_by_side import side_by_side
+from ._text import plain_breaks
+from .form_values import TYPED, font_size, lay_out, too_long
 from .inventory import (
     EMBEDDED_OBJECT, IMAGES_NOT_INCLUDED, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE, Inventory,
     pictures_not_read_clearly, pictures_without_text,
@@ -68,6 +77,8 @@ MAX_PAGES = 1000
 MAX_PAGE_DRAWING = 16 * 1024 * 1024
 MAX_FILE_DRAWING = 128 * 1024 * 1024
 TOO_COMPLEX = "A page of this file holds more drawing than the app checks on one page. It can't be checked or shared."
+MAX_LOOKS = 4 * 1024 * 1024            # what the fields and notes of one file draw for themselves, once unpacked
+MAX_VALUE = 1 << 18                    # the bytes or letters of one form value: a hundred pages of text
 MAX_READ_PAGES = 200                   # pages read with OCR in one file
 MIN_SHAPES_FOR_OUTLINED_TEXT = 10      # fewer drawn shapes with no text: a blank page with a rule or border
 SCAN_AREA_SHARE = 0.5                  # a picture covering this share of the page is treated as a scan
@@ -77,6 +88,9 @@ SHAPE_GAP = 4.0                        # shapes closer than this (points) are on
 
 SCRIPTS = "This file contains scripts, which could not be read."
 XFA_FORM = "This file contains a form of a kind that could not be read."
+# What pdfminer.six does not know of text strings: PDF 2.0 allows UTF-8, and some programs write UTF-16 the other way round.
+_TEXT_MARKS = {codecs.BOM_UTF8: "utf-8", codecs.BOM_UTF16_LE: "utf-16-le"}
+_BLOCK_END, _TAG = re.compile(r"(?i)</p\s*>|<br\s*/?>"), re.compile(r"<[^<>]*>")
 _CID = re.compile(r"\(cid:\d+\)")
 _PDF_DATE = re.compile(r"^D:(\d{4})(\d{2})?(\d{2})?")
 _INFO_CATEGORIES = {"Author": "PERSON", "CreationDate": "DATE", "ModDate": "DATE"}
@@ -102,19 +116,113 @@ def scan_with_text_layer(page: int) -> str:
             "please compare it with the page.")
 
 
+def not_in_the_download(page: int) -> str:
+    return (f"Page {page} shows text in a form field or a note that is not in the download. What could be read of it is "
+            "listed under Hidden content.")
+
+
+# A form field's flags (PDF 32000-1, 12.5.3 and 12.7.4): hidden or not shown on a screen; text on several lines; a
+# password, shown as stars; a button.
+_NOT_SHOWN, _SEVERAL_LINES, _PASSWORD, _PUSH_BUTTON = 0b100010, 1 << 12, 1 << 13, 1 << 16
+
+
+
 def _text(value) -> str | None:
     """A PDF text string as str; None for anything that is not text (names, numbers, objects)."""
     value = resolve1(value)
     if isinstance(value, bytes):
-        return decode_text(value).replace("\x00", "").strip() or None
+        mark = next((m for m in _TEXT_MARKS if value.startswith(m)), None)
+        text = value[len(mark):].decode(_TEXT_MARKS[mark], "ignore") if mark else decode_text(value)
+        return plain_breaks(text).replace("\x00", "").strip() or None
     if isinstance(value, str):
-        return value.strip() or None
+        return plain_breaks(value).strip() or None
     return None
+
+
+def _as_text(value) -> str | None:
+    """A form value as a reader shows it: some programs store a number as a number, and a choice as a name (D-65)."""
+    value = resolve1(value)
+    if isinstance(value, PSLiteral):
+        return _text(value.name)
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (int, float)):
+        return format(Decimal(str(value)), "f")
+    return _text(value)
+
+
+def _plain(rich: str | None) -> str | None:
+    """The words of a text with formatting (/RV and /RC, a piece of XHTML), a line for each of its paragraphs."""
+    return _text(html.unescape(_TAG.sub("", _BLOCK_END.sub("\n", rich or ""))))
+
+
+def _letters(text: str) -> str:
+    return "".join(ch for ch in text if ch.isalnum()).casefold()
 
 
 def _name(value) -> str | None:
     value = resolve1(value)
     return getattr(value, "name", None) if value is not None else None
+
+
+def _pages(document: PDFDocument) -> Iterator[PDFPage]:
+    """The pages, each with its box and turn as PDFium takes them for its picture: the corners in order, whichever two
+    the file names, and a turn in whole quarters."""
+    for page in PDFPage.create_pages(document):
+        x0, y0, x1, y1 = page.mediabox
+        page.mediabox = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        turn = resolve1(page.attrs.get("Rotate"))
+        page.rotate = int(turn / 90) % 4 * 90 if isinstance(turn, (int, float)) else 0
+        yield page
+
+
+def _shown_matrix(page) -> tuple[float, float, float, float, float, float]:
+    """How pdfminer.six turns and shifts a page's own space (`PDFPageInterpreter.render_page`): what does not go through
+    it, notes and form fields, is placed the same way."""
+    x0, y0, x1, y1 = page.mediabox
+    return {90: (0, -1, 1, 0, -y0, x1), 180: (-1, 0, 0, -1, x1, y1), 270: (0, 1, -1, 0, y1, -x0)}.get(
+        page.rotate % 360, (1, 0, 0, 1, -x0, -y0))
+
+
+def _cell(place) -> dict:
+    """The table, row and column of a block, for its Locator."""
+    return dict(zip(("table", "row", "col"), place)) if place else {}
+
+
+def _beside(box, blocks) -> tuple[float, float]:
+    """Where a value typed at `box` is read: after the nearest block of text on its left that shares its line, or
+    else by its own place. As (top, left), the order of a page's units."""
+    left = [b for b in blocks if b[4][0] < box[0] and min(b[4][3], box[3]) - max(b[4][1], box[1]) > 0.4 * min(box[3] - box[1], b[4][3] - b[4][1])]
+    nearest = max(left, key=lambda b: b[4][2], default=None)
+    if nearest is None:
+        return box[1], box[0]
+    return max(nearest[0], min(box[1], nearest[4][3])), box[0]
+
+
+def _number(value) -> int:
+    value = resolve1(value)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _inherited(node: dict, key: str):
+    """A key of a form field, from the field itself or the nearest one above it that has it."""
+    for _ in range(32):
+        if key in node:
+            return node[key]
+        node = resolve1(node.get("Parent"))
+        if not isinstance(node, dict):
+            break
+    return None
+
+
+def _drawable(text: str) -> bool:
+    from .pdf_layout import LayoutError, drawable
+
+    try:
+        drawable(text)
+    except LayoutError:
+        return False
+    return True
 
 
 def _date(text: str) -> str:
@@ -144,6 +252,7 @@ class _PageRead:
     unreadable: bool                      # text without a readable alphabet
     largest_picture: float                # its share of the page
     scans_before: int = 0                 # earlier pages with something to read by OCR
+    matrix: tuple = (1, 0, 0, 1, 0, 0)    # from the page's own space to the page as it is shown
 
     def readable(self) -> list[tuple[tuple, bool]]:
         """The areas to read with OCR, each with whether it is a picture; the page as it looks when it
@@ -176,6 +285,13 @@ class _Reader:
         self.marks: dict[int, list[tuple[str, tuple]]] = {}   # page -> faces and codes found (D-47)
         self.textless_pages: list[int] = []    # pages with a picture that holds no readable text
         self.styles: dict[tuple[int, tuple], list] = {}       # see char_styles
+        self.ticks: dict[int, list[tuple]] = {}               # page -> the boxes of a form that are ticked (D-65)
+        form = dict_value(document.catalog.get("AcroForm"))
+        self.form_appearance = _text(form.get("DA"))
+        self.form_resources = dict_value(form.get("DR"))
+        self.fonts = PDFResourceManager()
+        self.looks: dict[int, str | None] = {}                # see drawn_text
+        self.looks_left = MAX_LOOKS
 
     def metadata(self, field: str, text: str | None, category: str | None = None) -> None:
         if text and (field, text) not in self.metadata_seen:
@@ -186,7 +302,7 @@ class _Reader:
     # A page is read in three steps, so that several pages can be looked at side by side (D-58):
     # `begin` reads its layout, `look` its pictures (Tesseract; no state is touched), and `finish`
     # adds its units, page after page in their order.
-    def begin(self, number: int, layout, annotations) -> _PageRead:
+    def begin(self, number: int, layout, annotations, patterns: frozenset[str] = frozenset()) -> _PageRead:
         width, height = float(layout.bbox[2]), float(layout.bbox[3])
         area = max(width * height, 1.0)
         unreadable = False
@@ -202,7 +318,7 @@ class _Reader:
                     stack.append(item)
                 elif isinstance(item, LTCurve):
                     shapes += 1
-                    if not isinstance(item, (LTLine, LTRect)):
+                    if not isinstance(item, (LTLine, LTRect)) or _filled_with(item, patterns):
                         drawings.append(self.position(item.bbox, height))
         level, turned = [], []
         for box in boxes:
@@ -232,21 +348,28 @@ class _Reader:
     def finish(self, page: _PageRead, seen: _Seen) -> None:
         """Adds a page's units, its notes and links, and what is said about its pictures."""
         number, height, blocks = page.number, page.height, page.blocks
+        self.matrix = page.matrix
         if page.unreadable:
             self.inv.block(unreadable_text(number))
         readings = self.read_pictures(page, seen)
         cells = _table_cells(blocks)
-        entries = [(*b, "page_block", cells.get(i)) for i, b in enumerate(blocks)] + [(*r, "picture", None) for r in readings]
-        for top, left, text, char_boxes, bbox, kind, cell in sorted(entries, key=lambda e: (e[0], e[1])):
-            table, row, col = cell if cell else (None, None, None)
-            self.inv.add(text, Locator(kind, page=number, bbox=bbox, table=table, row=row, col=col),
-                         char_boxes=tuple(char_boxes))
+        entries = [(b[0], b[1], b[2], b[3], Locator("page_block", page=number, bbox=b[4], **_cell(cells.get(i))), None)
+                   for i, b in enumerate(blocks)]
+        entries += [(*r[:4], Locator("picture", page=number, bbox=r[4]), None) for r in readings]
+        typed, unseen = self.typed(number, page.annotations, height, blocks)
+        entries += typed
+        for _top, _left, text, char_boxes, locator, category in sorted(entries, key=lambda e: (e[0], e[1])):
+            self.inv.add(text, locator, category=category, char_boxes=tuple(char_boxes))
+        for owner, value, box, category in unseen:       # after the page's own text, as its notes and links
+            if value:
+                self.inv.add(value, Locator("page_block", page=number, bbox=box), True, category)
+            self.field_extras(owner)
         self.annotations(number, page.annotations, height)
         marks = tuple(self.marks.get(number, ()))
         if marks:
             self.inv.warn(picture_checks.warning(number, [kind for kind, _ in marks]))
         self.page_list.append(Page(number, round(page.width, 2), round(height, 2), tuple(page.pictures),
-                                   tuple(page.drawings), marks))
+                                   tuple(page.drawings), marks, tuple(self.ticks.get(number, ()))))
 
     def characters(self, number: int, box, height: float) -> tuple[str, list]:
         """The text of a block and one box per character (None between lines and words). How each
@@ -268,7 +391,7 @@ class _Reader:
                     styles += [None] * len(piece)
         start = len(text) - len(text.lstrip())
         end = len(text.rstrip())
-        self.styles[(number, self.position(box.bbox, height))] = styles[start:end]
+        self.styles[(number, tuple(char_boxes[start:end]))] = styles[start:end]
         return text[start:end], char_boxes[start:end]
 
     def look(self, page: _PageRead) -> _Seen:
@@ -363,16 +486,19 @@ class _Reader:
         return (round(x0, 2), round(height - y1, 2), round(x1, 2), round(height - y0, 2))
 
     def rect(self, annotation: dict, height: float):
+        """Where a note, a link or a form field stands on the page as it is shown: turned and shifted like its text."""
         rect = resolve1(annotation.get("Rect"))
         try:
             x0, y0, x1, y1 = (float(resolve1(v)) for v in rect)
         except (TypeError, ValueError):
             return None
-        return self.position((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)), height)
+        a, b, c, d, e, f = self.matrix
+        xs = [a * x + c * y + e for x, y in ((x0, y0), (x1, y1))]
+        ys = [b * x + d * y + f for x, y in ((x0, y0), (x1, y1))]
+        return self.position((min(xs), min(ys), max(xs), max(ys)), height)
 
-    def annotations(self, number: int, annotations, height: float) -> bool:
-        """Notes and links become hidden units; values typed into form fields become visible units."""
-        visible = False
+    def annotations(self, number: int, annotations, height: float) -> None:
+        """Notes and links become hidden units, and so does what a note or a form field draws and does not say."""
         for reference in resolve1(annotations) or []:
             annotation = resolve1(reference)
             if not isinstance(annotation, dict):
@@ -381,16 +507,8 @@ class _Reader:
             locator = Locator("page_block", page=number, bbox=self.rect(annotation, height))
             if subtype in _UNREADABLE_ANNOTATIONS:
                 self.inv.block(_UNREADABLE_ANNOTATIONS[subtype])
-            if subtype == "Widget":
-                owner = self.field_owner(annotation)
-                if id(owner) not in self.fields_done:
-                    self.fields_done.add(id(owner))
-                    category = _field_category(owner)
-                    for value in self.field_values(owner.get("V")):
-                        sure_category = category[0] if category[1] or name_shaped(value) else None
-                        self.inv.add(value, locator, category=sure_category)
-                        visible = True
-                    self.field_extras(owner)
+            self.only_drawn(annotation, locator)
+            if subtype == "Widget":                       # see `typed`
                 continue
             for key in ("Contents", "RC", "Subj"):
                 text = _text(annotation.get(key))
@@ -407,40 +525,157 @@ class _Reader:
                     self.inv.add(target, locator, True, "URL")
                 if _name(action.get("S")) == "JavaScript":
                     self.inv.block(SCRIPTS)
-        return visible
+
+    def only_drawn(self, annotation: dict, locator: Locator) -> None:
+        """A field or a note can bring its own picture (/AP), and a reader shows that: a signature with the signer's name, a
+        stamp, a field a program filled in without its value. Text in it that the field or note does not say is hidden
+        content, and the reviewer is told: a download has what it says, and never its picture."""
+        if _name(annotation.get("Subtype")) == "Widget":
+            owner, button = self.field_owner(annotation), _name(_inherited(annotation, "FT")) == "Btn"
+            if button and not _number(_inherited(annotation, "Ff")) & _PUSH_BUTTON:
+                return                                    # a tick is a letter of a font of signs
+            words = _text(dict_value(annotation.get("MK")).get("CA")) if button else None
+            self.metadata("form_field", words)
+            said = [words or "", *self.shown_values(owner), *self.field_values(_inherited(owner, "Opt"))]
+        else:
+            said = [_text(annotation.get("Contents")) or "", _plain(_text(annotation.get("RC"))) or ""]
+        drawn, known = self.drawn_text(annotation), _letters("".join(said))
+        if drawn is None or any(_letters(word) not in known for word in drawn.split()):
+            if drawn:
+                self.inv.add(drawn, locator, True)
+            if not _number(annotation.get("F")) & _NOT_SHOWN:
+                self.inv.warn(not_in_the_download(locator.page))
+
+    def drawn_text(self, annotation: dict) -> str | None:
+        """The text in the picture a field or a note brings; None for one that cannot be read."""
+        look = resolve1(dict_value(annotation.get("AP")).get("N"))
+        if not isinstance(look, PDFStream):               # none, or one for each state of a button
+            return ""
+        if id(look) not in self.looks:
+            self.looks[id(look)] = None
+            try:
+                self.looks_left -= _drawing_size(SimpleNamespace(contents=[look], resources=None), max(0, self.looks_left))
+                if self.looks_left >= 0:
+                    device = PDFPageAggregator(self.fonts, laparams=LAParams(all_texts=True))
+                    device.begin_page(SimpleNamespace(mediabox=(0, 0, 1, 1)), MATRIX_IDENTITY)
+                    PDFPageInterpreter(self.fonts, device).render_contents(
+                        dict_value(look.get("Resources")) or self.form_resources, [look])
+                    device.end_page(None)
+                    self.looks[id(look)] = _text(_CID.sub("", _text_in(device.get_result()))) or ""
+            except Exception:                             # a damaged picture is no reason to refuse the page
+                pass
+        return self.looks[id(look)]
 
     # -- form fields ------------------------------------------------------------------------
+    def typed(self, number: int, annotations, height: float, blocks) -> tuple[list[tuple], list[tuple]]:
+        """The form of a page (D-65): what was typed in each field, laid out where it stands, as entries for `finish`;
+        ticked boxes go to `ticks`. A value comes right after the text it stands beside, its label.
+
+        Returns:
+            tuple: (those entries, and for each field met for the first time what nobody sees of it: the field, its value
+            when the field is hidden, its box and category).
+        """
+        out, unseen = [], []
+        for annotation in map(resolve1, resolve1(annotations) or []):
+            if isinstance(annotation, dict) and _name(annotation.get("Subtype")) == "Widget":
+                box, owner = self.rect(annotation, height), self.field_owner(annotation)
+                shown = box is not None and not _number(annotation.get("F")) & _NOT_SHOWN
+                stars = _name(_inherited(annotation, "FT")) == "Tx" and _number(_inherited(annotation, "Ff")) & _PASSWORD
+                again = id(owner) in self.fields_done
+                self.fields_done.add(id(owner))
+                if shown and self.is_ticked(annotation):
+                    self.ticks.setdefault(number, []).append(box)
+                value = "\n".join(self.shown_values(owner))
+                if len(value) > MAX_VALUE:
+                    raise _Refused(TOO_LARGE)
+                shown = shown and not stars
+                category = _field_category(owner)
+                sure_category = category[0] if category[1] or name_shaped(value) else None
+                if not again:
+                    unseen.append((owner, "" if shown else value, box, sure_category))
+                if not value or not shown:
+                    continue
+                out.append((*_beside(box, blocks), value, self.place(number, annotation, value, box, height),
+                            Locator("page_block", page=number, bbox=box, field=TYPED), sure_category))
+        return out, unseen
+
+    @staticmethod
+    def is_ticked(annotation: dict) -> bool:
+        if _name(_inherited(annotation, "FT")) != "Btn" or _number(_inherited(annotation, "Ff")) & _PUSH_BUTTON:
+            return False
+        state = _name(annotation.get("AS"))
+        if state is None:                                # a form that some programs fill in says it by its value alone
+            looks = resolve1(dict_value(annotation.get("AP")).get("N"))
+            state = _name(_inherited(annotation, "V"))
+            if isinstance(looks, dict) and state not in looks:
+                return False
+        return state not in (None, "Off")
+
+    def shown_values(self, owner: dict) -> list[str]:
+        """What a field shows. A list gives the words of the choice, not the short form it is stored as."""
+        values = self.values(owner, "V")
+        if not values and (rich := _plain("\n".join(self.values(owner, "RV")))):
+            return [rich]
+        words = {}
+        for choice in resolve1(_inherited(owner, "Opt")) or [] if _name(_inherited(owner, "FT")) == "Ch" else []:
+            pair = resolve1(choice)
+            if isinstance(pair, list) and len(pair) == 2:
+                stored, shown = _text(pair[0]), _text(pair[1])
+                if stored and shown:
+                    words[stored] = shown
+        return [words.get(v, v) for v in values]
+
+    def place(self, number: int, annotation: dict, value: str, box, height: float) -> list:
+        """The boxes of a value's characters in its field; how each is drawn goes to `styles`."""
+        size = font_size(_text(_inherited(annotation, "DA")) or self.form_appearance)
+        lines = bool(_number(_inherited(annotation, "Ff")) & _SEVERAL_LINES) or "\n" in value
+        boxes, styles = lay_out(value, box, size, lines, height)
+        self.styles[(number, tuple(boxes))] = styles
+        if not lines and too_long(value, box):
+            self.inv.warn(f"Page {number} has a form field with more text than fits in it. A PDF or picture download shows it very small; "
+                          "a text download shows it well.")
+        if not _drawable(value):
+            self.inv.warn(f"Page {number} has text typed into its form that a PDF or picture download cannot show. A text "
+                          "download shows it.")
+        return boxes
+
     @staticmethod
     def field_owner(widget: dict) -> dict:
-        """The field a widget belongs to: the nearest ancestor that carries the value."""
-        node, steps = widget, 0
-        while "V" not in node and "FT" not in node and steps < 32:
-            parent = resolve1(node.get("Parent"))
-            if not isinstance(parent, dict):
-                break
-            node, steps = parent, steps + 1
-        return node
+        """The field a widget belongs to: the nearest one, itself or above it, that has the value; else the nearest that has
+        a type."""
+        line = [widget]
+        while len(line) < 33 and isinstance(parent := resolve1(line[-1].get("Parent")), dict):
+            line.append(parent)
+        return next((n for key in ("V", "FT") for n in line if key in n), line[-1])
 
-    def field_values(self, value) -> list[str]:
+    def values(self, field: dict, key: str) -> list[str]:
+        """The texts a field has under `key`. The state of a button is a name, and no text."""
+        return self.field_values(field.get(key), _name(_inherited(field, "FT")) != "Btn")
+
+    def field_values(self, value, names: bool = True) -> list[str]:
         value = resolve1(value)
         if isinstance(value, list):
-            return [text for item in value for text in self.field_values(item)]
+            return [text for item in value for text in self.field_values(item, names)]
         if isinstance(value, PDFStream):
-            text = decode_text(value.get_data()).strip()
-            return [text] if text else []
+            if _unpacked_size(value, MAX_VALUE) > MAX_VALUE:
+                raise _Refused(TOO_LARGE)
+            value = value.get_data()
         if isinstance(value, dict):                      # a signature
             self.metadata("signature", _text(value.get("Name")), "PERSON")
             for key in ("Reason", "Location", "ContactInfo"):
                 self.metadata("signature", _text(value.get(key)))
             return []
-        text = _text(value)
+        text = _as_text(value) if names else _text(value)
         return [text] if text else []
 
     def field_extras(self, field: dict) -> None:
         for key in ("T", "TU", "TM"):
             self.metadata("form_field_name", _text(field.get(key)))
-        for text in self.field_values(field.get("DV")) + self.field_values(field.get("Opt")):
+        for text in self.values(field, "DV") + self.values(field, "Opt"):
             self.metadata("form_field", text)
+        values, rich = self.values(field, "V"), _plain("\n".join(self.values(field, "RV")))
+        if values and rich and _letters(rich) != _letters("".join(values)):      # it says one thing twice, in two ways
+            self.metadata("form_field", rich)
 
     def form(self, catalog: dict) -> None:
         form = resolve1(catalog.get("AcroForm"))
@@ -455,7 +690,7 @@ class _Reader:
                 continue
             if id(field) not in self.fields_done:
                 self.fields_done.add(id(field))
-                for value in self.field_values(field.get("V")):      # a field that is on no page
+                for value in self.shown_values(field):               # a field that is on no page
                     self.metadata("form_field", value)
                 self.field_extras(field)
             pending += [(resolve1(kid), depth + 1) for kid in resolve1(field.get("Kids")) or []]
@@ -548,7 +783,7 @@ class PdfAdapter:
 
         def layouts() -> Iterator[_PageRead]:
             total_drawing = scans = 0
-            for number, page in enumerate(PDFPage.create_pages(document), start=1):
+            for number, page in enumerate(_pages(document), start=1):
                 if number > MAX_PAGES:
                     raise _Refused(TOO_LARGE)
                 drawing = _drawing_size(page, MAX_PAGE_DRAWING)
@@ -556,8 +791,8 @@ class PdfAdapter:
                 if drawing > MAX_PAGE_DRAWING or total_drawing > MAX_FILE_DRAWING:
                     raise _Refused(TOO_COMPLEX)
                 interpreter.process_page(page)
-                read = reader.begin(number, device.get_result(), page.annots)
-                read.scans_before = scans
+                read = reader.begin(number, device.get_result(), page.annots, _patterns(page.resources))
+                read.scans_before, read.matrix = scans, _shown_matrix(page)
                 scans += bool(read.readable())
                 yield read
 
@@ -596,6 +831,9 @@ def _field_category(field: dict) -> tuple[str | None, bool]:
     return None, False
 
 
+_AS_LETTERS = {"ASCII85Decode": ascii85decode, "A85": ascii85decode, "ASCIIHexDecode": asciihexdecode, "AHx": asciihexdecode}
+
+
 def _unpacked_size(stream, limit: int) -> int:
     """How many bytes a content stream unpacks to, counting no further than `limit` + 1: a Flate stream is
     inflated piece by piece, so a stream that unpacks to gigabytes is never held in memory."""
@@ -605,9 +843,15 @@ def _unpacked_size(stream, limit: int) -> int:
     raw = stream.get_rawdata()
     if raw is None:                                   # already decoded by pdfminer
         return len(stream.get_data() or b"")
+    if stream.decipher is not None and stream.objid is not None:     # a file that opens without a password, encrypted
+        raw = stream.decipher(stream.objid, stream.genno, raw, stream.attrs)
+    while filters and filters[0] in _AS_LETTERS:
+        raw = _AS_LETTERS[filters.pop(0)](raw)
     if not filters:
         return len(raw)
-    if all(f in ("FlateDecode", "Fl") for f in filters) and len(filters) == 1:
+    if len(filters) > 1:                             # packed twice, which only a file made as a trap is
+        return limit + 1
+    if filters[0] in ("FlateDecode", "Fl"):
         inflate, size = zlib.decompressobj(), 0
         data = raw
         while data and size <= limit:
@@ -663,6 +907,13 @@ def _direction(ch) -> tuple[float, float]:
     a, b = float(ch.matrix[0]), float(ch.matrix[1])
     norm = (a * a + b * b) ** 0.5 or 1.0
     return a / norm, b / norm
+
+
+def _text_in(item) -> str:
+    """The text of a layout, box after box."""
+    if isinstance(item, LTTextBox):
+        return item.get_text()
+    return "".join(map(_text_in, item)) if isinstance(item, LTFigure | LTPage) else ""
 
 
 def _is_turned(ch) -> bool:
@@ -742,6 +993,28 @@ def _degrees(u: tuple[float, float]) -> float:
 def char_boxes_top(char_boxes: list) -> float:
     drawn = [b for b in char_boxes if b]
     return min(b[1] for b in drawn) if drawn else 0.0
+
+
+def _patterns(resources) -> frozenset[str]:
+    """The names of a page's patterns that can show text or a picture; a gradient and a hatch of lines cannot."""
+    found, seen, pending = set(), set(), [resources]
+    while pending:
+        item = dict_value(pending.pop())
+        if not item or id(item) in seen:
+            continue
+        seen.add(id(item))
+        for name, value in dict_value(item.get("Pattern")).items():
+            pattern = resolve1(value)
+            if isinstance(pattern, PDFStream) and dict_value(pattern.get("Resources")).keys() & {"Font", "XObject", "Pattern"}:
+                found.add(name)
+        pending += [resolve1(x).get("Resources") for x in _forms(item)]
+    return frozenset(found)
+
+
+def _filled_with(shape, patterns: frozenset[str]) -> bool:
+    """Whether a shape is drawn with one of `patterns`: pdfminer.six gives a pattern by its name in place of a colour."""
+    colours = [c for used, c in ((shape.fill, shape.non_stroking_color), (shape.stroke, shape.stroking_color)) if used]
+    return any((c[-1] if isinstance(c, tuple) and c else c) in patterns for c in colours)
 
 
 def _clusters(boxes: list) -> list:
@@ -866,20 +1139,22 @@ def _rgb(color) -> tuple[int, int, int]:
 
 
 def char_styles(data: bytes) -> dict[tuple[int, tuple], list]:
-    """(page, block box) -> one entry per character of that block's unit text: (font name, size,
+    """(page, a block's character boxes) -> one entry per character of that block's unit text: (font name, size,
     RGB, origin in PDF points from the lower-left corner of the media box, upright) for a drawn
     character, None for a space or line break the layout added. Keys match `Locator.page` and
-    `Locator.bbox` of the "page_block" units."""
+    `ContentUnit.char_boxes` of the "page_block" units: two fields of a form can have one box (D-65)."""
     inv = Inventory("styles", "pdf", data)
     document = PDFDocument(PDFParser(io.BytesIO(data)))
     reader = _Reader(inv, document, data)
     resources = PDFResourceManager()
     device = PDFPageAggregator(resources, laparams=LAParams(all_texts=True))
     interpreter = PDFPageInterpreter(resources, device)
-    for number, page in enumerate(PDFPage.create_pages(document), start=1):
+    for number, page in enumerate(_pages(document), start=1):
         if number > MAX_PAGES:
             break
         interpreter.process_page(page)
-        reader.begin(number, device.get_result(), page.annots)
+        read = reader.begin(number, device.get_result(), page.annots)
+        reader.matrix = _shown_matrix(page)
+        reader.typed(number, page.annots, read.height, read.blocks)
     return reader.styles
 

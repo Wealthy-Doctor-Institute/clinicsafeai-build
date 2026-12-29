@@ -16,7 +16,8 @@ Everything happens in memory; the result holds patient data and is only returned
 - Other PDFs and pictures: each page is read with OCR; every code found is covered and the stored
   detail is written in its place. The result has pictures of the pages only, like a page download.
   A page is read again at another size while a word with the shape of a code is not restored,
-  because readings at different sizes miss different codes.
+  because readings at different sizes miss different codes. A page with its text sideways is read
+  at its turn; a place that shows only the type ("[PHONE]") is counted as not restored.
 
 A code that is not on this computer is left as it is and reported by the caller.
 """
@@ -39,6 +40,7 @@ from contracts import TOKEN_PATTERN, TOKENIZED_CATEGORIES
 
 from . import ocr, pages
 from ._text import decode
+from .csv_adapter import _delimiter
 from .export import spreadsheet_literal
 
 KINDS = ("txt", "md", "csv", "json", "docx", "xlsx", "pdf", "png", "jpg", "tiff")
@@ -59,6 +61,9 @@ _SPLIT_TOKEN = re.compile(
     r"\[" + _TAG + r"((?:[A-Z_]" + _TAG + r"){1,24})-" + _TAG + "((?:[0-9A-HJKMNP-TV-Z]" + _TAG + r"){6})\]")
 _TAGS = re.compile(r"<[^<>]*>")
 _PAGE_CODE = re.compile(r"[\[(|{]?\s*([A-Za-z_]{2,24})\s*[-\u2010-\u2015~]\s*([0-9A-Za-z\u00e9]{6,7})\s*[\])|}\\]?[A-Za-z]?[.,;:)]*")
+# An item a page download shows by its type only, its code having no room ("[PHONE]" on a sideways line): there is
+# nothing to restore it by, which is said rather than passed over.
+_TYPE_ONLY = re.compile(r"[\[{|]([A-Z_]{2,24})[\]}|][.,;:)]*")
 _EDGE = "Il1i|!jJ"                      # a bracket OCR read as a letter
 _DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015~"
 # A word on a page that has the shape of a code but was not read as one: a square bracket (or what
@@ -160,11 +165,7 @@ def _restore_csv(data: bytes, found: _Lookup) -> bytes:
         return data
     found.ahead(m.group(0) for m in TOKEN.finditer(text))
     ending = "\r\n" if "\r\n" in text else "\n"
-    try:
-        dialect = csv.Sniffer().sniff(text[:8192], delimiters=",;\t|")
-        delimiter = dialect.delimiter
-    except csv.Error:
-        delimiter = ","
+    delimiter = _delimiter(text)
     out = io.StringIO(newline="")
     writer = csv.writer(out, delimiter=delimiter, lineterminator=ending)
     for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter):
@@ -284,21 +285,44 @@ def _restore_picture(picture: Image.Image, found: _Lookup, upscale: bool = True)
     a code is still not restored (230 screenshots in small type: a code left in 11 files after two
     readings, in 5 after three). A PDF page, drawn at 300 dpi, or a large picture is read once, and
     again at twice its size in that case (475 scanned pages: a code left in 11 after one reading,
-    in 2 after two). What is still not restored is counted once, so the physician is told."""
+    in 2 after two). What is still not restored is counted once, so the physician is told. A page with
+    its text sideways is read, and written, at its turn."""
     picture = picture.convert("RGB")
     if upscale and max(picture.size) < READ_UPSCALE_BELOW:
         first, again = (2, 1), 3
     else:
         first, again = (1,), min(2.0, (REREAD_PIXELS / (picture.width * picture.height)) ** 0.5)
+    turn, words = _turned(picture, first[0])
+    if turn:
+        picture = picture.rotate(turn, expand=True)
     unread: list[tuple[tuple[float, float, float, float], str]] = []
     done: list[tuple[float, float, float, float]] = []
     for factor in first:
-        unread = _restore_words(picture, _read(picture, factor), found, unread, done)
-    if unread and again >= 1.25:
+        unread = _restore_words(picture, words if factor == first[0] else _read(picture, factor), found, unread, done)
+    if again >= 1.25 and not all(_TYPE_ONLY.fullmatch(shown) for _, shown in unread):
         unread = _restore_words(picture, _read(picture, again), found, unread, done)
     for _, shown in unread:
-        found.value(shown)                  # counted once: not on this computer, or not read as a code
-    return picture
+        if _TYPE_ONLY.fullmatch(shown):
+            found.unknown.append(shown)     # each place by itself: the type says nothing about whose it is
+        else:
+            found.value(shown)              # counted once: not on this computer, or not read as a code
+    return picture.rotate(-turn, expand=True) if turn else picture
+
+
+def _turned(picture: Image.Image, factor: float) -> tuple[int, list[ocr.Word]]:
+    """How far a page has to be turned for its text to stand level, 0, 90 or 270 degrees, and its words read so. It is
+    read at its turns only when few of its words are clear and level: a page of ordinary text is read once."""
+    def level(words: list[ocr.Word]) -> int:
+        return sum(w.confidence >= ocr.MIN_CONFIDENCE and w.box[2] - w.box[0] > w.box[3] - w.box[1] for w in long(words))
+
+    def long(words: list[ocr.Word]) -> list[ocr.Word]:
+        return [w for w in words if sum(ch.isalpha() for ch in w.text) >= 3]
+
+    words = _read(picture, factor)
+    if len(words) < 3 or level(words) * 2 >= len(long(words)) > 0:
+        return 0, words
+    readings = [(0, words)] + [(turn, _read(picture.rotate(turn, expand=True), factor)) for turn in (90, 270)]
+    return max(readings, key=lambda r: level(r[1]))
 
 
 def _restore_words(picture: Image.Image, words: list[ocr.Word], found: _Lookup,
@@ -378,6 +402,9 @@ def _code_on_page(word: str, found: _Lookup) -> tuple[str, str | None] | None:
     An ordinary word with a dash is no code (QA-043): "non-smoker" and "post-partum" name no kind
     of code, and "patient-focused" names one but has no bracket and no digit."""
     word = _STRAY.sub("", word)
+    alone = _TYPE_ONLY.fullmatch(word)
+    if alone and _categories(alone.group(1)):
+        return word, None
     match = _PAGE_CODE.fullmatch(word)
     if match is None:
         marked = _MARKED_CODE.fullmatch(word)           # marks between the characters are left out

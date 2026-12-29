@@ -55,6 +55,8 @@ export interface Bar {
   files: number;
   /** Of these files, the ones with at least one download. */
   downloaded: number;
+  /** Of the others, the ones that wait for a decision now. */
+  waiting: number;
   hidden: number;
 }
 
@@ -88,15 +90,16 @@ export const inRange = (records: readonly HistoryRecord[], now: Date, range: Ran
   return records.filter((r) => new Date(r.created_at) >= first);
 };
 
-/** One bar a day, or a week when the range is long; the last one ends today. */
-export function barsOf(records: readonly HistoryRecord[], now: Date, range: Range): { step: "day" | "week"; bars: Bar[] } {
+/** One bar a day, or a week when the range is long; the last one ends today. `waits`: the file is open and has
+ * something left to check. */
+export function barsOf(records: readonly HistoryRecord[], now: Date, range: Range, waits: (r: HistoryRecord) => boolean = () => false): { step: "day" | "week"; bars: Bar[] } {
   const first = firstDay(records, now, range);
   const days = Math.round((midnight(now).getTime() - first.getTime()) / 86_400_000) + 1;
   const wide = days > WEEKS_FROM ? 7 : 1;
   const bars: Bar[] = [];
   for (let back = Math.ceil(days / wide) - 1; back >= 0; back--) {
     const to = daysBefore(now, back * wide);
-    bars.push({ from: daysBefore(to, wide - 1), to, files: 0, downloaded: 0, hidden: 0 });
+    bars.push({ from: daysBefore(to, wide - 1), to, files: 0, downloaded: 0, waiting: 0, hidden: 0 });
   }
   for (const r of inRange(records, now, range)) {
     const day = midnight(new Date(r.created_at));
@@ -104,6 +107,7 @@ export function barsOf(records: readonly HistoryRecord[], now: Date, range: Rang
     if (!bar) continue;                                          // a clock that was set forward: not in the future's bar
     bar.files += 1;
     if (r.downloads > 0) bar.downloaded += 1;
+    else if (waits(r)) bar.waiting += 1;
     bar.hidden += hiddenIn(r);
   }
   return { step: wide === 1 ? "day" : "week", bars };

@@ -38,7 +38,8 @@ def review_job(client):
 def test_m1_service_routes_are_exactly_the_contract_paths(client):
     spec = yaml.safe_load((ROOT / "contracts/api/openapi.yaml").read_text())
     contract = {("/v1" + path, method.upper()) for path, item in spec["paths"].items()
-                for method in item if method in ("get", "post", "put", "delete")}
+                for method in item if method in ("get", "post", "put", "delete")
+                and item[method].get("x-mode") != "clinic"}       # the server's own: tests/clinic/test_doors.py
     routed = {(r.path, m) for r in client.app.routes if isinstance(r, Route) for m in r.methods if m != "HEAD"}
     assert routed == contract - NOT_YET_SERVED
 
@@ -530,3 +531,13 @@ def test_invariant8_messages_are_plain_and_make_no_compliance_claim():
     for code, (status, message) in PROBLEMS.items():
         assert 400 <= status < 600 and message.endswith(".")
         assert not [word for word in banned if re.search(rf"\b{word}\b", message.lower())], code
+
+
+def test_half_a_sign_in_a_request_is_read_and_never_stops_the_app(client):
+    """An answer cut in the middle of an emoji, as copied from a chat, holds half a Unicode character (R7.1): the
+    rest is read, and the half is shown as the usual mark for a sign that cannot be read."""
+    answer = client.post("/v1/restore", content=b'{"pin": "%s", "text": "Dose stays the same \\ud83d. Whole: \\ud83d\\ude00"}' % PIN.encode(), headers={"content-type": "application/json"})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["text"] == "Dose stays the same \ufffd. Whole: \U0001f600"
+    added = client.put("/v1/preferences", content=b'{"language": "\\ud83d"}', headers={"content-type": "application/json"})
+    assert added.status_code == 422

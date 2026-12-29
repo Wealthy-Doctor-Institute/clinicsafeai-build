@@ -337,3 +337,22 @@ def test_r4_5_a_login_made_of_names_does_not(deid, reported, kind, text, value):
     reported(kind, at, at + len(value))
     spans, review = deid.detect_with_review(text)
     assert any(s.start <= at < s.end for s in spans) or any(r["start"] <= at < r["end"] for r in review)
+
+
+# -- a kind of patient is nobody (D-65): "New patient" in a Visit type column was hidden as a person called New -------
+@pytest.mark.parametrize("text,value", [
+    ("New patient", "New"), ("NEW PATIENT", "NEW"), ("Established patient", "Established"), ("Est. pt", "Est."),
+    ("Existing Patient", "Existing Patient"), ("Visit type: New patient", "New"), ("Returning patients", "Returning"),
+    ("Established patient, seen today.", "Established"), ("Walk-in patient", "Walk-in")])
+def test_d65_a_kind_of_patient_is_nobody(text, value):
+    at = text.index(value)
+    assert name_verdict(text, at, at + len(value)) == HARMLESS
+
+
+@pytest.mark.parametrize("text,value", [
+    ("Ms. New patient of Dr. Lee", "New"), ("John New patient since 2019", "John New"), ("Seen today: New, patient of Dr. Lee", "New"),
+    ("Patient: New", "New"), ("Patient name: New Patient", "New"), ("Young patient", "Young"), ("Told New about it", "New"),
+    ("Newman patient", "Newman"), ("New Patience", "New Patience")])
+def test_d65_somebody_called_new_is_still_found(text, value):
+    at = text.index(value)
+    assert name_verdict(text, at, at + len(value)) != HARMLESS

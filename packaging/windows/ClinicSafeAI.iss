@@ -43,7 +43,9 @@ WizardStyle=modern
 SetupIconFile=..\..\app\launcher\assets\icon.ico
 UninstallDisplayIcon={app}\ClinicSafeAI.exe
 UninstallDisplayName=ClinicSafeAI
-CloseApplications=yes
+; An update over the open app: its engine is a second program without a window, which Windows ends only by force, and the
+; window asks "Quit?" first. With "yes" Setup went on with files in use. Setup still asks before it closes anything.
+CloseApplications=force
 RestartApplications=no
 OutputDir={#OutputDir}
 OutputBaseFilename=ClinicSafeAI-Setup-{#AppVersion}
@@ -57,6 +59,7 @@ DiskSliceSize=1900000000
 #endif
 
 [Messages]
+ConfirmUninstall=Remove %1 from this computer?%n%nThe names it saved stay on this computer, encrypted, and are there again if you install it later.%n%nIf this computer is the clinic's server, the server goes on working.
 FinishedLabel=ClinicSafeAI is installed. It starts now; the first start takes up to a minute while it gets ready. Later, open it from the ClinicSafeAI icon on your desktop.
 
 [InstallDelete]
@@ -69,6 +72,8 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 
 [Icons]
 Name: "{autoprograms}\ClinicSafeAI"; Filename: "{app}\ClinicSafeAI.exe"; WorkingDir: "{app}"
+; For one computer of the clinic (D-62, docs/install/SERVER.md): asks first, then for administrator rights.
+Name: "{autoprograms}\ClinicSafeAI clinic server"; Filename: "{app}\ClinicSafeAI.exe"; Parameters: "--clinic-server install"; WorkingDir: "{app}"; Comment: "Make this computer the clinic's server"
 Name: "{autodesktop}\ClinicSafeAI"; Filename: "{app}\ClinicSafeAI.exe"; WorkingDir: "{app}"
 
 [Run]

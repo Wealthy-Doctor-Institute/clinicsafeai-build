@@ -5,7 +5,7 @@
 // Run from app/ui after `npm run build`:  node e2e/dashboard.mjs   (SHOTS=<folder> saves screenshots)
 import assert from "node:assert/strict";
 
-import { approve, openBrowser, PIN, setUpVault, shooter, startEngine } from "./harness.mjs";
+import { approve, openBrowser, PIN, removeAllReviewItems, setUpVault, shooter, startEngine } from "./harness.mjs";
 
 const shot = shooter("dashboard-");
 const { child, hello } = await startEngine(["--past", "120", "--drive-encrypted"]);
@@ -56,7 +56,11 @@ try {
     assert.equal(await figure("Details hidden"), mine.reduce((n, r) => n + r.entities - r.kept, 0), `hidden in ${days} days`);
     assert.equal(await figure("AI answers restored"),
       before.restored.filter((d) => new Date(`${d.day}T00:00:00`) >= from(days)).reduce((n, d) => n + d.answers, 0), `restored in ${days} days`);
-    assert.equal(await page.locator(".plot li").count(), days, "a bar for every day");
+    assert.equal(await page.locator(".plot li").count(), days, "a place for every day");
+    // D-67: every file is a dot of its own, and the parts under the figure add up to it.
+    assert.equal(await page.locator(".plot.of-dots i").count(), mine.length, `a dot for every file in ${days} days`);
+    const parts = await page.locator(".parts .figures").allTextContents();
+    assert.equal(parts.reduce((n, p) => n + Number(p), 0), mine.length, `the parts of ${days} days`);
   }
   await page.getByRole("button", { name: "30 days", exact: true }).click();
   const bar = page.locator(".plot li", { has: page.locator(".stack .downloaded") }).first();
@@ -85,6 +89,30 @@ try {
   assert.equal(await figure("AI answers restored"), answers + 1);
   await page.locator(".last-files tbody tr", { hasText: "Smith visit.txt" }).click();         // open: its name, and the file itself
   await page.locator(".review .badge").waitFor();
+
+  // -- a file that waits for the reviewer is the yellow dot, for as long as it waits (D-67) ----------------------
+  await go("New file");
+  await page.setInputFiles("input[type=file]", { name: "Daughter.txt", mimeType: "text/plain", buffer: Buffer.from("Patient: Mary Johnson\nSpoke with her daughter alicia.") });
+  await page.locator(".review .badge").getByText("Needs your check").waitFor();
+  await go("Dashboard");
+  await page.locator(".parts li", { hasText: "Needs your check" }).waitFor();
+  assert.equal(await page.locator(".of-dots .waiting i").count(), 1);
+  await page.locator(".sidebar .open-files button", { hasText: "Daughter.txt" }).click();
+  await page.locator(".checklist button.item").first().waitFor();
+  await removeAllReviewItems(page);
+  await page.locator(".review .badge").getByText("Ready to share").waitFor();
+  await go("Dashboard");
+  await page.locator(".plot.of-dots").waitFor();
+  assert.equal(await page.locator(".of-dots .waiting").count(), 0, "decided: nothing waits");
+
+  // -- every screen starts at the same place (D-67) ---------------------------------------------------------------
+  const starts = new Map();
+  for (const name of ["New file", "Dashboard", "Shared files", "History", "Restore names", "People", "Test lab", "Settings", "How it works"]) {
+    await go(name);
+    await page.waitForTimeout(150);
+    starts.set(name, await page.locator(".screen h1").evaluate((h) => { const box = h.getBoundingClientRect(); return `${Math.round(box.left)},${Math.round(box.top + box.height / 2)}`; }));
+  }
+  assert.equal(new Set(starts.values()).size, 1, `titles at ${JSON.stringify([...starts])}`);
 
   // -- small windows -----------------------------------------------------------------------------------------
   for (const [width, height] of [[1280, 800], [960, 540], [700, 900]]) {

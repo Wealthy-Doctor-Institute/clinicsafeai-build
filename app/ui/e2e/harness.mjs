@@ -23,16 +23,16 @@ export const PIN = "246813";
  * app in headless mode (development key store and disk switches, a temporary home; formats.mjs only,
  * since the built app has no test stand-ins). A windowed Windows build has no console, so in the
  * build workflow (CI=true) the app writes its start-up line to a file, which is read here. */
-export function startEngine(extra = []) {
+export function startEngine(extra = [], { models = Boolean(process.env.E2E_MODELS) } = {}) {
   const built = process.env.E2E_APP;
   if (built && extra.length) throw new Error("this test needs serve_e2e.py; run it without E2E_APP");
   const command = built ?? python;
   const handshake = built && process.env.CI === "true" ? join(mkdtempSync(join(tmpdir(), "csa-hs-")), "hello.json") : null;
   const args = built
-    ? ["--headless", "--no-browser", ...(process.env.E2E_MODELS ? [] : ["--rules-only"]),
+    ? ["--headless", "--no-browser", ...(models ? [] : ["--rules-only"]),
       ...(handshake ? ["--handshake-file", handshake] : [])]
-    : [join(root, "tests", "e2e", "serve_e2e.py"), ...(process.env.E2E_MODELS ? ["--models"] : []), ...extra];
-  const env = { ...process.env, ...(process.env.E2E_MODELS ? {} : { DEID_DEV_UNVERIFIED_MODELS: "1" }),
+    : [join(root, "tests", "e2e", "serve_e2e.py"), ...(models ? ["--models"] : []), ...extra];
+  const env = { ...process.env, ...(models ? {} : { DEID_DEV_UNVERIFIED_MODELS: "1" }),
     ...(built ? { DEID_DEV_MEMORY_KEYSTORE: "1", DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1",
       CLINICSAFEAI_HOME: mkdtempSync(join(tmpdir(), "csa-home-")) } : {}) };
   // A Mac or Windows app must read pictures with the program inside it, not with the one these tests read downloads with (D-57).

@@ -4,7 +4,7 @@ with a dash is no code. Synthetic data only."""
 import io
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from documents import ocr
 from documents.restore import MAX_CODE_VARIANTS, READ_UPSCALE_BELOW, FileRestore, _look_alikes, _restore_picture
@@ -143,3 +143,34 @@ def test_qa043_two_ordinary_words_are_not_joined_into_a_code(monkeypatch):
     readings(monkeypatch, line(*words, scale=2), line(*words))
     _, restored, unknown = FileRestore().restore(picture(1400), "png", vault(PATIENT_7K3Q9F="Maria Gonzalez"))
     assert (restored, unknown) == (0, [])
+
+
+# -- pages with sideways text (2026-12-28): 0 codes restored and 0 left was the answer, with names still hidden --
+def test_d33_a_place_that_shows_only_the_type_is_counted_as_not_restored(monkeypatch):
+    words = ("Phone:", "[PHONE]", "Seen", "by", "[DOCTOR],", "on", "[DATE]", "(phone)")        # a date is never restored
+    asked = readings(monkeypatch, line(*words, scale=2), line(*words), width=1400)
+    _, restored, unknown = FileRestore().restore(picture(1400), "png", vault())
+    assert (restored, unknown) == (0, ["[PHONE]", "[DOCTOR],"]) and len(asked) == 2
+    readings(monkeypatch, line("[PHONE]", "or", "[PHONE]", scale=2), line("[PHONE]", "or", "[PHONE]"), width=1400)
+    assert len(FileRestore().restore(picture(1400), "png", vault())[2]) == 2       # two places, not one code
+
+
+@pytest.mark.skipif(not ocr.available(), reason="Tesseract is not installed")
+@pytest.mark.parametrize("turn", [90, 270])
+@pytest.mark.parametrize("kind", ["png", "pdf"])
+def test_d33_codes_on_a_sideways_page_are_read_at_its_turn(turn, kind):
+    from documents import pages
+    from documents.page_writer import save_pages
+
+    page = Image.new("RGB", (1700, 1100), "white")
+    draw = ImageDraw.Draw(page)
+    for i, text in enumerate(["Patient: [PATIENT-7K3Q9F]", "Morning stiffness for 45 minutes.", "Takes methotrexate weekly.",
+                              "Phone: [PHONE-7K3Q9F]", "Return in three months."]):
+        draw.text((120, 120 + 90 * i), text, fill="black", font=ImageFont.load_default(size=36))
+    data = save_pages([page.rotate(turn, expand=True)], kind)
+    out, restored, unknown = FileRestore().restore(data, kind, vault(PATIENT_7K3Q9F="Maria Gonzalez", PHONE_7K3Q9F="419-555-0182"))
+    assert (restored, unknown) == (2, [])
+    back = pages.render_pdf_page(out, 1, 200) if kind == "pdf" else pages.open_picture(out).convert("RGB")
+    assert back.height > back.width                                    # the page stays as it was given
+    read = " ".join(w.text for w in ocr.read_words(back.rotate(-turn, expand=True)))
+    assert "Maria Gonzalez" in read and "419-555-0182" in read and "methotrexate" in read

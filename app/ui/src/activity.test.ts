@@ -29,6 +29,9 @@ test("D-64 a range shows every day of it, also the days without a file", () => {
   assert.equal(week.step, "day");
   assert.deepEqual(week.bars.map((b) => [b.from.getDate(), b.files, b.downloaded]), [[20, 0, 0], [21, 0, 0], [22, 1, 0], [23, 0, 0], [24, 0, 0], [25, 0, 0], [26, 2, 1]]);
   assert.equal(barsOf([], NOW, 30).bars.length, 30);
+  // A file that waits for the reviewer is counted apart, unless it was downloaded already (D-67).
+  const waiting = barsOf([checked(26, { downloads: 2 }), checked(26), checked(22)], NOW, 7, () => true).bars;
+  assert.deepEqual(waiting.map((b) => b.waiting), [0, 0, 1, 0, 0, 0, 1]);
 });
 
 test("D-64 a long history is shown by the week, and every file is in one of the bars", () => {

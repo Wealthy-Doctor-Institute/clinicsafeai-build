@@ -16,8 +16,8 @@ the uploaded workbook through allow-lists; every value is the redacted text of i
   named above.
 
 A text cell is written as an inline string, so nothing can run as a formula; a number stays a
-number where the source cell was a number and its redacted text is still a plain number. A date
-cell whose date was cut to its year is written as text, so its date format cannot show the year
+number where the source cell was a number and its redacted text is still a plain number, or what the
+sheet showed (a time, a filled-in "00482913"). A date cell whose date was cut to its year is written as text, so its date format cannot show the year
 as a date. If the layout cannot be rebuilt, `ExportWriter` falls back to the plain workbook writer.
 """
 
@@ -35,7 +35,7 @@ from contracts import CanonicalDocument, DocumentResult
 
 from ._names import known_font
 from .inventory import Inventory
-from .xlsx_adapter import _CELL, _column, _local, _Workbook
+from .xlsx_adapter import _CELL, _column, _local, _Workbook, stored_string
 
 _MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -259,7 +259,7 @@ def write_xlsx_layout(source: bytes, doc: CanonicalDocument, result: DocumentRes
         root = book.part(target) if target else None
         if root is None:
             raise LayoutError("a sheet could not be read")
-        xml = _sheet(copier, root, index, cells_of, result, shared, dates, date1904, placed)
+        xml = _sheet(copier, root, index, cells_of, result, book, shared, dates, date1904, placed)
         file = f"sheet{index + 1}.xml"
         parts[f"xl/worksheets/{file}"] = xml
         entries.append((f"Sheet{index + 1}", index))
@@ -297,7 +297,7 @@ def write_xlsx_layout(source: bytes, doc: CanonicalDocument, result: DocumentRes
     return out.getvalue()
 
 
-def _sheet(copier: _Copier, root: ET.Element, index: int, cells_of: dict, result: DocumentResult,
+def _sheet(copier: _Copier, root: ET.Element, index: int, cells_of: dict, result: DocumentResult, book: _Workbook,
            shared: list[str], dates: set[int], date1904: bool, placed: set[str]) -> str:
     data = root.find(_m("sheetData"))
     rows = list(data.findall(_m("row"))) if data is not None else []
@@ -307,7 +307,7 @@ def _sheet(copier: _Copier, root: ET.Element, index: int, cells_of: dict, result
             match = _CELL.match(c.get("r", ""))
             if not match:
                 raise LayoutError("a cell without a reference")
-            text, _ = _Workbook.value(c, shared, dates, date1904)
+            text, _ = book.value(c, shared, dates, date1904)
             if text is not None and text.strip():
                 texts[(int(match.group(2)), _column(match.group(1)))] = (c, text)
     first = min((r for r, _ in texts), default=1)
@@ -352,7 +352,7 @@ def _sheet(copier: _Copier, root: ET.Element, index: int, cells_of: dict, result
             value = result.redacted_units[unit_id]
             if len(value) > len(before) and "\n" not in value:      # only what got longer (a code)
                 wide[col] = max(wide.get(col, 0), len(value))
-            cells.append(_cell(ref, style, source_cell, value, dates))
+            cells.append(_cell(ref, style, source_cell, value, dates, same=value == before and _kept_format(book, source_cell)))
         out.append(f'<row r="{number}"{copier.attrs(row, {"ht", "customHeight", "s", "customFormat", "outlineLevel", "collapsed"})}>'
                    f'{"".join(cells)}</row>')
     out.append("</sheetData>")
@@ -377,9 +377,19 @@ def _sheet(copier: _Copier, root: ET.Element, index: int, cells_of: dict, result
     return "".join(out)
 
 
-def _cell(ref: str, style: str, source: ET.Element, text: str, dates: set[int]) -> str:
+def _kept_format(book: _Workbook, cell: ET.Element) -> bool:
+    """Whether the download writes the number format of this cell as it is (not one with words: `_styles`)."""
+    code = book.codes.get(int(cell.get("s", "0")) if (cell.get("s") or "0").isdigit() else 0, "")
+    return not _FORMAT_TEXT.search(code) and len(code) <= 120
+
+
+def _cell(ref: str, style: str, source: ET.Element, text: str, dates: set[int], same: bool = False) -> str:
     text = _NOT_XML.sub(" ", text)
     kind = source.get("t", "n")
+    if kind == "n" and same:                               # shown as it was: the same number under the same format
+        stored = next((e.text for e in source if _local(e.tag) == "v"), None) or ""
+        if _NUMBER.fullmatch(stored):
+            return f'<c r="{ref}"{style}><v>{stored}</v></c>'
     try:
         dated = int(source.get("s", "0")) in dates
     except ValueError:
@@ -390,7 +400,7 @@ def _cell(ref: str, style: str, source: ET.Element, text: str, dates: set[int]) 
         return f'<c r="{ref}"{style} t="b"><v>{1 if text == "TRUE" else 0}</v></c>'
     if not text:
         return f'<c r="{ref}"{style}/>'
-    return f'<c r="{ref}"{style} t="inlineStr"><is><t xml:space="preserve">{escape(text)}</t></is></c>'
+    return f'<c r="{ref}"{style} t="inlineStr"><is><t xml:space="preserve">{escape(stored_string(text))}</t></is></c>'
 
 
 def _default_width(root: ET.Element) -> float:

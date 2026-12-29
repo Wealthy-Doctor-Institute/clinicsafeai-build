@@ -1,6 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 
 import { api, ApiError, saveFile } from "../api.ts";
+import { noAnswer } from "../clinic.ts";
 import { copyText } from "../clipboard.ts";
 import { DocBlocks } from "../components/DocPanes.tsx";
 import { FindBar } from "../components/FindBar.tsx";
@@ -112,6 +113,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const [popError, setPopError] = useState<string | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const [stopped, setStopped] = useState<string | null>(null);
+  const [silent, setSilent] = useState<string | null>(null);       // nothing answers now: it is asked again
   const [risk, setRisk] = useState<TableRisk | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const map = useRef<MapHandle>(null);
@@ -146,27 +148,39 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     return { units: v.units, areas: v.areas ?? [] };
   }, [jobId, apply, preferredFormat]);
 
+  const asking = useRef(false);             // one question at a time, however slow the answer
   useEffect(() => {
-    load().catch((e: unknown) => fail(e instanceof ApiError ? e.message : String(e)));
+    asking.current = true;
+    load().catch((e: unknown) => {
+      if (e instanceof ApiError && noAnswer(e.code)) setSilent(e.message);
+      else fail(e instanceof ApiError ? e.message : String(e));
+    }).finally(() => { asking.current = false; });
     api.health().then((h) => setCanReadPictures(h.text_recognition !== false)).catch(() => undefined);
     // patient data stays in memory only while this screen is open
     return () => { setUnits([]); setPages([]); setPageBoxes([]); setAreas([]); };
   }, [load]);
 
-  // A file still being checked (contract 0.8.0): follow its progress, then open it.
-  const processing = job?.state === "PROCESSING";
+  // A file still being checked (contract 0.8.0): follow its progress, then open it. A call that nobody answered, on a
+  // clinic's network that comes and goes, ends nothing: the check goes on and is asked about again.
+  const coming = revision === 0 && (job !== null || silent !== null);
   useEffect(() => {
-    if (!processing) return undefined;
+    if (!coming) return undefined;
     let live = true;
     const timer = window.setInterval(() => {
-      load().catch((e: unknown) => {
+      if (asking.current) return;
+      asking.current = true;
+      load().then(() => { if (live) setSilent(null); }, (e: unknown) => {
         if (!live) return;
+        if (e instanceof ApiError && noAnswer(e.code)) {
+          setSilent(e.message);
+          return;
+        }
         window.clearInterval(timer);
         setStopped(e instanceof ApiError ? e.message : "This file could not be checked.");
-      });
+      }).finally(() => { asking.current = false; });
     }, 450);
     return () => { live = false; window.clearInterval(timer); };
-  }, [processing, load]);
+  }, [coming, load]);
 
   const items = useMemo(() => itemsOf(units), [units]);
   const toCheck = items.filter((i) => i.status === "review");
@@ -714,7 +728,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const opening = !job || (job.state !== "PROCESSING" && revision === 0);
   const slow = useDelayed(opening);
   if (!job || stopped || opening) {
-    const problem = stopped ?? (said?.tone === "stop" ? said.text : null);
+    const problem = stopped ?? silent ?? (said?.tone === "stop" ? said.text : null);
     return (
       <div className="page center">
         {problem ? (
@@ -726,7 +740,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
       </div>
     );
   }
-  if (job.state === "PROCESSING") return <Checking job={job} fileName={fileName} starting={starting} onLeave={() => onClose(false)} onStop={discard} />;
+  if (job.state === "PROCESSING") return <Checking job={job} fileName={fileName} starting={starting} silent={silent} onLeave={() => onClose(false)} onStop={discard} />;
 
   const reviewing = job.state === "NEEDS_REVIEW";
   const approved = job.state === "APPROVED" || job.state === "EXPORTED";

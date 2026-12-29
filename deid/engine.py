@@ -25,7 +25,17 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from contracts import CATEGORIES, CanonicalDocument, Cancelled, ContentUnit, DocumentResult, Finding, WordingRefused
-from contracts.tables import column_categories, column_texts, find_header_row, known_header, label_like, measure_like
+from contracts.tables import (
+    column_categories,
+    column_texts,
+    find_header_row,
+    known_header,
+    label_columns,
+    label_like,
+    measure_like,
+    normalize_header,
+    row_labels,
+)
 
 from . import __version__
 from .columns import CLINICAL, SCAN, SKIP, WHOLE, ColumnPlan, header_plan, plan_columns, split_csv_cells
@@ -47,8 +57,21 @@ from .recognizers import _STATE_ABBR
 from . import groups, names, risk
 from .release import release_gate
 from .taxonomy import CLINICAL_TERMS, PAYER_NAMES, RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
-from .vault import InMemoryTokenVault
+from .vault import TOKEN_RE, InMemoryTokenVault
 from .wordlists import AlwaysWords, usable_word_lists
+
+def _codes_a_letter_off(text: str, result: DocumentResult) -> list[tuple[int, int]]:
+    """Where a download read back from its picture has a code of this very file with one character too many, too few or another
+    ("MRN-75HX611" for "MRN-75HX61"), also in its type ("MRI-75HX61") or without its dash. The code is random, so nothing of the patient can hide behind it; mostly figures, it
+    was taken for a number of the patient's and stopped the download (D-66)."""
+    codes: dict[str, set[str]] = {}
+    for unit in result.redacted_units.values():
+        for m in TOKEN_RE.finditer(unit):
+            codes.setdefault(m[1], set()).add(m[2])
+    return [m.span() for m in _CODE_READ.finditer(text) if any(
+        names._edits(kind, m[1]) <= 1 and any(names._edits(code.translate(_LOOK_ALIKE), m[2].translate(_LOOK_ALIKE)) <= 1 for code in known)
+        for kind, known in codes.items())]
+
 
 PAGE_CHARACTERS = 3000           # a page of clinical text, for the time a file may take (R4.6, D-56)
 _REVIEW_REASON = {"near_miss": "low_confidence", "lowercase_name": "lowercase_name"}
@@ -57,6 +80,8 @@ _REVIEW_REASON = {"near_miss": "low_confidence", "lowercase_name": "lowercase_na
 _DECIDABLE = ("auto", "review", "removed_by_user", "kept_by_user")
 _LINKABLE = ("auto", "added_by_user", "removed_by_user")     # findings whose text is replaced
 _PLACEHOLDER = re.compile(r"\[[A-Z_]+(?:-[0-9A-HJKMNP-TV-Z]{6})?\]")     # tag or token
+_CODE_READ = re.compile(r"(?<![0-9A-Za-z])([A-Z][A-Z_]+)[-~. ]([0-9A-Z]{5,7})(?![0-9A-Za-z])")     # a code as text recognition may read it
+_LOOK_ALIKE = str.maketrans("OILSBZG", "0115826")            # what it takes for one another: no mistake by itself
 
 # A CSV header cell made only of column-label words ("Email", "Member ID", "Date of birth") names a
 # column; it is not an identifier, so it is not sent to the detectors (R3.3). Any other header text
@@ -94,6 +119,41 @@ def _column(loc) -> tuple[int, int] | None:
     if loc.kind not in _TABLE_CELLS or loc.col is None:
         return None
     return (loc.table or 0, loc.col)
+
+
+def _plan_row_labels(job: "_Job", rows: dict[int, dict[int, ContentUnit]], beside: set[int]) -> dict[str, ColumnPlan | None]:
+    """
+    Plan a table whose labels stand at the left of what they name, row by row.
+
+    Args:
+        job (_Job): The job; takes the labels and a plan for each cell beside one.
+        rows (dict[int, dict[int, ContentUnit]]): The filled cells, by row and column.
+        beside (set[int]): The columns that hold labels (`contracts.tables.label_columns`).
+
+    Returns:
+        dict[str, ColumnPlan | None]: The plan each label gives, by the label without case and marks.
+    """
+    pairs: list[tuple[ContentUnit, list[ContentUnit]]] = []
+    for row in rows.values():
+        units = [row[c] for c in sorted(row)]
+        for unit, label in zip(units, row_labels([(c, row[c].text) for c in sorted(row)], beside), strict=True):
+            if label:
+                pairs.append((unit, []))
+            else:
+                pairs[-1][1].append(unit)
+    pairs = [(label, others) for label, others in pairs if others]
+    # The labels of one table decide together ("Name" beside "MRN" is a person).
+    decided = column_categories([label.text for label, _ in pairs], {i: [u.text for u in others] for i, (_, others) in enumerate(pairs)})
+    plans: dict[str, ColumnPlan | None] = {}
+    for i, (unit, others) in enumerate(pairs):
+        label = unit.text
+        if not (label_like(label) and (known_header(label) or _label_text(label) or decided.get(i))):
+            continue
+        job.labels.add(unit.unit_id)
+        plan = plans[normalize_header(label)] = header_plan(label, [u.text for u in others], decided.get(i))
+        for other in others if plan is not None else []:
+            job.cell_plans[other.unit_id] = plan
+    return plans
 
 
 _EDGE = " \t()[]{}<>.,;:'\"/\\-"   # punctuation a detector may take with the words
@@ -181,6 +241,8 @@ class _Job:
     # Tables in Word files and on PDF pages (D-45): the plan of each value cell, and the column and
     # row names that are left as written.
     cell_plans: dict[str, ColumnPlan] = field(default_factory=dict)   # unit_id -> plan
+    # sheet with its labels down the side -> (its label columns, label -> plan of what stands beside it)
+    side: dict[int, tuple[set[int], dict[str, ColumnPlan | None]]] = field(default_factory=dict)
     labels: set[str] = field(default_factory=set)               # unit ids of known column or row names
     # Text left as written by a table plan: known column names and measurements in clinical
     # columns. Permitted where it appears whole in the download re-scan (D-45).
@@ -520,6 +582,11 @@ class ClinicPrivacyEngine:
             cells.setdefault(table, {}).setdefault(unit.locator.row or 0, {})[col] = unit
         for table, rows in sorted(cells.items()):
             texts = {r: {c: u.text for c, u in row.items()} for r, row in rows.items()}
+            beside = label_columns(texts)
+            if beside:                              # labels down the side: no column has one kind of value
+                job.header_row[table], job.header[table] = min(rows), []
+                job.side[table] = (beside, _plan_row_labels(job, rows, beside))
+                continue
             found = find_header_row(texts)
             first = found if found is not None else min(rows)
             job.header_row[table] = first
@@ -551,7 +618,8 @@ class ClinicPrivacyEngine:
             tables.setdefault(key, {}).setdefault(loc.row, {})[loc.col] = unit
         for rows in tables.values():
             texts = {r: {c: u.text for c, u in row.items()} for r, row in rows.items()}
-            header = find_header_row(texts)
+            beside = label_columns(texts)
+            header = None if beside else find_header_row(texts)
             if header is not None:
                 names = texts[header]
                 values = column_texts(texts, header)
@@ -564,20 +632,7 @@ class ClinicPrivacyEngine:
                         elif r > header and plans.get(c) is not None and plans[c].action != SCAN:
                             job.cell_plans[unit.unit_id] = plans[c]
                 continue
-            # label | value rows: the labels of one table decide together ("Name" beside "MRN" is a person)
-            pairs = [(min(row), row) for row in rows.values() if len(row) >= 2]
-            labels = [row[first].text for first, row in pairs]
-            decided = column_categories(labels, {i: [u.text for c, u in row.items() if c != first]
-                                                 for i, (first, row) in enumerate(pairs)})
-            for i, (first, row) in enumerate(pairs):
-                label = row[first].text
-                if not (label_like(label) and (known_header(label) or _label_text(label) or decided.get(i))):
-                    continue
-                job.labels.add(row[first].unit_id)
-                others = [u for c, u in row.items() if c != first]
-                plan = header_plan(label, [u.text for u in others], decided.get(i))
-                for unit in others if plan is not None else []:
-                    job.cell_plans[unit.unit_id] = plan
+            _plan_row_labels(job, rows, beside)
 
     def _column_label(self, job: _Job, unit) -> bool:
         """A column or row name that is left as written: a cell of the header row of a CSV file or
@@ -959,6 +1014,8 @@ class ClinicPrivacyEngine:
         for value in self._kept_values(result) + [v for v in left if measure_like(v) or known_header(v)]:
             pattern = re.compile(r"(?<![\w])" + re.escape(value) + r"(?![\w])")
             protected.extend(m.span() for m in pattern.finditer(text))
+        if result is not None:
+            protected.extend(_codes_a_letter_off(text, result))
         protected.sort()
         findings: list[Finding] = []
         taken: list[tuple[int, int]] = []
@@ -1102,6 +1159,8 @@ class ClinicPrivacyEngine:
         check read it, with the same ranges protected, keeps that answer (`job.verified`, D-55, D-58).
         Offsets are those of the text."""
         rows = split_csv_cells(text)
+        if table in job.side:
+            return self._rescan_side(job, text, rows, protected, table)
         first = job.header_row.get(table, 0)
         header = [text[a:b] for a, b in rows[first]] if len(rows) > first else []
         planned = job.header.get(table, [])
@@ -1124,6 +1183,30 @@ class ClinicPrivacyEngine:
                     continue
                 hits.extend({**h, "start": h["start"] + start, "end": h["end"] + start}
                             for h in self._second_check(job, cell, inside))
+        return hits
+
+    def _rescan_side(self, job: _Job, text: str, rows: list[list[tuple[int, int]]], protected: list[tuple[int, int]],
+                     table: int) -> list[dict]:
+        """As `_rescan_csv`, for a sheet with its labels down the side: a label is a name of a row as in the source, and
+        a measurement beside a clinical one keeps its shape; any other cell is checked."""
+        beside, plans = job.side[table]
+        hits: list[dict] = []
+        for row in rows:
+            plan = None
+            filled = [(c, text[a:b]) for c, (a, b) in enumerate(row) if text[a:b].strip()]
+            named = {c for (c, _), label in zip(filled, row_labels(filled, beside), strict=True) if label}
+            for c, (start, end) in enumerate(row):
+                cell = text[start:end]
+                if c in named:
+                    plan = plans.get(normalize_header(cell))
+                    if known_header(cell):
+                        continue
+                if plan is not None and plan.action == CLINICAL and plan.allows(cell):
+                    continue
+                inside = [(a - start, b - start) for a, b in protected if start <= a and b <= end]
+                if _unprotected_text(cell, inside):
+                    hits.extend({**h, "start": h["start"] + start, "end": h["end"] + start}
+                                for h in self._second_check(job, cell, inside))
         return hits
 
     # -- job state ---------------------------------------------------------------------------

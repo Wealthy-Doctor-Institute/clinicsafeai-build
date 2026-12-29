@@ -20,10 +20,13 @@ import logging
 import os
 import re
 import sys
+import threading
 import uuid
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+from contracts import ACCOUNT_ID, SHARED_ID
 
 _ALLOWED_FIELDS = {
     "event", "outcome", "reason", "user_id", "user_name", "roles", "session_id", "request_id",
@@ -31,7 +34,7 @@ _ALLOWED_FIELDS = {
     "residual_findings", "detect_ms", "total_ms", "error_type", "fingerprints", "app_version",
     "idle_minutes", "env", "gate", "gate_reasons", "review_items", "verify_engines", "approved", "passed_gate",
     "needs_review",
-    "acknowledged", "file_type", "engine_version", "models",
+    "acknowledged", "file_type", "engine_version", "models", "account", "shared_id",
 }
 # "approved" records a reviewer's attestation (the desktop's approve call) and nothing else; a
 # count of files that passed the automated checks is "passed_gate".
@@ -57,7 +60,15 @@ EVENTS = {"session_start", "access_denied", "deidentify", "batch", "raw_view", "
           # contract 0.8.0 (D-46): a file checked in the background, wording typed by the reviewer
           "job_checked", "wording_edited",
           # contract 0.9.0 (D-47): table risk and the clinic's word lists (counts only, never a word)
-          "table_risk", "word_lists", "word_lists_changed"}
+          "table_risk", "word_lists", "word_lists_changed",
+          # clinic server (contract 0.16.0, D-62): who did it is `user_id`, the account or file it was done to is
+          # `account` or `shared_id`; all three are random ids
+          "session", "sign_in", "sign_out", "first_sign_in", "password_changed", "clinic_setup", "clinic_recover",
+          "clinic_status", "clinic_upkeep", "recovery_changed", "activity", "accounts", "account_added", "account_changed",
+          "account_reset", "account_removed", "shared_files", "shared_download", "shared_restore", "shared_original",
+          "shared_removed", "names_brought", "server_setup",
+          # a desktop app joined to a server: the call was passed on, and the server's own log says what it was
+          "connection", "connection_changed", "passed_on"}
 
 class _StdoutHandler(logging.StreamHandler):
     """Writes to the current sys.stdout (resolved per record, so redirection is honored)."""
@@ -103,6 +114,24 @@ FILE_MAX_BYTES = 5 * 1024 * 1024
 FILE_BACKUPS = 20                    # about 100 MB of events before the oldest file is dropped
 
 
+class _AuditFile(RotatingFileHandler):
+    """Remembers, for each thread, whether its last event reached the file: a full disk loses it (D-65)."""
+
+    _thread = threading.local()
+
+    def emit(self, record) -> None:
+        self._thread.lost = False
+        super().emit(record)
+
+    def handleError(self, record) -> None:
+        self._thread.lost = True
+
+
+def lost() -> bool:
+    """Whether the event just made on this thread could not be written to the file that keeps them."""
+    return getattr(_AuditFile._thread, "lost", False)
+
+
 def keep_in_file(path: Path) -> Path:
     """Also append every event to `path` (JSON lines), rotated by size. The desktop app calls this
     once the disk-encryption check has passed (invariant 4); events are PHI-free by construction,
@@ -112,7 +141,7 @@ def keep_in_file(path: Path) -> Path:
         if isinstance(handler, RotatingFileHandler) and Path(handler.baseFilename) == path:
             return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    handler = RotatingFileHandler(path, maxBytes=FILE_MAX_BYTES, backupCount=FILE_BACKUPS, encoding="utf-8")
+    handler = _AuditFile(path, maxBytes=FILE_MAX_BYTES, backupCount=FILE_BACKUPS, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(message)s"))
     _logger.addHandler(handler)
     if os.name == "posix":
@@ -127,6 +156,9 @@ def new_id() -> str:
 def _check_values(fields: dict) -> None:
     if fields.get("file_type") is not None and fields["file_type"] not in _FILE_TYPES:
         raise ValueError(f"file_type must be one of {sorted(_FILE_TYPES)}")
+    for name, shape in (("account", ACCOUNT_ID), ("shared_id", SHARED_ID)):
+        if fields.get(name) is not None and not (isinstance(fields[name], str) and shape.fullmatch(fields[name])):
+            raise ValueError(f"{name} must be a random id")
     version = fields.get("engine_version")
     if version is not None and not (isinstance(version, str) and _VERSION.fullmatch(version)):
         raise ValueError("engine_version must be a version number")

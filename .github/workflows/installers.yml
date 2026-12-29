@@ -185,6 +185,9 @@ jobs:
           DEID_DEV_ALLOW_UNENCRYPTED_DISK: "1"
           DEID_DEV_MEMORY_KEYSTORE: "1"
         run: python .github/scripts/run_built_app.py --home "$RUNNER_TEMP/home-window" --app "$INSTALLED_APP" -- --self-test-window
+      - name: The clinic's server, set up from the installed app, with two people at work (R1.3, D-65)
+        shell: bash
+        run: python .github/scripts/clinic_server_check.py --app "$INSTALLED_APP"
       - name: Playwright and Chromium
         shell: bash
         run: |
@@ -278,5 +281,7 @@ jobs:
           target=(); if [ "$BY_HAND" = "true" ]; then target=(--target "$GITHUB_SHA"); fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft "${target[@]}" \
             --title "ClinicSafeAI ${TAG}" --notes-file release-notes.md release/*
-          if [ "$BY_HAND" = "true" ]; then gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest; fi
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets,isDraft --jq '.isDraft, .assets[].name'
+          # Notes that begin with "A test version" make it a pre-release: the version before stays the one people are led to.
+          kind=(--latest); if grep -q '^\*\*A test version' release-notes.md; then kind=(--prerelease); fi
+          if [ "$BY_HAND" = "true" ]; then gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${kind[@]}"; fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets,isDraft,isPrerelease --jq '.isDraft, .isPrerelease, .assets[].name'

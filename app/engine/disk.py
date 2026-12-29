@@ -20,6 +20,7 @@ like DEID_DEV_UNVERIFIED_MODELS. The check never reads files and reports no docu
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import PurePath, PureWindowsPath
@@ -28,6 +29,9 @@ from typing import Callable, NamedTuple
 DEV_OVERRIDE = "DEID_DEV_ALLOW_UNENCRYPTED_DISK"
 _TIMEOUT = 30
 _BITLOCKER_ON = {"1", "6"}
+_BITLOCKER_ITSELF = ("$v = Get-CimInstance -Namespace root/cimv2/Security/MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume "
+                     "-Filter \"DriveLetter='{drive}'\"; "
+                     "\"$($v.ProtectionStatus) $((Invoke-CimMethod -InputObject $v -MethodName GetConversionStatus).ConversionStatus)\"")
 
 Run = Callable[[list, int], subprocess.CompletedProcess]
 
@@ -37,10 +41,16 @@ class DiskCheck(NamedTuple):
     platform: str
 
 
+def powershell_environment() -> dict[str, str]:
+    """This process's environment for a call of Windows PowerShell, without the list of modules: started from PowerShell 7
+    (a script of IT support), the app was handed that one's, whose modules Windows PowerShell cannot load."""
+    return {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
+
+
 def _run(command: list, timeout: int) -> subprocess.CompletedProcess:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)       # no console window from the launcher
     return subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False,
-                          creationflags=flags, stdin=subprocess.DEVNULL)
+                          creationflags=flags, stdin=subprocess.DEVNULL, env=powershell_environment())
 
 
 def check(path: PurePath, *, platform: str = sys.platform, run: Run = _run) -> DiskCheck:
@@ -52,9 +62,15 @@ def check(path: PurePath, *, platform: str = sys.platform, run: Run = _run) -> D
                       ".Self.ExtendedProperty('System.Volume.BitLockerProtection')")
             done = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], _TIMEOUT)
             value = (done.stdout or "").strip()
-            if done.returncode != 0 or not value.isdigit():
+            if done.returncode == 0 and value.isdigit():
+                return DiskCheck("on" if value in _BITLOCKER_ON else "off", platform)
+            # The clinic's server runs as the system, for which Explorer's property may be empty (D-65). BitLocker itself
+            # answers there: (protection, conversion), 1 and 1 when the whole drive is encrypted and protected.
+            done = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _BITLOCKER_ITSELF.format(drive=drive)], _TIMEOUT)
+            states = (done.stdout or "").split()
+            if done.returncode != 0 or len(states) != 2 or not all(s.isdigit() for s in states):
                 return DiskCheck("unknown", platform)
-            return DiskCheck("on" if value in _BITLOCKER_ON else "off", platform)
+            return DiskCheck("on" if states == ["1", "1"] else "off", platform)
         if platform == "darwin":
             done = run(["fdesetup", "status"], _TIMEOUT)
             text = done.stdout or ""

@@ -1,6 +1,7 @@
 import { useState, type KeyboardEvent } from "react";
 
 import { api, ApiError } from "../api.ts";
+import { useClinic } from "../clinic.ts";
 import { DaysSetting, Setting } from "../components/Setting.tsx";
 import { useFocusReturn } from "../hooks.ts";
 import { useT, type Key } from "../i18n.ts";
@@ -20,6 +21,7 @@ const HISTORY_DAYS_MAX = 365;
  * saved as it is made; the days, which delete older tasks, have a button of their own. */
 export function Workstation({ prefs, onChange }: { prefs: Preferences; onChange: (prefs: Preferences) => void }) {
   const { t, language } = useT();
+  const clinic = useClinic();
   const [days, setDays] = useState(String(prefs.history_retention_days));
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
@@ -56,7 +58,7 @@ export function Workstation({ prefs, onChange }: { prefs: Preferences; onChange:
 
   return (
     <section className="group">
-      <h2>{t("prefs.title")}</h2>
+      <h2>{t(clinic ? "prefs.title.clinic" : "prefs.title")}</h2>
       <Setting name={t("prefs.language")} note={language === "en" ? undefined : t("prefs.language.note")}>
         <span className="seg" role="radiogroup" aria-label={t("prefs.language")}>
           {LANGUAGES.map((l, i) => (

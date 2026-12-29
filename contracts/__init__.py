@@ -7,8 +7,9 @@ tests, and approval from every workstream owner (see contracts/README.md).
 Spec references: docs/design/PHASE1_SPEC.md sections 6 (data model), 8 (report), 10 (API).
 """
 
-CONTRACT_VERSION = "0.17.0"
+CONTRACT_VERSION = "0.18.0"
 
+from .clinic import ACCOUNT_ID, LOGIN, ROLES, SHARED_ID  # noqa: E402
 from .document import (  # noqa: E402
     MARK_KINDS, Box, CanonicalDocument, ContentUnit, CoveredArea, Locator, LocatorKind, Page, SourceType,
 )
@@ -37,6 +38,7 @@ from .workspace import (  # noqa: E402
 
 __all__ = [
     "CONTRACT_VERSION",
+    "ACCOUNT_ID", "LOGIN", "ROLES", "SHARED_ID",
     "MARK_KINDS", "Box", "CanonicalDocument", "ContentUnit", "CoveredArea", "Locator", "LocatorKind", "Page", "SourceType",
     "CATEGORIES", "SAFE_HARBOR_IDENTIFIERS", "TOKEN_PATTERN", "TOKENIZED_CATEGORIES",
     "DocumentResult", "EXPORT_FORMATS", "Finding", "FindingStatus", "export_header_text",

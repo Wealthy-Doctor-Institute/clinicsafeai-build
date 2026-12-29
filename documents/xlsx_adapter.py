@@ -22,18 +22,24 @@ import re
 import zipfile
 import zlib
 from datetime import datetime, timedelta
+from html import unescape
 from xml.etree import ElementTree as ET
 
 from contracts import CanonicalDocument, Locator
-from contracts.tables import column_categories, column_texts, find_header_row
+from contracts.tables import column_categories, column_texts, find_header_row, label_columns
 
+from ._names import APP_NO_TEXT
+from ._symbols import shown
+from ._text import plain_breaks
 from .csv_adapter import MAX_CELLS, TOO_MANY_CELLS
 from .image_adapter import READABLE_PICTURES, read_embedded_picture
 from .inventory import (
+    CHARTS_NOT_INCLUDED,
     EMBEDDED_OBJECT,
     IMAGES_NOT_INCLUDED,
     MACROS,
     PICTURE_WORDS_UNCLEAR,
+    RESULTS_NOT_SAVED,
     TOO_LARGE,
     UNKNOWN_PART,
     UNREADABLE_FILE,
@@ -45,10 +51,17 @@ MAX_PART_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
 _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"     # an encrypted workbook is an OLE file, not a zip package
 _CELL = re.compile(r"([A-Z]{1,3})(\d+)$")
+_BY_NUMBER = re.compile(r"_x([0-9A-Fa-f]{4})_")
 # Built-in number formats that show a date or a time (ECMA-376 part 1, 18.8.30).
 _DATE_FORMATS = set(range(14, 23)) | set(range(27, 37)) | {45, 46, 47} | set(range(50, 59))
-_NO_TEXT = ("[content_types].xml", "xl/styles.xml", "xl/calcchain.xml", "docprops/thumbnail.jpeg")
-_NO_TEXT_PREFIXES = ("xl/theme/", "xl/printersettings/")
+_WITH_SECONDS = {19: "h:mm:ss", 21: "h:mm:ss", 45: "mm:ss", 46: "[h]:mm:ss", 47: "mm:ss.0"}
+_NO_TEXT = ("[content_types].xml", "xl/styles.xml", "xl/calcchain.xml")
+_NO_TEXT_PREFIXES = ("xl/theme/", "xl/printersettings/", "docprops/thumbnail.")
+# The boxes of notes and form controls (VML): where a box stands is no text, what it shows and refers to is.
+_VML_PLACE = re.compile(r"<(\w+:(?:MoveWithCells|SizeWithCells|Anchor|Row|Column|AutoFill|AutoLine|Visible|TextHAlign|TextVAlign|"
+                        r"LockText|PrintObject|Locked|DefaultSize|Disabled|Checked|NoThreeD|Val|Min|Max|Inc|Page|Dx|Sel|"
+                        r"SelType|LCT|DropStyle|DropLines|CF))\b[^<>]*>[^<>]*</\1>")
+_VML_WORDS = re.compile(r"""(?:\s(?:alt|(?:\w+:)?title)=(?:"([^"]*)"|'([^']*)'))|>([^<>]+)<""")
 _BLOCKED = (("xl/vbaproject", MACROS), ("xl/macrosheets/", MACROS),      # VBA, and Excel 4 macro sheets (D-40)
             ("xl/embeddings/", EMBEDDED_OBJECT), ("xl/activex/", EMBEDDED_OBJECT), ("xl/ctrlprops/", EMBEDDED_OBJECT))
 # Text a workbook keeps in attributes, not in element text (D-40): what a link shows and its tip,
@@ -76,12 +89,33 @@ def _parse(raw: bytes) -> ET.Element:
         raise _Unreadable from None
 
 
+def shown_string(text: str) -> str:
+    """A string of a workbook as Excel shows it: a character may be stored by its number, as "_x000D_" for a line break
+    XML would lose (ECMA-376 part 1, 22.9.2.19). A character that is no text is a space, as in a download."""
+    if "_x" in text:
+        text = _BY_NUMBER.sub(lambda m: chr(int(m.group(1), 16)), text)
+        text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")       # two halves of one character
+        text = re.sub(r"[\x00-\x08\x0e-\x1b\x1f]", " ", text)
+    return plain_breaks(text)
+
+
+def stored_string(text: str) -> str:
+    """`text` as a workbook stores it: what only looks like a character's number is shown as it is."""
+    return re.sub(r"_(?=x[0-9A-Fa-f]{4}_)", "_x005F_", text)
+
+
+def _rich(run: ET.Element) -> str:
+    """The text of one run of a cell with mixed formatting, as its font shows it."""
+    font = next((f.get("val") for props in run if _local(props.tag) == "rPr" for f in props if _local(f.tag) == "rFont"), None)
+    return shown("".join(t.text or "" for t in run if _local(t.tag) == "t"), font)
+
+
 def _texts(element: ET.Element, attributes: bool = False) -> list[str]:
     out = []
     for e in element.iter():
         for piece in [e.text] + (list(e.attrib.values()) if attributes else []):
             if piece and piece.strip():
-                out.append(piece.strip())
+                out.append(shown_string(piece).strip())
     return out
 
 
@@ -97,13 +131,53 @@ def _is_date_format(code: str) -> bool:
     return "general" not in code and bool(re.search(r"[dmyhs]", code))
 
 
-def _serial_text(value: str, date1904: bool) -> str:
+def _serial_text(value: str, date1904: bool, code: str = "") -> str:
+    """A date or time as the sheet shows it, to the second: a program may save 8 o'clock a hair under it. A length of
+    time ("[h]:mm") is no date, however long."""
     serial = float(value)
+    code = re.sub(r'"[^"]*"|\\.', "", code).lower()
+    fraction = re.search(r"s\.(0{1,3})", code)
+    digits = len(fraction.group(1)) if fraction else 0
+    seconds = round(serial * 86400, digits)
+    tail = f"{seconds % 1:.{digits}f}"[1:] if digits else ""
+    elapsed = re.search(r"\[(h+|m+|s+)\]", code)
+    if elapsed and serial >= 0:
+        whole, unit = int(seconds), elapsed.group(1)
+        hours, minutes, rest = whole // 3600, whole // 60 % 60, f"{whole % 60:02d}{tail}"
+        if unit[0] == "h":
+            return f"{hours:0{len(unit)}d}:{minutes:02d}" + (f":{rest}" if "s" in code else "")
+        return f"{whole // 60:0{len(unit)}d}:{rest}" if unit[0] == "m" else f"{whole}{tail}"
     base = datetime(1904, 1, 1) if date1904 else datetime(1899, 12, 30)
-    moment = base + timedelta(days=serial)
+    moment = base + timedelta(seconds=int(seconds))
+    clock = moment.strftime("%H:%M:%S") + tail if "s" in code else moment.strftime("%H:%M")
     if serial < 1:                                   # a time of day only
-        return moment.strftime("%H:%M")
-    return moment.strftime("%Y-%m-%d") if moment.hour == moment.minute == 0 else moment.strftime("%Y-%m-%d %H:%M")
+        return clock
+    return moment.strftime("%Y-%m-%d") if moment.hour == moment.minute == 0 and clock.strip("0:.") == "" \
+        else moment.strftime("%Y-%m-%d ") + clock
+
+
+def _filled_in(value: str, code: str) -> str:
+    """A whole number whose format fills in zeros, dashes or brackets, as the sheet shows it: the record number
+    "00482913", the ZIP code "02139", "(419) 555-0182". Any other number as it is stored."""
+    if not re.fullmatch(r"\d{1,15}", value):
+        return value
+    sections = code.split(";")
+    limit = re.match(r"\[<(=?)(\d+)\]", sections[0])
+    if limit and len(sections) > 1 and int(value) >= int(limit.group(2)) + bool(limit.group(1)):
+        sections = sections[1:]
+    section = re.sub(r"\[[^\]]*\]|_.|\*.", "", sections[0])
+    section = re.sub(r'"([^"]*)"|\\(.)', lambda m: m.group(1) or m.group(2) or "", section)
+    slots = sum(ch in "0#" for ch in section)
+    if not re.fullmatch(r"[0#()/ -]+", section) or slots < 2 or "#" in section and len(value) < slots:
+        return value
+    left, out = value.rjust(slots, "0"), ""
+    for ch in section:
+        if ch in "0#":
+            take = len(left) - slots + 1             # digits beyond the format stand before its first place
+            out, left, slots = out + left[:take], left[take:], slots - 1
+        else:
+            out += ch
+    return out
 
 
 class XlsxAdapter:
@@ -142,6 +216,7 @@ class _Workbook:
         self.infos = infos
         self.done: set[str] = set()
         self.cells = 0
+        self.codes: dict[int, str] = {}                 # cell style -> its number format, where it has its own
 
     def part(self, name: str) -> ET.Element | None:
         info = self.names.get(name.lower())
@@ -219,15 +294,16 @@ class _Workbook:
                 if kind == "t":
                     pieces.append(child.text or "")
                 elif kind == "r":
-                    pieces += [t.text or "" for t in child if _local(t.tag) == "t"]
+                    pieces.append(_rich(child))
                 elif kind == "rPh":                  # a phonetic guide: shown above the text, not in it
                     for t in child.iter():
                         if _local(t.tag) == "t" and t.text:
                             self.inv.metadata("phonetic_guide", t.text)
-            out.append("".join(pieces))
+            out.append(shown_string("".join(pieces)))
         return out
 
     def date_styles(self) -> set[int]:
+        """The cell styles that show a date or a time; `self.codes` keeps each style's number format."""
         root = self.part("xl/styles.xml")
         if root is None:
             return set()
@@ -245,6 +321,7 @@ class _Workbook:
                 fmt = int(xf.get("numFmtId", "0"))
             except ValueError:
                 continue
+            self.codes[index] = custom.get(fmt) or _WITH_SECONDS.get(fmt, "")
             if fmt in _DATE_FORMATS or (fmt in custom and _is_date_format(custom[fmt])):
                 dates.add(index)
         return dates
@@ -266,6 +343,8 @@ class _Workbook:
                 text, formula = self.value(c, shared, dates, date1904)
                 if formula:
                     self.inv.metadata("formula", formula)
+                    if text is None and c.get("t", "n") == "n":        # a result "" is saved as a string
+                        self.inv.warn(RESULTS_NOT_SAVED)
                 if text is not None and text.strip():
                     cells.append((int(match.group(2)), _column(match.group(1)), text))
         self.cells += len(cells)
@@ -282,7 +361,8 @@ class _Workbook:
             names = rows.get(top, {})
             below = column_texts(rows, top)
             found = column_categories([names.get(c, "") for c in range(len(below))], below)   # contract 0.10.0
-            header = {col: found.get(col) for col in names}
+            # Labels down the side: each row has its own, and the engine reads them (contracts.tables.label_columns).
+            header = {col: found.get(col) for col in names} if not label_columns(rows) else {}
             for r, col, text in sorted(cells):
                 category = header.get(col) if r > top else None
                 self.inv.add(text, Locator("xlsx_cell", table=index, row=r - first, col=col), category=category)
@@ -296,19 +376,22 @@ class _Workbook:
                         if link.get(key, "").strip():
                             self.inv.metadata("link", link.get(key).strip())
 
-    @staticmethod
-    def value(c: ET.Element, shared: list[str], dates: set[int], date1904: bool) -> tuple[str | None, str | None]:
+    def value(self, c: ET.Element, shared: list[str], dates: set[int], date1904: bool) -> tuple[str | None, str | None]:
         kind = c.get("t", "n")
         v = next((e.text for e in c if _local(e.tag) == "v"), None)
         formula = next((e.text for e in c if _local(e.tag) == "f"), None)
         if kind == "s":
             return (shared[int(v)] if v is not None else None), formula
         if kind == "inlineStr":
-            return "".join(e.text or "" for e in c.iter() if _local(e.tag) == "t"), formula
+            parts = [e for part in c if _local(part.tag) == "is" for e in part]
+            for t in (t for e in parts if _local(e.tag) == "rPh" for t in e if t.text):
+                self.inv.metadata("phonetic_guide", t.text)
+            return shown_string("".join(_rich(e) if _local(e.tag) == "r" else e.text or "" for e in parts
+                                        if _local(e.tag) in ("t", "r"))), formula
         if kind == "b":
             return ("TRUE" if v == "1" else "FALSE") if v is not None else None, formula
         if kind in ("str", "e", "d"):
-            return v, formula
+            return shown_string(v) if v is not None else None, formula
         if v is None:
             return None, formula
         try:
@@ -317,10 +400,18 @@ class _Workbook:
             style = 0
         if style in dates:
             try:
-                return _serial_text(v, date1904), formula
+                return _serial_text(v, date1904, self.codes.get(style, "")), formula
             except (ValueError, OverflowError):
                 return v, formula
-        return v, formula
+        return _filled_in(v, self.codes.get(style, "")), formula
+
+    def drawn_boxes(self, info: zipfile.ZipInfo) -> None:
+        """The words of the boxes of notes and form controls. Every workbook with a note has such a part; Excel writes
+        it as HTML would be written, with line breaks that are never closed, so it is not read as XML."""
+        with self.package.open(info) as stream:
+            text = stream.read(MAX_PART_BYTES + 1).decode("utf-8", "replace")
+        for match in _VML_WORDS.finditer(_VML_PLACE.sub("", text)):
+            self.inv.metadata("workbook_part", shown_string(unescape(next(filter(None, match.groups()), ""))).strip())
 
     def comments_and_rest(self) -> None:
         pictures = []
@@ -341,6 +432,9 @@ class _Workbook:
                 continue
             if name.startswith(tuple(prefix for prefix, _ in _BLOCKED)):
                 continue                                # already listed as unsupported
+            if name.endswith(".vml") and name.startswith("xl/drawings/"):
+                self.drawn_boxes(info)
+                continue
             if not name.endswith(".xml"):
                 self.inv.block(UNKNOWN_PART)
                 continue
@@ -350,7 +444,7 @@ class _Workbook:
             if name.startswith("docprops/"):
                 for e in root.iter():
                     field = _local(e.tag).lower()
-                    if e.text and e.text.strip():
+                    if e.text and e.text.strip() and _local(e.tag) not in APP_NO_TEXT:
                         self.inv.metadata(field, e.text.strip(), _PEOPLE.get(field))
             elif name.startswith(("xl/comments", "xl/threadedcomments/")):
                 for e in root.iter():
@@ -367,6 +461,8 @@ class _Workbook:
                     if e.get("userId", "").strip():     # the commenter's sign-in name or e-mail address
                         self.inv.metadata("comment_account", e.get("userId").strip(), "USERNAME")
             else:                                       # drawings, charts, tables, pivot caches, links
+                if name.startswith("xl/charts/chart"):
+                    self.inv.warn(CHARTS_NOT_INCLUDED)
                 for piece in _texts(root, attributes=name.startswith(("xl/pivotcache/", "xl/externallinks/"))):
                     self.inv.metadata("workbook_part", piece)
                 if name.startswith("xl/drawings/"):

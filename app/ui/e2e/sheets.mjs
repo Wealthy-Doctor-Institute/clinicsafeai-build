@@ -21,7 +21,7 @@ def sheet(rows):
     letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     return _xl_sheet([(n, [_xl_cell(f"{letters[c]}{n}", text) for c, text in enumerate(cells)], False) for n, cells in enumerate(rows, 1)])
 head = ["patient_name", "dob", "visit_status"] + [f"measure_{i}" for i in range(1, 9)]
-claims = [head] + [[names[i % 5], f"19{50 + i % 40}-03-{10 + i % 18}", "Completed"] + [str(100 + i + k) for k in range(8)] for i in range(300)]
+claims = [head] + [[names[i % 5], f"19{50 + i % 40}-03-{10 + i % 18}", "Completed"] + [f"{(i * 7 + k * 3) % 40 / 10:.1f}" for k in range(7)] + ["40.6" if i > 297 else "2.5"] for i in range(300)]
 notes = [["note"], ["Seen with grace today."], ["Resubmitted."], [f"Called about {names[0]}."]]
 more = [(f"Month {n}", sheet([["patient_name", "amount"], [names[n % 5], str(n)]]), False) for n in range(1, 9)]
 open(sys.argv[1], "wb").write(build_xlsx([("Claims 2026", sheet(claims), False), ("Denials", sheet(notes), False)] + more))`, file], { cwd: root });
@@ -108,9 +108,11 @@ try {
   await page.keyboard.press("Control+f");
   await page.getByLabel("Find in this file").fill("about nora");
   await page.locator(".find").getByText("1 of 1").waitFor();
+  for (let i = 0; i < 100 && !(await front()).startsWith("Denials"); i++) await page.waitForTimeout(50);   // the count shows a moment before the sheet
   assert.match(await front(), /^Denials/, "the place found is on another sheet");
   await page.locator("td.found").first().waitFor();
-  await page.getByLabel("Find in this file").fill("406");                      // near the end of the sheet
+  await page.getByLabel("Find in this file").fill("40.6");                     // near the end of the sheet
+  for (let i = 0; i < 100 && await front() !== "Claims 2026"; i++) await page.waitForTimeout(50);   // the search before had "1 of 1" too
   await page.locator(".find").getByText(/^1 of \d+$/).waitFor();
   assert.equal(await front(), "Claims 2026");
   await page.keyboard.press("Shift+Enter");                                      // back from the first is the last

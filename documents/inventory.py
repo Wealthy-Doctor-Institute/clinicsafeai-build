@@ -12,6 +12,8 @@ import hashlib
 
 from contracts import CATEGORIES, CanonicalDocument, ContentUnit, Locator, Page
 
+from ._text import same_breaks
+
 # Descriptions never quote file content or part names taken from the file.
 UNREADABLE_FILE = "This file could not be opened. It may be damaged or password-protected."
 UNREADABLE_ENCODING = "The text in this file could not be read (unknown character encoding)."
@@ -35,11 +37,11 @@ class Inventory:
             char_boxes: tuple | None = None) -> None:
         """Add one unit. `category` marks a unit whose whole text is one known identifier (a CSV
         cell in a known column, an author name in file properties). `char_boxes`: one box per
-        character, for units on a page (contract 0.3.0)."""
+        character, for units on a page (contract 0.3.0). Every line break is a "\\n", whatever the file has (D-65)."""
         if category is not None and category not in CATEGORIES:
             raise ValueError(f"unknown category {category!r}")
         hidden = hidden or locator.kind == "metadata"
-        self.units.append(ContentUnit(f"u{len(self.units):06d}", text, locator, hidden, category, char_boxes))
+        self.units.append(ContentUnit(f"u{len(self.units):06d}", same_breaks(text), locator, hidden, category, char_boxes))
 
     def metadata(self, field: str, text: str, category: str | None = None) -> None:
         if text and text.strip():
@@ -87,6 +89,10 @@ IMAGES_NOT_INCLUDED = ("This file contains pictures that could not be read. They
                        "included in the download.")
 PICTURE_WORDS_UNCLEAR = ("Some words in the pictures of this file could not be read clearly. They are left out of "
                          "the download.")
+CHARTS_NOT_INCLUDED = ("This file contains charts. They are not included in the download. Their words are listed under "
+                       "Hidden content.")
+RESULTS_NOT_SAVED = ("Some cells of this file have a formula but no saved result, so they are empty here and in the "
+                     "download. Open the file in Excel, save it, then add it again.")
 NEEDS_OCR = ("This picture needs the text recognition component, which is not installed on this computer, "
              "to be read.")
 

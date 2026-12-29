@@ -112,7 +112,7 @@ class MarkdownWriter:
 
 
 # A spreadsheet runs a cell that starts with one of these as a formula when it opens a CSV file.
-_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
 _PLAIN_NUMBER = re.compile(r"[-+]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?|[-+]?\$?\.\d+%?")
 
 
@@ -230,6 +230,8 @@ class XlsxWriter:
             if unit.unit_id not in result.redacted_units:
                 raise ValueError("a unit has no redacted text")       # fail closed
             sheets.setdefault(loc.table, {}).setdefault(loc.row, {})[loc.col] = result.redacted_units[unit.unit_id]
+        from .xlsx_adapter import stored_string
+
         order = sorted(sheets) or [0]
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as package:
@@ -265,7 +267,7 @@ class XlsxWriter:
                             out_cells.append(f'<c r="{ref}"><v>{text}</v></c>')
                         elif text:
                             out_cells.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">'
-                                             f'{escape(text)}</t></is></c>')
+                                             f'{escape(stored_string(text))}</t></is></c>')
                     rows.append(f'<row r="{r + 1}">{"".join(out_cells)}</row>')
                 put(f"xl/worksheets/sheet{i + 1}.xml", f'<worksheet xmlns="{_MAIN}"><sheetData>{"".join(rows)}'
                     '</sheetData></worksheet>')

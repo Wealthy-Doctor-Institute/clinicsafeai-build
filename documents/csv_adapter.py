@@ -9,10 +9,10 @@ import io
 import re
 
 from contracts import CanonicalDocument, Locator
-from contracts.tables import column_categories
+from contracts.tables import column_categories, label_columns
 from contracts.tables import header_category as _header_category
 
-from ._text import decode
+from ._text import decode, plain_breaks
 from .inventory import BINARY_CONTENT, UNREADABLE_ENCODING, Inventory
 
 # Normalized header (letters and digits only, lower case) -> category.
@@ -30,10 +30,17 @@ def header_category(header: str) -> str | None:
 
 
 def _delimiter(text: str) -> str:
-    """The separator used most often in the first line, outside quotation marks; comma by default."""
-    first = re.sub(r'"[^"]*"', "", text.split("\n", 1)[0])
-    best = max(_DELIMITERS, key=first.count)
-    return best if first.count(best) > first.count(",") else ","
+    """The separator used most often in the first line, outside quotation marks; comma by default. When the first line
+    has none but commas, it can be a title: another separator that every line below it has equally often is the one."""
+    lines = [line for line in re.split(r"[\r\n]+", re.sub(r'"[^"]*"', "", text[:65536])) if line.strip()][:21] or [""]
+    if len(text) > 65536 and len(lines) > 2:
+        lines = lines[:-1]                              # perhaps cut short
+    best = max(_DELIMITERS, key=lines[0].count)
+    if lines[0].count(best) > lines[0].count(","):
+        return best
+    below = lines[1:]
+    even = [d for d in _DELIMITERS if len(below) > 1 and below[0].count(d) and len({line.count(d) for line in below}) == 1]
+    return max(even, key=below[0].count) if even and "," not in even else ","
 
 
 class CsvAdapter:
@@ -57,7 +64,7 @@ class CsvAdapter:
                 if cells > MAX_CELLS:
                     inv.block(TOO_MANY_CELLS)
                     return inv.document()
-                rows.append(row)
+                rows.append([plain_breaks(cell) for cell in row])
         except csv.Error:
             inv.block("The rows and columns of this file could not be read.")
             return inv.document()
@@ -66,6 +73,8 @@ class CsvAdapter:
         width = max((len(row) for row in rows), default=0)
         found = column_categories(rows[0], {c: [row[c] for row in rows[1:] if c < len(row)] for c in range(width)}) \
             if rows else {}
+        if label_columns({r: dict(enumerate(row)) for r, row in enumerate(rows)}):
+            found = {}                                      # labels down the side: each row has its own
         categories = [found.get(c) for c in range(len(rows[0]))] if rows else []
         for r, row in enumerate(rows):
             for c, cell in enumerate(row):

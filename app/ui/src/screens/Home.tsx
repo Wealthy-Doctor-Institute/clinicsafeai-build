@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
 
 import { api, ApiError } from "../api.ts";
-import { FileIcon, Icon } from "../components/Icon.tsx";
+import { noAnswer, useClinic } from "../clinic.ts";
+import { FileIcon } from "../components/Icon.tsx";
 import { LastFiles } from "../components/LastFiles.tsx";
-import { Spectrum } from "../components/Spectrum.tsx";
+import { Found } from "../components/Spectrum.tsx";
 import { Spinner } from "../components/Spinner.tsx";
 import { Steps } from "../components/Steps.tsx";
 import { type Key, useT } from "../i18n.ts";
@@ -16,6 +17,7 @@ export interface OpenFile {
   fileName: string; // shown on this computer only, never sent anywhere else
   addedAt: Date;
   pasted?: boolean; // pasted text: its label is worded where it is shown, in that screen's language (QA-033)
+  silent?: string; // its check was asked about and nothing answered: said until something does
   refused?: string; // checked in the background and not opened: the reason, in plain words (contract 0.8.0)
 }
 
@@ -57,6 +59,7 @@ export function Home({ files, onOpened, onSelect, onDismiss, onRestore, onHistor
   const [added, setAdded] = useState(0);
   const [left, setLeft] = useState(0);          // files over the limit that were not added
   const [checking, setChecking] = useState<"file" | "paste">("file");   // what is on its way to the engine
+  const clinic = useClinic();
   const history = useHistory(files);
   const before = history.filter((r) => !files.some((f) => f.job.task_id === r.task_id)).slice(0, LAST);
 
@@ -77,7 +80,7 @@ export function Home({ files, onOpened, onSelect, onDismiss, onRestore, onHistor
         } catch (e) {
           const why = e instanceof ApiError ? e.message : t("new.error");
           setErrors((all) => [...all, list.length > 1 ? `${file.name}: ${why}` : why]);
-          if (e instanceof ApiError && (e.code === "offline" || e.code === "vault_locked")) break;   // no other file can be added now
+          if (e instanceof ApiError && (noAnswer(e.code) || e.code === "vault_locked")) break;   // no other file can be added now
         }
       }
       if (list.length > 1) setAdded(count);
@@ -128,7 +131,7 @@ export function Home({ files, onOpened, onSelect, onDismiss, onRestore, onHistor
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false); }}>
       <header className="lead">
         <h1>{t("new.title")}</h1>
-        <p>{t("new.lead")}</p>
+        <p>{t(clinic ? "new.lead.clinic" : "new.lead")}</p>
       </header>
       {(errors.length > 0 || left > 0 || added > 1) && (
         <div className="notes">
@@ -141,11 +144,10 @@ export function Home({ files, onOpened, onSelect, onDismiss, onRestore, onHistor
         <section className="drop" aria-label={t("new.tab.file")}>
           {busy && checking === "file" ? <p className="big" role="status"><Spinner />{t("new.checking")}</p> : (
             <>
-              <Icon name="upload" size={30} />
               <p className="big">{t("new.drop")}</p>
               <button className="primary" disabled={busy} onClick={() => input.current?.click()}>{t("new.choose")}</button>
               <ul className="kinds">
-                {KINDS.map((k) => <li key={k}><FileIcon source={k} size={20} />{t(`source.${k}` as Key)}</li>)}
+                {KINDS.map((k) => <li key={k}><FileIcon source={k} />{t(`source.${k}` as Key)}</li>)}
               </ul>
             </>
           )}
@@ -183,12 +185,12 @@ function FileRow({ file, found, onOpen, onRemove }: {
   file: OpenFile; found?: HistoryRecord; onOpen: (jobId: string) => void; onRemove: (jobId: string) => void;
 }) {
   const { t, language } = useT();
-  const { job, refused } = file;
+  const { job, refused, silent } = file;
   const name = file.pasted ? t("new.pasted") : file.fileName;
   if (refused) {
     return (
       <li className="item refused">
-        <FileIcon source={job.source_type} size={20} />
+        <FileIcon source={job.source_type} />
         <strong className="file">{name}</strong>
         <span className="why">{refused}</span>
         <button className="quiet" aria-label={`${t("new.queue.dismiss")}: ${name}`} onClick={() => onRemove(job.job_id)}>{t("new.queue.dismiss")}</button>
@@ -201,17 +203,15 @@ function FileRow({ file, found, onOpen, onRemove }: {
   return (
     <li>
       <button className="item" onClick={() => onOpen(job.job_id)}>
-        <FileIcon source={job.source_type} size={20} />
+        <FileIcon source={job.source_type} />
         <strong className="file">{name}</strong>
-        <span className="found">
-          {working ? <span className="bar"><span style={{ width: `${share}%` }} /></span>
-            : found && found.entities > 0 && <><Spectrum counts={familyCounts(found.by_category)} /><span className="figures">{found.entities.toLocaleString(language)}</span></>}
-        </span>
         {working
           ? <span className="badge busy">{progress?.queued ? t("new.queue.waiting") : progress?.total ? t("new.queue.checking", { n: share }) : t("new.queue.reading")}</span>
           : <span className={`badge ${job.state === "BLOCKED" ? "stop" : job.gate === "PASS" ? "ok" : "warn"}`}>{t(stateKey(job.state, job.gate))}</span>}
+        <span className="found">
+          {working && silent ? <span className="why">{silent}</span> : working ? <span className="bar"><span style={{ width: `${share}%` }} /></span> : found && <Found n={found.entities} counts={familyCounts(found.by_category)} />}
+        </span>
         <time className="muted figures">{file.addedAt.toLocaleTimeString(language, { hour: "numeric", minute: "2-digit" })}</time>
-        <Icon name="right" />
       </button>
     </li>
   );

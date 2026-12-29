@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 
 from PIL import Image
 
@@ -50,8 +51,11 @@ def _cascade(name: str):
     import cv2
 
     if name not in _CASCADES:
-        cascade = cv2.CascadeClassifier(cv2.data.haarcascades + name)
-        if cascade.empty():
+        # Read here and handed over as text: on Windows OpenCV itself opens no file under a folder such as C:\Users\José.
+        text = Path(cv2.data.haarcascades, name).read_text(encoding="utf-8")
+        cascade = cv2.CascadeClassifier()
+        kept = cv2.FileStorage(text, cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+        if not cascade.read(kept.getFirstTopLevelNode()) or cascade.empty():
             raise RuntimeError("the face detector could not be loaded")
         _CASCADES[name] = cascade
     return _CASCADES[name]

@@ -36,6 +36,7 @@ from contracts import Box, CanonicalDocument, CoveredArea, DocumentResult
 from . import ocr, pages
 from ._page_work import page_work
 from ._side_by_side import side_by_side
+from .form_values import TYPED
 
 OUTPUT_DPI = 200                  # QA-013: at 150 a code in small type was read back wrongly too often
 PREVIEW_DPI = 110
@@ -123,10 +124,37 @@ def item_boxes(doc: CanonicalDocument, result: DocumentResult) -> list[tuple[str
     return out
 
 
+def _draw_typed(picture: Image.Image, scale: float, doc: CanonicalDocument, number: int) -> None:
+    """What was typed into the form of a page, letter by letter in the boxes it was given: what covers an item covers
+    all of it (documents/form_values.py)."""
+    draw = ImageDraw.Draw(picture)
+    for unit in doc.units:
+        if unit.hidden or not unit.char_boxes or unit.locator.page != number or unit.locator.field != TYPED:
+            continue
+        for ch, box in zip(unit.text, unit.char_boxes):
+            if box is not None:
+                height = (box[3] - box[1]) * scale
+                draw.text((box[0] * scale, box[1] * scale + 0.8 * height), ch, fill=(0, 0, 0), font=_font(max(4, round(height / 1.16))),
+                          anchor="ls")
+
+
+def draw_tick(draw: ImageDraw.ImageDraw, scale: float, box: Box) -> None:
+    """A cross in the box of a form that is ticked (D-65)."""
+    x0, top, x1, bottom = box
+    side = 0.55 * min(x1 - x0, bottom - top) * scale / 2
+    x, y = (x0 + x1) / 2 * scale, (top + bottom) / 2 * scale
+    for dx in (-side, side):
+        draw.line((x - dx, y - side, x + dx, y + side), fill=(0, 0, 0), width=max(1, round(side / 3)))
+
+
 def _page_picture(source: bytes, doc: CanonicalDocument, number: int, dpi: float, side: int) -> tuple[Image.Image, float]:
     """The original page and the scale from page units to its pixels."""
     if doc.source_type == "pdf":
-        return pages.render_pdf_page(source, number, dpi), dpi / 72.0
+        picture, scale = pages.render_pdf_page(source, number, dpi), dpi / 72.0
+        _draw_typed(picture, scale, doc, number)
+        for box in next((p.ticks for p in doc.pages if p.number == number), ()):
+            draw_tick(ImageDraw.Draw(picture), scale, box)
+        return picture, scale
     frame = pages.picture_frame(source, number)
     scale = min(1.0, side / max(frame.width, frame.height))
     if scale < 1.0:
@@ -224,6 +252,8 @@ def _paint(picture: Image.Image, scale: float, doc: CanonicalDocument, result: D
             if _inside(box, area):
                 spot = _px(box, scale, 1.0)
                 picture.paste(original.crop(spot), spot[:2])
+    for box in page.ticks if page else ():             # once more: a scanned form was painted over with the rest of its picture
+        draw_tick(draw, scale, box)
     for _kind, box in page.marks if page else ():      # faces and codes, whatever was read in them (D-47)
         draw.rectangle(_px(box, scale, 2.0), fill=BLANK)
     for f, unit, i, box in _item_boxes(doc, result, number, scale):

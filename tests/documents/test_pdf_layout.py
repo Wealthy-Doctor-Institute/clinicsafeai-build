@@ -87,7 +87,7 @@ def test_d45_the_download_carries_nothing_from_the_source_but_its_look():
     assert fonts and fonts <= {"Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
                                "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
                                "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"}
-    assert "5519027" not in layer(out)                                     # a form field is not written
+    assert "5519027" not in layer(out) and layer(out).count("[MRN-") == 2        # what was typed into the form is there (D-65)
 
 
 def test_d45_words_stay_where_they_were_on_the_page():

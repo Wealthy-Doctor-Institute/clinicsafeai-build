@@ -53,8 +53,8 @@ def check_models(folder: Path) -> None:
 def find_iscc(given: str | None) -> str:
     candidates = [given] if given else []
     candidates += [shutil.which("ISCC") or "", shutil.which("iscc") or "",
-                   str(Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Inno Setup 6" / "ISCC.exe"),
-                   str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Inno Setup 6" / "ISCC.exe")]
+                   *(str(found) for name, usual in (("ProgramFiles(x86)", r"C:\Program Files (x86)"), ("ProgramFiles", r"C:\Program Files"))
+                     for found in sorted(Path(os.environ.get(name, usual)).glob("Inno Setup */ISCC.exe")))]          # 6 comes before a later one
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
             return candidate

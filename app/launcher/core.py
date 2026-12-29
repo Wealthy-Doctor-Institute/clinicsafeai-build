@@ -31,6 +31,7 @@ from pathlib import Path
 
 from app.engine import launch
 from app.engine.desktop import Desktop, StartError, build, dev_switch
+from app.launcher.server_setup import ServerSetup
 from app.launcher.single import SingleInstance
 
 APP_NAME = "ClinicSafeAI"
@@ -117,7 +118,7 @@ def prepare(rules_only: bool = False, status=lambda message: None, wait: bool = 
     models = find_models()
     if models is not None:
         os.environ["DEID_MODELS_DIR"] = str(models)
-    return build(ui=True, rules_only=rules_only, status=status, wait=wait)
+    return build(ui=True, rules_only=rules_only, status=status, wait=wait, server_setup=ServerSetup())
 
 
 def _until_closed(pipe) -> None:
@@ -263,6 +264,12 @@ def _arguments(argv=None) -> argparse.Namespace:
     # The app window starts the engine as a second copy of the app (app/launcher/engine_process.py,
     # D-40): status and the start-up line go to the window through standard output.
     parser.add_argument("--engine-child", action="store_true", help=argparse.SUPPRESS)
+    # The clinic's server on this computer (app/launcher/clinic_server.py, D-62; docs/install/SERVER.md).
+    parser.add_argument("--clinic-server", choices=["install", "remove", "recover", "start-again", "code", "run"],
+                        help="make this computer the clinic's server, undo that, or put a moved server's key back")
+    # The app's own screen started the set-up (app/launcher/server_setup.py, D-65): each step goes to FILE, no window opens.
+    parser.add_argument("--answer", metavar="FILE", help=argparse.SUPPRESS)
+    parser.add_argument("--yes", action="store_true", help="with --clinic-server install or start-again: do not ask first")
     parser.add_argument("--rules-only", action="store_true",
                         help="development only, with DEID_DEV_UNVERIFIED_MODELS=1: rules without the models")
     return parser.parse_args(argv)
@@ -271,6 +278,8 @@ def _arguments(argv=None) -> argparse.Namespace:
 def main(argv=None) -> int:
     quiet_streams()
     args = _arguments(argv)
+    if args.clinic_server:
+        return run_clinic_server(args)
     if args.self_test_window:
         from app.launcher import native
         report = _Both(args.report)
@@ -311,6 +320,26 @@ def main(argv=None) -> int:
     # Developers only: --browser (or CLINICSAFEAI_BROWSER=1) serves the screen to a web browser.
     from app.launcher.window import run_window
     return run_window(rules_only=args.rules_only, open_browser=not args.no_browser, close_after=args.close_after)
+
+
+def run_clinic_server(args) -> int:
+    from app.launcher import clinic_server
+    from app.launcher.server_setup import Answer
+
+    if args.clinic_server == "run":
+        models = find_models()
+        if models is not None:
+            os.environ["DEID_MODELS_DIR"] = str(models)
+        return clinic_server.serve(args.rules_only)
+    report = _Both(args.report or args.answer and os.devnull) if args.report or args.answer else None
+    answer = Answer(Path(args.answer) if args.answer else None)
+    if args.clinic_server == "install":
+        return clinic_server.install(app_dir(), args.yes, report, answer)
+    if args.clinic_server == "code":
+        return clinic_server.show_code(report, answer)
+    if args.clinic_server == "start-again":
+        return clinic_server.start_again(app_dir(), args.yes, report)
+    return clinic_server.remove(report) if args.clinic_server == "remove" else clinic_server.recover(app_dir(), report)
 
 
 _ALREADY_OPEN = ("ClinicSafeAI is already open, or is still starting or closing. Look for its window among your open "

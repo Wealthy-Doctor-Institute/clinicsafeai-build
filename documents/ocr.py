@@ -90,8 +90,15 @@ def _command(program: Path) -> list[str]:
     command = [str(program), "stdin", "stdout", "-l", LANGUAGE, "--psm", "3"]
     data = program.parent / "tessdata"
     if data.is_dir():
-        command += ["--tessdata-dir", str(data)]
+        # Windows: from the program's own folder (`_folder`). Its arguments reach Tesseract in the letters of one language
+        # only, so the name of a folder such as C:\Users\王 would be lost on the way.
+        command += ["--tessdata-dir", data.name if _folder(program) else str(data)]
     return command + ["tsv"]
+
+
+def _folder(program: Path) -> str | None:
+    """The folder Tesseract is started in: on Windows its own, elsewhere this process's."""
+    return str(program.parent.absolute()) if sys.platform == "win32" else None
 
 
 def read_words(picture: Image.Image) -> list[Word]:
@@ -99,6 +106,7 @@ def read_words(picture: Image.Image) -> list[Word]:
     program = tesseract_program()
     if program is None:
         raise OcrUnavailable("tesseract_missing")
+    program = program.absolute()
     buffer = io.BytesIO()
     picture.convert("L").save(buffer, format="PNG", compress_level=1)      # the same pixels, packed less tightly but sooner
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)     # no console window on Windows
@@ -106,7 +114,7 @@ def read_words(picture: Image.Image) -> list[Word]:
     env["OMP_THREAD_LIMIT"] = "1"
     try:
         done = subprocess.run(_command(program), input=buffer.getvalue(), capture_output=True,
-                              timeout=TIMEOUT_SECONDS, env=env, creationflags=flags, check=False)
+                              timeout=TIMEOUT_SECONDS, env=env, creationflags=flags, check=False, cwd=_folder(program))
     except subprocess.TimeoutExpired:
         raise OcrUnavailable("timeout") from None
     except OSError:

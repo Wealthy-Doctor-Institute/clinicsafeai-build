@@ -89,29 +89,42 @@ class VaultVersionError(VaultKeyError):
     the recovery passphrase is wrong, and the newest version of the app is what opens it."""
 
 
+class VaultOutOfReach(Exception):
+    """The file cannot be read or written at this moment: the disk is full, or another program holds the file. That says
+    nothing about the key (D-52). The database's own error is the cause."""
+
+    @property
+    def disk_full(self) -> bool:
+        return "disk is full" in str(self.__cause__)
+
+
 def _stamp(now: datetime | None) -> str:
     return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
 MAX_RETENTION_DAYS = 3650          # ten years: a mistyped 99999 is refused, not stored (QA-033)
+NEVER = "9999-12-31T23:59:59+00:00"
 
 
-def _check_retention(days) -> int:
-    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_RETENTION_DAYS:
-        raise ValueError(f"the retention period must be a whole number of days, from 1 to {MAX_RETENTION_DAYS}")
+def _check_retention(days, least: int = 1) -> int:
+    if isinstance(days, bool) or not isinstance(days, int) or not least <= days <= MAX_RETENTION_DAYS:
+        raise ValueError(f"the retention period must be a whole number of days, from {least} to {MAX_RETENTION_DAYS}")
     return days
 
 
 class SqlCipherVault:
     """Implements contracts.TokenVault, and stores originals and decisions."""
 
+    LEAST_DAYS = 1                # the clinic's vault takes 0 as well: nothing goes by its age (D-69)
+
     def __init__(self, path: Path, key: bytes, create: bool) -> None:
         if not isinstance(key, bytes) or len(key) != KEY_BYTES:
             raise ValueError("the vault key must be 32 bytes")
         self._lock = threading.RLock()
         self._depth = 0
-        self._db = sqlcipher.connect(str(path), check_same_thread=False, isolation_level=None)
+        self._db = None
         try:
+            self._db = sqlcipher.connect(str(path), check_same_thread=False, isolation_level=None)
             self._db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")       # raw key: no passphrase derivation
             self._db.execute("PRAGMA cipher_memory_security = ON")
             self._db.execute("PRAGMA temp_store = MEMORY")              # no temporary files (invariant 4)
@@ -125,9 +138,11 @@ class SqlCipherVault:
                 with self.batch():
                     self._upgrade(int(version))
                 version = self._meta("schema_version")
+        except sqlcipher.OperationalError as exc:
+            self.close()
+            raise VaultOutOfReach("the vault cannot be read or written now") from exc
         except sqlcipher.DatabaseError:
-            self._db.close()
-            self._db = None
+            self.close()
             raise VaultKeyError("this key does not open the vault") from None
         if version != str(SCHEMA_VERSION):
             self.close()
@@ -168,7 +183,7 @@ class SqlCipherVault:
     @classmethod
     def create(cls, path, key: bytes, retention_days: int) -> "SqlCipherVault":
         path = Path(path)
-        days = _check_retention(retention_days)
+        days = _check_retention(retention_days, cls.LEAST_DAYS)
         if not isinstance(key, bytes) or len(key) != KEY_BYTES:
             raise ValueError("the vault key must be 32 bytes")
         if path.exists():
@@ -235,6 +250,19 @@ class SqlCipherVault:
         self._db.execute("INSERT INTO meta (name, value) VALUES (?, ?) "
                          "ON CONFLICT (name) DO UPDATE SET value = excluded.value", (name, value))
 
+    def _when(self, now: datetime | None) -> datetime:
+        """
+        The time an entry is dated with: now, and never before the last purge. A computer whose clock fell back (an empty
+        battery on its mainboard) would date codes years ago, and the first purge with the clock put right would delete them.
+
+        Args:
+            now (datetime | None): For tests: taken as it is.
+        """
+        if now is not None:
+            return now
+        now, last = datetime.now(timezone.utc), self._meta("last_purge")
+        return max(now, datetime.fromisoformat(last)) if last else now
+
     def setting(self, name: str) -> int:
         if name not in _SETTINGS:
             raise ValueError("unknown setting")
@@ -280,7 +308,7 @@ class SqlCipherVault:
         """
         with self.batch() as db:
             db.execute("DELETE FROM remembered WHERE source = 'settings'")
-            self._put_settings(lists.get("always", []), lists.get("never", []), _stamp(None))
+            self._put_settings(lists.get("always", []), lists.get("never", []), _stamp(self._when(None)))
             if "remembered" in lists:
                 keep = {(list_key(e["text"]), e.get("category") or "", e["action"]) for e in lists["remembered"]}
                 for key in db.execute("SELECT norm_key, category, action FROM remembered "
@@ -314,8 +342,9 @@ class SqlCipherVault:
         """
         if action not in _ACTIONS or (action == "replace") != bool(category):
             raise ValueError("an entry is replace with a type, or keep without one")
-        stamp, key = _stamp(now), list_key(text)
+        key = list_key(text)
         with self.batch() as db:
+            stamp = _stamp(self._when(now))
             db.execute("DELETE FROM remembered WHERE norm_key = ? AND action != ?", (key, action))
             db.execute("INSERT INTO remembered (norm_key, category, written, action, source, doc_id, created_at, "
                        "last_used_at) VALUES (?, ?, ?, ?, 'review', ?, ?, ?) ON CONFLICT DO UPDATE SET "
@@ -344,8 +373,8 @@ class SqlCipherVault:
             entries (Iterable[tuple[str, str]]): (lower-case text, action) of each entry a file used.
             now (datetime | None): For tests.
         """
-        stamp = _stamp(now)
         with self.batch() as db:
+            stamp = _stamp(self._when(now))
             for key, action in entries:
                 db.execute("UPDATE remembered SET last_used_at = max(last_used_at, ?) WHERE norm_key = ? AND action = ?",
                            (stamp, list_key(key), action))
@@ -357,12 +386,20 @@ class SqlCipherVault:
             return int(self._meta("retention_days"))
 
     def set_retention_days(self, days: int) -> None:
-        days = _check_retention(days)
+        days = _check_retention(days, self.LEAST_DAYS)
         with self.batch() as db:
             self._set_meta("retention_days", str(days))
             for doc_id, created in db.execute("SELECT doc_id, created_at FROM documents").fetchall():
-                expires = datetime.fromisoformat(created) + timedelta(days=days)
-                db.execute("UPDATE documents SET expires_at = ? WHERE doc_id = ?", (_stamp(expires), doc_id))
+                db.execute("UPDATE documents SET expires_at = ? WHERE doc_id = ?", (self._expiry(datetime.fromisoformat(created)), doc_id))
+
+    def _expiry(self, created: datetime) -> str:
+        days = int(self._meta("retention_days"))
+        return _stamp(created + timedelta(days=days)) if days else NEVER
+
+    def _cutoff(self, moment: datetime) -> str:
+        """The stamp up to which entries have passed the period; "" is before every one: nothing goes by its age."""
+        days = int(self._meta("retention_days"))
+        return _stamp(moment - timedelta(days=days)) if days else ""
 
     def last_purge(self) -> datetime | None:
         with self.batch():
@@ -458,9 +495,9 @@ class SqlCipherVault:
         norm = normalize_value(category, value)
         if not norm:
             raise ValueError("cannot issue a token for an empty value")
-        stamp = _stamp(now)
         name = category in NAME_TYPES
         with self.batch() as db:
+            stamp = _stamp(self._when(now))
             row = db.execute("SELECT token, person_id FROM tokens WHERE category = ? AND norm_key = ?",
                              (category, norm)).fetchone()
             # A person's oldest token for the role, whatever the spelling: a vault from before 1.5.0
@@ -487,8 +524,8 @@ class SqlCipherVault:
             return token
 
     def restore(self, text: str, now: datetime | None = None) -> tuple[str, int, list[str]]:
-        stamp = _stamp(now)
         with self.batch() as db:
+            stamp = _stamp(self._when(now))
             # The document these codes come from: the one that holds most of them, the latest on a
             # tie. Its spelling of each value is the one given back (QA-021).
             found = tokens_in(text)
@@ -498,6 +535,7 @@ class SqlCipherVault:
                 rows += db.execute("SELECT token, doc_id, value, used_at, rowid FROM token_documents WHERE token IN "
                                    f"({','.join('?' * len(part))})", part).fetchall()
             seen: dict[str, list] = {}
+            rows = [row for row in rows if row[2] is not None]          # a file that says nothing of its spelling gives none
             for _, doc_id, _, used_at, rowid in rows:
                 entry = seen.setdefault(doc_id, [0, "", 0])
                 entry[0] += 1
@@ -505,8 +543,6 @@ class SqlCipherVault:
             source = max(seen, key=lambda d: tuple(seen[d])) if seen else None
             written: dict[str, tuple] = {}
             for token, doc_id, value, used_at, rowid in rows:
-                if value is None:
-                    continue
                 rank = (doc_id == source, used_at or "", rowid)
                 if token not in written or rank > written[token][0]:
                     written[token] = (rank, value)
@@ -520,6 +556,22 @@ class SqlCipherVault:
 
             return restore_codes(text, value_of)
 
+    def codes(self) -> list[dict]:
+        """
+        Every code with what it stands for, for the clinic's server to take over (D-65). Real names: this list only
+        ever goes from one vault into another one.
+
+        Returns:
+            list[dict]: code, value, used (when last), files ([[document, how the value is written there, when]]).
+        """
+        with self.batch() as db:
+            files: dict[str, list] = {}
+            for token, doc_id, value, used_at in db.execute(
+                    "SELECT token, doc_id, value, used_at FROM token_documents ORDER BY rowid"):
+                files.setdefault(token, []).append([doc_id, value, used_at])
+            return [{"code": token, "value": value, "used": used, "files": files.get(token, [])} for token, value, used
+                    in db.execute("SELECT token, value, last_used_at FROM tokens ORDER BY created_at, rowid")]
+
     # -- originals and decisions --------------------------------------------------------------
     def store_document(self, doc_id: str, sha256: str, source_type: str, original: bytes,
                        now: datetime | None = None) -> None:
@@ -529,13 +581,12 @@ class SqlCipherVault:
             raise ValueError("sha256 must be 64 lowercase hex characters")
         if not isinstance(original, bytes) or not doc_id:
             raise ValueError("the original must be bytes and the document id must not be empty")
-        created = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         with self.batch() as db:
-            expires = created + timedelta(days=int(self._meta("retention_days")))
+            created = self._when(now).astimezone(timezone.utc)
             try:
                 db.execute("INSERT INTO documents (doc_id, sha256, source_type, original, created_at, expires_at) "
                            "VALUES (?, ?, ?, ?, ?, ?)",
-                           (doc_id, sha256, source_type, original, _stamp(created), _stamp(expires)))
+                           (doc_id, sha256, source_type, original, _stamp(created), self._expiry(created)))
             except sqlcipher.IntegrityError:
                 raise ValueError("this document id is already in the vault") from None
 
@@ -550,7 +601,7 @@ class SqlCipherVault:
             raise ValueError("unknown decision status")
         with self.batch() as db:
             db.execute("INSERT INTO decisions (doc_id, finding_id, status, reviewer, decided_at) VALUES (?, ?, ?, ?, ?)",
-                       (doc_id, finding_id, status, reviewer, _stamp(now)))
+                       (doc_id, finding_id, status, reviewer, _stamp(self._when(now))))
 
     # -- deletion -----------------------------------------------------------------------------
     @staticmethod
@@ -568,7 +619,7 @@ class SqlCipherVault:
         (R7.4). Returns counts only."""
         moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         with self.batch() as db:
-            cutoff = _stamp(moment - timedelta(days=int(self._meta("retention_days"))))
+            cutoff = self._cutoff(moment)
             expired = [r[0] for r in db.execute("SELECT doc_id FROM documents WHERE created_at <= ?", (cutoff,))]
             removed = self._delete_documents(db, expired)
             removed["decisions"] += db.execute("DELETE FROM decisions WHERE decided_at <= ?", (cutoff,)).rowcount
@@ -577,7 +628,24 @@ class SqlCipherVault:
             self._drop_orphan_persons(db)
             db.execute("DELETE FROM token_documents WHERE token NOT IN (SELECT token FROM tokens)")
             self._set_meta("last_purge", _stamp(moment))
+            db.execute("DELETE FROM meta WHERE name = 'clock_since'")
             return removed
+
+    def clock_holds(self, moment: datetime) -> bool:
+        """
+        Whether a clock that says a long time has passed has said so for a day. A computer that starts once with a wrong
+        year would otherwise delete every name for good (R7.4).
+
+        Args:
+            moment (datetime): What the clock says now.
+        """
+        with self.batch():
+            since = self._meta("clock_since")
+            if since and moment - datetime.fromisoformat(since) >= timedelta(days=1):
+                return True
+            if since is None or moment < datetime.fromisoformat(since):
+                self._set_meta("clock_since", _stamp(moment))
+            return False
 
     def delete_patient(self, token: str) -> dict[str, int]:
         """Delete one patient: the documents their token appears in, and every token that is then
@@ -590,7 +658,10 @@ class SqlCipherVault:
             if row is None:
                 return dict(_NONE)
             person = row[0]
-            doc_ids = [r[0] for r in db.execute("SELECT doc_id FROM token_documents WHERE token = ?", (token,))]
+            # Their files, under every patient code they have: a vault can hold more than one for a person (D-54, D-65).
+            doc_ids = [r[0] for r in db.execute(
+                "SELECT DISTINCT d.doc_id FROM token_documents d JOIN tokens t ON t.token = d.token WHERE t.token = ? OR "
+                "(t.person_id = ? AND t.category = 'PATIENT')", (token, person))]
             # every code of the person (D-54), and the codes of their files that no other file uses
             going = {token}
             if person is not None:
@@ -602,11 +673,16 @@ class SqlCipherVault:
             going.update(t for t in linked
                          if not db.execute("SELECT 1 FROM token_documents WHERE token = ?", (t,)).fetchone())
             self._forget_values(db, going)
-            for code in going:
-                db.execute("DELETE FROM token_documents WHERE token = ?", (code,))
-                removed["tokens"] += db.execute("DELETE FROM tokens WHERE token = ?", (code,)).rowcount
+            removed["tokens"] = self._delete_codes(db, going)
             self._drop_orphan_persons(db)
             return removed
+
+    @staticmethod
+    def _delete_codes(db, codes: set[str]) -> int:
+        """Deletes these codes from every file. Returns how many there were."""
+        for code in codes:
+            db.execute("DELETE FROM token_documents WHERE token = ?", (code,))
+        return sum(db.execute("DELETE FROM tokens WHERE token = ?", (code,)).rowcount for code in codes)
 
     @staticmethod
     def _forget_values(db, codes: set[str]) -> None:
@@ -655,6 +731,28 @@ def _recovery_path(path: Path) -> Path:
     return path.with_name(path.name + ".recovery")
 
 
+def write_recovery(path: Path, record: dict) -> None:
+    """
+    Writes the recovery file of a vault, whole or not at all, and on the disk before it has its name: after a power cut an
+    empty one would open nothing, and nobody would know until it is needed (R7.5).
+
+    Args:
+        path (Path): The vault.
+        record (dict): As `wrap_key` makes it.
+    """
+    target = _recovery_path(path)
+    waiting = target.with_name(target.name + ".new")
+    try:
+        with open(os.open(waiting, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as stream:
+            json.dump(record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(waiting, target)
+    except BaseException:
+        waiting.unlink(missing_ok=True)
+        raise
+
+
 def create_vault(path, key_store: KeyStore, pin: str, retention_days: int) -> tuple[SqlCipherVault, str]:
     """First-run setup. Returns the open vault and the recovery passphrase, which is shown once
     and stored nowhere (R7.5)."""
@@ -669,12 +767,7 @@ def create_vault(path, key_store: KeyStore, pin: str, retention_days: int) -> tu
     try:
         vault = SqlCipherVault.create(path, key, retention_days)
         passphrase = new_recovery_passphrase()
-        recovery = _recovery_path(path)
-        recovery.write_text(json.dumps(wrap_key(key, passphrase)), encoding="utf-8")
-        try:
-            os.chmod(recovery, 0o600)
-        except OSError:
-            pass
+        write_recovery(path, wrap_key(key, passphrase))
         keys.set_pin(pin)
     except BaseException:                       # leave nothing half set up
         if vault is not None:

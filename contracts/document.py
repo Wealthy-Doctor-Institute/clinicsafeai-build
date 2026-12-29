@@ -72,6 +72,9 @@ class Page:
     # "face", "barcode" or "qr". Each is painted over in every page download, whatever was read in
     # it; a code's content, when it can be read, is a hidden unit of the page (field "barcode").
     marks: tuple[tuple[str, Box], ...] = ()
+    # Contract 0.18.0 (D-65): the boxes and circles of a PDF form that are ticked. A form keeps its ticks
+    # apart from the page, so they are drawn again on the page pictures and in every page download.
+    ticks: tuple[Box, ...] = ()
 
 
 MARK_KINDS = ("face", "barcode", "qr")

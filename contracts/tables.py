@@ -76,6 +76,17 @@ CLINICAL_HEADERS = frozenset({
     "duration", "diagnosis", "diagnoses", "dx", "icd", "icd10", "icd10code", "cpt", "code", "procedure",
     "problem", "problems", "allergy", "allergies", "reaction", "severity", "vital", "vitals", "vitalsign",
     "finding", "findings", "specimen", "method", "scale", "side", "laterality", "notes", "comment", "comments",
+    # scores: joints, spine, lupus, skin, function; mood and memory; heart, brain, lungs, bone (D-66)
+    "das28", "das28crp", "das28esr", "das", "cdai", "sdai", "asdas", "basdai", "basfi", "sledai", "slicc", "bilag", "pasi", "haq",
+    "haqdi", "mhaq", "rapid3", "vas", "swollenjoints", "tenderjoints", "swollenjointcount", "tenderjointcount", "jointcount",
+    "phq2", "phq9", "gad7", "moca", "mmse", "gcs", "nihss", "nyha", "lvef", "ef", "fev1", "fvc", "dlco", "tscore", "zscore",
+    # laboratory values
+    "crp", "hscrp", "esr", "ccp", "anticcp", "hba1c", "a1c", "glucose", "creatinine", "egfr", "gfr", "bun", "wbc", "rbc", "hgb", "hb",
+    "hemoglobin", "haemoglobin", "hct", "hematocrit", "haematocrit", "plt", "platelets", "alt", "ast", "ggt", "albumin", "bilirubin",
+    "ldl", "hdl", "triglycerides", "cholesterol", "inr", "tsh", "psa", "ferritin", "sodium", "potassium", "calcium", "uricacid", "vitd",
+    "vitamind",
+    # what a visit cost
+    "copay", "coinsurance", "deductible", "balance", "charge", "charges", "amount", "paid", "totalpaid",
 })
 # Of those, the headers whose values are free text: checked as text, never skipped.
 FREE_TEXT_HEADERS = frozenset({"notes", "comment", "comments", "finding", "findings", "diagnosis", "diagnoses",
@@ -144,6 +155,9 @@ _ROLE_FILLER = frozenset({"by", "of", "the", "first", "second", "office", "resea
                           "family", "household"})
 # A part of a name on its own may label something else ("Last: 3/14", "Family: supportive").
 _LONE_NAME_PARTS = frozenset({"first", "last", "given", "family", "middle", "maiden", "full", "legal", "preferred"})
+# "Last visit", "First dose", "Preferred pharmacy": beside another word, and with none that says "name", they are no part of one.
+_SAYS_NAME = NAME_WORDS - _LONE_NAME_PARTS | {"maiden"}
+_BESIDE_NAME_PARTS = frozenset({"mi", "m", "i", "init", "initial", "suffix", "prefix", "title", "jr", "or", "and"})
 # Of those, the one that heads something else when nothing says "name" ("Legal: DUI 2019").
 _HEADINGS = frozenset({"legal"})
 _DOCTOR_ROLES = frozenset({"doctor", "physician", "provider", "pcp", "attending", "referring", "referred", "ordering",
@@ -277,6 +291,10 @@ def field_category(label: str) -> tuple[str | None, bool]:
         return ("MRN", True) if found & _PATIENT_ROLES else (None, False)
     named = bool(found & NAME_WORDS)
     role = _role_category(found, default=None)
+    if found & _LONE_NAME_PARTS and not found & _SAYS_NAME:
+        roles = _PERSON_ROLES | _DOCTOR_ROLES | _PATIENT_ROLES | _WEAK_PERSON_ROLES - {"contact"} | _ROLE_FILLER - {"contact"}
+        if any(word.isalpha() for word in found - NAME_WORDS - roles - _BESIDE_NAME_PARTS):
+            return role or "PATIENT", False                # a person only when the value reads as a name
     if found == {"subject"}:
         return None, False                                 # "Subject: refill question": a message, not a person
     if found <= {"patient", "client", "subject", "member", "resident"}:
@@ -433,10 +451,20 @@ _LABEL_BEFORE = re.compile(r"(?:^|\n|[\t|;]|\s{2})[ \t]*(?P<label>[^\W\d_][\w /&
                            r"(?:(?:Dr|Mr|Mrs|Ms|Miss|Mx)\.?[ \t]+)?$")
 
 
+_POWER = r"(?:[x×]?\s*10\s*[\^*]?\s*\d+\s*/?\s*)?"                              # "WBC 10^3/uL"
+_HEADER_UNIT = re.compile(rf"\s*(?:[\[(]\s*{_POWER}(?:[uµ]L|{_UNIT}){_PER}\s*[\])]|\s{_POWER}(?:[uµ]L|{_UNIT}){_PER})\s*$")
+
+
+def _clinical_key(text: str) -> str | None:
+    """The clinical header a text is, without its unit ("CRP (mg/L)", "Weight kg"), or None."""
+    keys = (normalize_header(text), normalize_header(_HEADER_UNIT.sub("", text or "")))
+    return next((key for key in keys if key in CLINICAL_HEADERS), None)
+
+
 def clinical_header(text: str) -> bool:
     """The header names clinical values whose measurements are not identifiers."""
-    key = normalize_header(text)
-    return key in CLINICAL_HEADERS and key not in FREE_TEXT_HEADERS
+    key = _clinical_key(text)
+    return key is not None and key not in FREE_TEXT_HEADERS
 
 
 def measure_like(text: str) -> bool:
@@ -445,7 +473,7 @@ def measure_like(text: str) -> bool:
     return bool(MEASURE.match(text or "")) and not re.search(r"\d{5,}", text)
 
 
-_LABEL = re.compile(r"^[^\W\d_][\w '’/&().#%+-]*$")
+_LABEL = re.compile(r"^[^\W\d_][\w '’/&().#%+^-]*$")
 
 
 def label_like(text: str) -> bool:
@@ -458,10 +486,56 @@ def label_like(text: str) -> bool:
 
 
 def known_header(text: str) -> bool:
-    return header_category(text) is not None or normalize_header(text) in CLINICAL_HEADERS
+    return header_category(text) is not None or _clinical_key(text) is not None
 
 
 MAX_TITLE_ROWS = 10
+# Headers of the second column of a form ("Field | Value"): beside them the first column still holds labels.
+_VALUE_HEADERS = frozenset({"value", "values", "result", "results"})
+
+
+def label_columns(rows: dict[int, dict[int, str]]) -> set[int]:
+    """The columns that hold the names of a table's rows, not values: a form ("Patient name | ...", "MRN | ..."), with
+    one or more labels on a line, or a flowsheet with its dates or patients across the top. Empty for a table with its
+    names on top. Such a column begins at the table's left edge, most of its cells are headers this module knows, and
+    the top row names no other column. Each label then says what stands to its right on its own row."""
+    texts = {r: {c: t.strip() for c, t in row.items() if t and t.strip()} for r, row in rows.items()}
+    texts = {r: row for r, row in texts.items() if row}
+    if not texts or max(len(row) for row in texts.values()) < 2:
+        return set()
+    cells: dict[int, list[str]] = {}
+    for r in sorted(texts):
+        for c, text in texts[r].items():
+            cells.setdefault(c, []).append(text)
+    found, kinds = set(), {}
+    for c, column in cells.items():
+        known = [t for t in column if len(t) <= 40 and known_header(t)]
+        kinds[c] = {header_category(t) for t in known} - {None}
+        names = {normalize_header(t) for t in known}
+        if len(known) * 2 >= len(column) and len(names) * 2 >= len(known) and (
+                len(names) >= 2 or known and all(t.endswith(":") for t in column)):
+            found.add(c)
+    left = min(cells)
+    if left not in found:
+        return set()
+    top = find_header_row(texts)
+    top = texts[min(texts) if top is None else top]
+    others = {normalize_header(t) for c, t in top.items() if c not in found and known_header(t) and not t.endswith(":")}
+    if others and all(label_like(t) for t in top.values()) and not (others <= _VALUE_HEADERS and len(kinds[left]) >= 2):
+        return set()
+    return found
+
+
+def row_labels(cells: list[tuple[int, str]], beside: set[int]) -> list[bool]:
+    """Which filled cells of one row (column, text; left to right) name what stands to their right, in a table with
+    its labels down the side: the first, one in a column of labels, one with a colon, and an identifier's name between
+    two values ("Name | Lena Hart | MRN | 4182"; the surname in "Name | Street" is a value)."""
+    out: list[bool] = []
+    for i, (col, text) in enumerate(cells):
+        text = text.strip()
+        out.append(i == 0 or known_header(text) and (
+            col in beside or text.endswith(":") or not out[-1] and i + 1 < len(cells) and header_category(text) is not None))
+    return out
 
 
 def key_value_table(rows: dict[int, dict[int, str]]) -> bool:

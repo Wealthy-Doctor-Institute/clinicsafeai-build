@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
 import { barsOf, figuresOf, inRange, ticksOf, typesOf, type Bar, type Range } from "../activity.ts";
 import { api, ApiError } from "../api.ts";
@@ -9,11 +9,16 @@ import { categoryName, useT, type Key } from "../i18n.ts";
 import { IDLE_LOCK_MINUTES } from "../interaction.ts";
 import { family } from "../labels.ts";
 import { remember, remembered } from "../remember.ts";
+import { taskTone } from "../tasks.ts";
 import type { Health, HistoryAnswer, HistoryRecord, VaultStatus } from "../types.ts";
 import type { OpenFile } from "./Home.tsx";
 
-const LAST = 6;
+const LAST = 7;
 const TYPES = 8;
+/** Up to so many files in a day, each one is a dot of its own; more are drawn as bars with a scale. */
+const DOTS = 20;
+/** The height of a dot with the space round it, in rem: large while there are few, so the chart keeps its height. */
+const pitch = (most: number) => Math.min(1.5, Math.max(0.625, 10.5 / most));
 
 interface Props {
   files: OpenFile[];
@@ -74,90 +79,112 @@ function Work({ history, range, files, onFile, onHistory }: {
   history: HistoryAnswer; range: Range; files: OpenFile[]; onFile: (jobId: string) => void; onHistory: (taskId?: string) => void;
 }) {
   const { t, language } = useT();
-  const now = useMemo(() => new Date(), [history]);              // the figures and the bars end at the same moment
+  const now = useMemo(() => new Date(), [history]);              // the figures and the dots end at the same moment
   const sums = figuresOf(history.items, history.restored, now, range);
   const types = typesOf(inRange(history.items, now, range), TYPES);
+  const waits = useCallback((r: HistoryRecord) => files.some((f) => f.job.task_id === r.task_id) && taskTone(r, true) === "warn", [files]);
+  const days = useMemo(() => barsOf(history.items, now, range, waits), [history, now, range, waits]);
+  const waiting = days.bars.reduce((sum, b) => sum + b.waiting, 0);
   const n = (value: number) => value.toLocaleString(language);
   const most = types.top[0]?.[1] ?? 1;
-  const tiles: { label: Key; value: number; more: string }[] = [
-    { label: "dash.files", value: sums.files, more: t("dash.files.more", { n: n(sums.downloaded) }) },
+  // What the files checked are made of: the parts add up to the figure over them, and are the key to its dots.
+  const parts: { of: string; label: Key; value: number }[] = [
+    { of: "downloaded", label: "dash.downloaded", value: sums.downloaded },
+    { of: "only-checked", label: "dash.only-checked", value: sums.files - sums.downloaded - waiting },
+    { of: "waiting", label: "state.NEEDS_REVIEW", value: waiting },
+  ];
+  const others: { label: Key; value: number; more: string }[] = [
     { label: "dash.hidden", value: sums.hidden, more: t("dash.hidden.more", { n: n(sums.files ? Math.round(sums.hidden / sums.files) : 0) }) },
     { label: "dash.decided", value: sums.hiddenByYou + sums.shownByYou, more: t("dash.decided.more", { hidden: n(sums.hiddenByYou), shown: n(sums.shownByYou) }) },
     { label: "dash.answers", value: sums.answers, more: t("dash.answers.more", { n: n(sums.codes) }) },
   ];
   return (
     <>
-      <dl className="panel figures-row">
-        {tiles.map((tile) => (
-          <div key={tile.label}><dt>{t(tile.label)}</dt><dd><b>{n(tile.value)}</b><span className="muted">{tile.more}</span></dd></div>
-        ))}
-      </dl>
-      <section className="panel daily" aria-labelledby="dash-days">
-        <h2 id="dash-days">{t("dash.activity")}</h2>
-        <Days records={history.items} now={now} range={range} />
+      <section className="panel work" aria-label={t("dash.activity")}>
+        <dl className="figures-row">
+          <div className="first">
+            <dt>{t("dash.files")}</dt>
+            <dd>
+              <b>{n(sums.files)}</b>
+              <ul className="parts">
+                {parts.filter((p) => p.value > 0).map((p) => <li key={p.of}><i className={p.of} />{t(p.label)}<span className="figures">{n(p.value)}</span></li>)}
+              </ul>
+            </dd>
+          </div>
+          {others.map((o) => <div key={o.label}><dt>{t(o.label)}</dt><dd><b>{n(o.value)}</b><span className="muted">{o.more}</span></dd></div>)}
+        </dl>
+        <Days step={days.step} bars={days.bars} />
       </section>
+      <LastFiles items={history.items.slice(0, LAST)} files={files} onFile={onFile} onHistory={onHistory} />
       <section className="panel types" aria-labelledby="dash-types">
         <h2 id="dash-types">{t("dash.types")}</h2>
         {types.top.length === 0 ? <p className="muted">{t("dash.nothing")}</p> : (
           <ul className="type-bars">
             {types.top.map(([c, count]) => (
               <li key={c}>
-                <span>{categoryName(c, language)}</span>
+                <span>{categoryName(c, language)}</span><span className="figures">{n(count)}</span>
                 <span className="track"><span className={`f-${family(c)}`} style={{ width: `${(100 * count) / most}%` }} /></span>
-                <b className="figures">{n(count)}</b>
               </li>
             ))}
-            {types.rest > 0 && <li className="muted"><span>{t("dash.types.rest")}</span><b className="figures">{n(types.rest)}</b></li>}
+            {types.rest > 0 && <li className="muted"><span>{t("dash.types.rest")}</span><span className="figures">{n(types.rest)}</span></li>}
           </ul>
         )}
       </section>
-      <LastFiles items={history.items.slice(0, LAST)} files={files} onFile={onFile} onHistory={onHistory} />
     </>
   );
 }
 
-/** Files by day: the whole bar is what was checked, its dark part what was also downloaded. */
-function Days({ records, now, range }: { records: HistoryRecord[]; now: Date; range: Range }) {
+const KINDS = ["waiting", "only-checked", "downloaded"] as const;                   // from the top of a day to its foot
+
+/** Files by day, one dot for each: full when it was downloaded, a ring when it was only checked, yellow while it
+ * waits for the reviewer. Too many files in a day for dots are bars with a scale. */
+function Days({ step, bars }: { step: "day" | "week"; bars: Bar[] }) {
   const { t, language } = useT();
-  const { step, bars } = useMemo(() => barsOf(records, now, range), [records, now, range]);
   const [at, setAt] = useState<number | null>(null);
   const day = useMemo(() => new Intl.DateTimeFormat(language, { month: "short", day: "numeric" }), [language]);
   const named = (b: Bar) => (step === "day" ? day.format(b.from) : day.formatRange(b.from, b.to));
-  const ticks = ticksOf(Math.max(...bars.map((b) => b.files)));
-  const top = ticks[ticks.length - 1];
+  const highest = Math.max(1, ...bars.map((b) => b.files));
+  const dots = highest <= DOTS;
+  const ticks = ticksOf(highest);
+  const top = dots ? highest : ticks[ticks.length - 1];
   // As many dates as have room: the first, the last, and evenly between them.
   const every = Math.max(1, Math.ceil(bars.length / 7));
   const dated = (i: number) => (bars.length - 1 - i) % every === 0;
   const shown = at === null ? null : bars[at];
+  const left = at !== null && at > bars.length / 2;
+  const count = (b: Bar, kind: (typeof KINDS)[number]) => (kind === "only-checked" ? b.files - b.downloaded - b.waiting : b[kind]);
   return (
     <figure className="chart">
-      <figcaption className="legend"><span><i className="downloaded" />{t("dash.downloaded")}</span><span><i className="only-checked" />{t("dash.only-checked")}</span></figcaption>
-      <div className="plot" aria-hidden="true" onPointerLeave={() => setAt(null)}>
-        {ticks.map((tick) => <span key={tick} className="tick figures" style={{ bottom: `${(100 * tick) / top}%` }}><span>{tick.toLocaleString(language)}</span></span>)}
+      <div className={`plot${dots ? " of-dots" : ""}`} style={dots ? { "--pitch": `${pitch(highest)}rem`, "--rows": highest } as CSSProperties : undefined}
+        aria-hidden="true" onPointerLeave={() => setAt(null)}>
+        {!dots && ticks.map((tick) => <span key={tick} className="tick figures" style={{ bottom: `${(100 * tick) / top}%` }}><span>{tick.toLocaleString(language)}</span></span>)}
         <ol>
           {bars.map((b, i) => (
             <li key={b.from.getTime()} className={at === i ? "on" : ""} onPointerEnter={() => setAt(i)}>
               <span className="stack" style={{ height: `${(100 * b.files) / top}%` }}>
-                {b.files > b.downloaded && <span className="only-checked" style={{ flexGrow: b.files - b.downloaded }} />}
-                {b.downloaded > 0 && <span className="downloaded" style={{ flexGrow: b.downloaded }} />}
+                {KINDS.map((kind) => {
+                  const files = count(b, kind);
+                  return files > 0 && <span key={kind} className={kind} style={{ flexGrow: files }}>{dots && Array.from({ length: files }, (_, n) => <i key={n} />)}</span>;
+                })}
               </span>
               {dated(i) && <span className="date figures">{day.format(b.to)}</span>}
             </li>
           ))}
         </ol>
         {shown && at !== null && (
-          <dl className={`tip${at > bars.length / 2 ? " left" : ""}`} style={{ [at > bars.length / 2 ? "right" : "left"]: `${(100 * (at > bars.length / 2 ? bars.length - at : at + 1)) / bars.length}%` }}>
+          <dl className={`tip${left ? " left" : ""}`} style={{ [left ? "right" : "left"]: `${(100 * (left ? bars.length - at : at + 1)) / bars.length}%` }}>
             <div className="when">{named(shown)}</div>
             <div><dt>{t("dash.files")}</dt><dd>{shown.files}</dd></div>
             <div><dt>{t("dash.downloaded")}</dt><dd>{shown.downloaded}</dd></div>
+            {shown.waiting > 0 && <div><dt>{t("state.NEEDS_REVIEW")}</dt><dd>{shown.waiting}</dd></div>}
             <div><dt>{t("dash.hidden")}</dt><dd>{shown.hidden.toLocaleString(language)}</dd></div>
           </dl>
         )}
       </div>
       <table className="sr">
         <caption>{t("dash.activity")}</caption>
-        <thead><tr><th>{t("history.col.created")}</th><th>{t("dash.files")}</th><th>{t("dash.downloaded")}</th><th>{t("dash.hidden")}</th></tr></thead>
-        <tbody>{bars.filter((b) => b.files > 0).map((b) => <tr key={b.from.getTime()}><th>{named(b)}</th><td>{b.files}</td><td>{b.downloaded}</td><td>{b.hidden}</td></tr>)}</tbody>
+        <thead><tr><th>{t("history.col.created")}</th><th>{t("dash.files")}</th><th>{t("dash.downloaded")}</th><th>{t("state.NEEDS_REVIEW")}</th><th>{t("dash.hidden")}</th></tr></thead>
+        <tbody>{bars.filter((b) => b.files > 0).map((b) => <tr key={b.from.getTime()}><th>{named(b)}</th><td>{b.files}</td><td>{b.downloaded}</td><td>{b.waiting}</td><td>{b.hidden}</td></tr>)}</tbody>
       </table>
     </figure>
   );
@@ -177,7 +204,7 @@ function Protection({ health, vault }: { health: Health | null; vault: VaultStat
     { label: "guard.pictures", tone: health?.text_recognition ? "ok" : "warn", how: t(health?.text_recognition ? "guard.pictures.how" : "guard.pictures.none") },
   ];
   return (
-    <section className="panel guard" aria-labelledby="dash-guard">
+    <section className="guard" aria-labelledby="dash-guard">
       <h2 id="dash-guard">{t("guard.title")}</h2>
       <ul>
         {lines.map((l) => (

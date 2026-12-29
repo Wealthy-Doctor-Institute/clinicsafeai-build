@@ -7,10 +7,13 @@ Every method takes `log`, a dict of PHI-free fields for the audit event of the c
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import hmac
 import io
 import json
 import re
+import secrets
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -33,7 +36,7 @@ from documents.ocr import OcrUnavailable
 from . import report_pdf
 from .jobs import Job, JobStore
 from .late import EngineNotReady
-from .problems import SAVE_FIRST, Problem
+from .problems import SAVE_FIRST, Problem, is_disk_full
 from .registry import FORMATS_BY_KIND, PAGE_FORMATS, SINGLE_PAGE_FORMATS, SOURCE_TYPES, Registry, kind_of
 from .testlab import TestLab, sample_text
 from .views import redacted_highlights, view_json
@@ -61,6 +64,7 @@ MACRO_EXTENSIONS = (".docm", ".dotm", ".xlsm", ".xltm", ".xlsb")
 # same time without input and, while someone works, makes a status call at most once a minute.
 IDLE_LOCK_SECONDS = 15 * 60
 
+_LISTS_KEY = secrets.token_bytes(32)         # see EngineService._lists_version
 _MODELS_NOT_LOADED = ("This file was not checked: the checking models could not be loaded. Close ClinicSafeAI and open "
                       "it again. If this message comes back, ask your IT support.")
 
@@ -114,12 +118,16 @@ class _StoredCodes:
 
 
 class EngineService:
+    clears_lists = True                      # locking takes the clinic's lists out of the engine's memory (SEC-6)
+    one_reviewer = True                      # False: others change the word lists too, so a save says which it changes
+
     def __init__(self, engine: PrivacyEngine, vault: TokenVault, registry: Registry, token: str,
                  pin_check: Callable[[str], bool] | None = None,
                  models_verified: Callable[[], bool] = lambda: False, engine_version: str = "",
                  vault_access: VaultAccess | None = None, idle_lock_seconds: float = IDLE_LOCK_SECONDS,
                  history: HistoryStore | None = None, preferences: PreferencesStore | None = None,
-                 lab_engine: Callable[[], object] | None = None, drive_encrypted: bool = False):
+                 lab_engine: Callable[[], object] | None = None, drive_encrypted: bool = False,
+                 turn: threading.Lock | None = None, user_id: str = "local", reviewer: str = "local"):
         self.engine = engine
         self.vault = vault
         self.access = vault_access
@@ -130,7 +138,8 @@ class EngineService:
         self.engine_version = engine_version
         self.drive_encrypted = drive_encrypted       # confirmed at start-up (R1.6), False under the development switch
         self.jobs = JobStore()
-        self._lock = threading.Lock()        # one engine call at a time (single reviewer per engine)
+        self._lock = turn if turn is not None else threading.Lock()     # one engine call at a time
+        self.user_id, self.reviewer = user_id, reviewer      # in the audit log, and in the report of an approval
         self.preferences = preferences if preferences is not None else PreferencesStore()
         self.history = history if history is not None else HistoryStore(
             retention_days=lambda: self.preferences.get()["history_retention_days"])
@@ -252,7 +261,7 @@ class EngineService:
                 self._refused[job_id] = Problem("internal_error")
                 self._discard(job_id)
             try:
-                audit.event("job_checked", outcome=outcome, user_id="local", request_id=audit.new_id(), **log)
+                audit.event("job_checked", outcome=outcome, user_id=self.user_id, request_id=audit.new_id(), **log)
             except Exception:
                 pass
 
@@ -300,6 +309,9 @@ class EngineService:
             raise
         except Exception as exc:                # fail closed: the job exists but can never be released
             log["error_type"] = type(exc).__name__
+            if is_disk_full(exc):               # nothing is wrong with the file: it is added again once there is room
+                self.jobs.delete(job.job_id)
+                raise Problem("disk_full") from None
             blocks = {"detector_error": 1}
             job.result = DocumentResult(job.job_id, [], {u.unit_id: "" for u in job.doc.units},
                                         release_gate(blocks, blocks).value, blocks, self.engine_version)
@@ -334,10 +346,14 @@ class EngineService:
             wait(lambda: job.cancelled or session != self._vault_session)
         except EngineNotReady:
             self.jobs.delete(job.job_id)
-            raise Problem("internal_error", message=_MODELS_NOT_LOADED) from None
+            raise self._models_not_loaded() from None
         if session != self._vault_session:       # locked while it waited, even if unlocked again since (SEC-6)
             self._discard(job.job_id)
             raise Problem("vault_locked")
+
+    @staticmethod
+    def _models_not_loaded() -> Problem:
+        return Problem("internal_error", message=_MODELS_NOT_LOADED)
 
     @staticmethod
     def _nothing_to_check(doc) -> Problem | None:
@@ -374,6 +390,14 @@ class EngineService:
             self.jobs.delete(job_id)
             return
         self._discard(job_id)
+
+    def close_documents(self, doc_ids: set[str]) -> None:
+        """Discards these files if they are open here: their patient was deleted."""
+        for job_id in doc_ids:
+            job = self.jobs.get(job_id)
+            if job is not None:
+                job.cancelled = True             # a check on its way stops at its next unit
+                self._discard(job_id)
 
     def _discard(self, job_id: str) -> None:
         self._downloads.pop(job_id, None)
@@ -434,6 +458,15 @@ class EngineService:
                              redacted_units=dict(job.result.redacted_units), gate_reasons=dict(job.result.gate_reasons))
             areas = list(job.areas)
         return _Review(result, areas, self._review_state(result, areas))
+
+    @contextlib.contextmanager
+    def _turn(self, job: Job):
+        """The turn at the engine for a change to a file. Raises job_not_found when the file was discarded while
+        this waited: nothing of it is worked out, or written to the vault, any more (R7.4)."""
+        with self._lock:
+            if self.jobs.get(job.job_id) is not job:
+                raise Problem("job_not_found")
+            yield
 
     def _still(self, job: Job, review: _Review, *states: JobState) -> None:
         """
@@ -529,7 +562,7 @@ class EngineService:
         entry = self._to_remember(job, finding, action) if remember and action in ("remove", "keep") else None
         before = {f.finding_id: (f.status, f.category) for f in job.result.findings}
         try:
-            with self._lock:
+            with self._turn(job):
                 if action == "retype":
                     job.result = self.engine.retype_finding(job.result, finding_id, category)
                 else:
@@ -555,7 +588,8 @@ class EngineService:
     def _remember(self, job: Job, finding_id: str, entry: tuple[str, str | None, str]) -> None:
         """Keeps a decision for later files, and with the job, so that taking it back forgets it."""
         try:
-            self._list_store().remember(*entry, job.job_id)
+            with self._lock:                     # not between another save's reading and writing of the lists
+                self._list_store().remember(*entry, job.job_id)
         except (VaultError, ValueError):
             raise Problem("cannot_remember") from None
         job.taught[finding_id] = (entry[0], entry[2])
@@ -571,7 +605,8 @@ class EngineService:
             return
         for text, kind in taught:
             try:
-                forget(text, kind, job.job_id)
+                with self._lock:
+                    forget(text, kind, job.job_id)
             except VaultError as exc:
                 raise Problem.from_vault(exc) from None
         self._load_word_lists(again=True)
@@ -624,7 +659,7 @@ class EngineService:
             for words in dict.fromkeys(text[unit_id][start:end].strip() for unit_id, start, end in places):
                 places = places + self._same_words(job, words, places)
         try:
-            with self._lock:
+            with self._turn(job):
                 job.result = self.engine.add_findings(job.doc, job.result, places, category)
         except ValueError:
             raise Problem("invalid_selection") from None
@@ -670,7 +705,7 @@ class EngineService:
         if len(text) > 2000:
             raise Problem("invalid_request")
         try:
-            with self._lock:
+            with self._turn(job):
                 job.result = self.engine.reword(job.doc, job.result, unit_id, start, end, text)
         except WordingRefused as refused:
             raise Problem("wording_has_identifier", reasons={refused.category: 1}) from None
@@ -697,7 +732,7 @@ class EngineService:
         if not callable(coarsen):
             raise Problem("column_not_found")
         try:
-            with self._lock:
+            with self._turn(job):
                 job.result = coarsen(job.doc, job.result, sheet, column, action)
         except ValueError:
             raise Problem("column_not_found") from None
@@ -716,8 +751,20 @@ class EngineService:
             lists = self._list_store().word_lists()
         except VaultError as exc:
             raise Problem.from_vault(exc) from None
-        return {"always": lists.get("always", []), "never": lists.get("never", []),
-                "remembered": lists.get("remembered", [])}
+        shown = {"always": [e for e in lists.get("always", []) if not self._hidden(e)], "never": lists.get("never", []),
+                 "remembered": [e for e in lists.get("remembered", []) if not self._hidden(e)]}
+        hidden = sum(len(lists.get(k, [])) - len(shown[k]) for k in ("always", "remembered"))
+        return {**shown, "hidden": hidden, "version": self._lists_version(lists)}
+
+    def _hidden(self, entry: dict) -> bool:
+        """Whether this person may not see an entry of the lists (clinic/service.py)."""
+        return False
+
+    @staticmethod
+    def _lists_version(lists: dict) -> str:
+        """Tells one state of the lists from another. The key is new at each start, so it says nothing of the words."""
+        text = json.dumps([lists.get(k, []) for k in ("always", "never", "remembered")], sort_keys=True)
+        return hmac.new(_LISTS_KEY, text.encode(), hashlib.sha256).hexdigest()[:24]
 
     def set_word_lists(self, lists: dict, log: dict) -> dict:
         self._require_unlocked()
@@ -741,30 +788,40 @@ class EngineService:
                                                         "save again.")
         store = self._list_store()
         try:
-            known = store.word_lists().get("remembered", [])
+            with self._lock:                      # read, given to the engine and written with nobody in between (D-62)
+                self._save_lists(store, lists, clean, replaced, shown)
+        except ValueError:
+            raise Problem("invalid_word_lists") from None
         except VaultError as exc:
             raise Problem.from_vault(exc) from None
+        log["documents"] = len(clean["always"]) + len(clean["never"])
+        return self.word_lists(log)
+
+    def _save_lists(self, store, lists: dict, clean: dict, replaced: set[str], shown: set[str]) -> None:
+        """Replaces the lists. Call it holding the turn. Raises word_lists_changed when they are no longer the ones the
+        change was made from, and ValueError for an entry that cannot be used."""
+        before = store.word_lists()
+        version = lists.get("version")
+        if version != self._lists_version(before) and (version is not None or not self.one_reviewer):
+            raise Problem("word_lists_changed")
+        unseen = [e for k in ("always", "remembered") for e in before.get(k, []) if self._hidden(e)]
+        if {list_key(e["text"]) for e in unseen} & (replaced | shown):         # one answer, and nothing is undone unseen
+            raise Problem("invalid_word_lists", message="A word on this list was set by somebody who may see names. Please ask "
+                                                        "them to change it.")
+        clean["always"] += [e for e in before.get("always", []) if self._hidden(e)]
+        known = before.get("remembered", [])
         kept = known
         if "remembered" in clean:
             wanted = {(e["text"].lower(), e["category"] or None, e["action"]) for e in clean["remembered"]}
-            kept = [e for e in kept if (e["text"].lower(), e["category"], e["action"]) in wanted]
+            kept = [e for e in kept if (e["text"].lower(), e["category"], e["action"]) in wanted or self._hidden(e)]
         # The newest choice wins: a word set by hand takes the place of the opposite one a review taught (D-56).
         kept = [e for e in kept if list_key(e["text"]) not in (shown if e["action"] == "replace" else replaced)]
-        if len(kept) < len(known):
+        if "remembered" in clean or len(kept) < len(known):
             clean["remembered"] = kept
         ready, session = not getattr(self.engine, "loading", False), self._vault_session
-        try:
-            with self._lock:
-                self._give_engine(clean["always"], clean["never"], kept, session)
-        except ValueError:
-            raise Problem("invalid_word_lists") from None
-        try:
-            store.set_word_lists(clean)
-        except VaultError as exc:
-            raise Problem.from_vault(exc) from None
+        self._give_engine(clean["always"], clean["never"], kept, session)
+        store.set_word_lists(clean)
         self._lists_session = session if ready else None      # the models still load: the first file brings the lists
-        log["documents"] = len(clean["always"]) + len(clean["never"])
-        return self.word_lists(log)
 
     def _give_engine(self, always: list[dict], never: list[str], remembered: list[dict], session: int) -> None:
         """
@@ -785,7 +842,7 @@ class EngineService:
             set_lists(pairs, never, asked=asked)
         else:
             set_lists(pairs, never)
-        if session != self._vault_session:
+        if session != self._vault_session and self.clears_lists:
             set_lists([], [])
 
     def _load_word_lists(self, again: bool = False) -> None:
@@ -799,8 +856,8 @@ class EngineService:
             return
         ready, session = not getattr(self.engine, "loading", False), self._vault_session
         try:
-            lists = self._list_store().word_lists()
-            with self._lock:
+            with self._lock:                     # read in one's turn: lists saved while this waited are not undone (D-62)
+                lists = self._list_store().word_lists()
                 self._give_engine(lists.get("always", []), lists.get("never", []), lists.get("remembered", []), session)
         except (Problem, VaultError, ValueError, KeyError, TypeError):
             return                               # no lists: every file is checked as before
@@ -1108,7 +1165,7 @@ class EngineService:
             joined = 0
         return build_report(
             job.doc, job.result, processed_at=job.processed_at or datetime.now(timezone.utc).isoformat(),
-            approved_at=job.approved_at, reviewer="local" if approved else None, attestation=approved,
+            approved_at=job.approved_at, reviewer=self.reviewer if approved else None, attestation=approved,
             threshold=float(getattr(self.engine, "threshold", 0.30)), benchmark=load_benchmark(self.engine_version),
             variant=variant, replacements=replacements, joined=joined)
 
@@ -1209,21 +1266,27 @@ class EngineService:
         # so no client holding the launch token can read them while the PIN screen shows (SEC-6).
         # Discard first, then lock, so a failure to lock never leaves patient text readable.
         with self._admission:
-            self._vault_session += 1
-            discarded = self.jobs.clear()
-            self._downloads.clear()
-            self._refused.clear()
+            discarded = self._close_files()
             set_lists = getattr(self.engine, "set_word_lists", None)
             if callable(set_lists):
                 set_lists([], [])                # the lists leave memory with the PIN screen
-            self._lists_session = -1
-            forget = getattr(self.engine, "forget", None)
-            if callable(forget):
-                for job_id in discarded:
-                    forget(job_id)
             access.lock()
         log["documents"] = len(discarded)
         return self._status()
+
+    def _close_files(self) -> list[str]:
+        """Discards every open file and starts a new vault session, so a check still on its way ends with
+        nothing. Call it holding `_admission`. Returns the ids of the jobs."""
+        self._vault_session += 1
+        discarded = self.jobs.clear()
+        self._downloads.clear()
+        self._refused.clear()
+        self._lists_session = -1
+        forget = getattr(self.engine, "forget", None)
+        if callable(forget):
+            for job_id in discarded:
+                forget(job_id)
+        return discarded
 
     def vault_change_pin(self, current_pin: str, new_pin: str, log: dict) -> dict:
         self._do(self._vault().change_pin, current_pin, new_pin)

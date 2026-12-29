@@ -43,6 +43,7 @@ from contracts import CanonicalDocument, CoveredArea, DocumentResult
 from . import pages
 from ._page_work import Sheet, page_work
 from ._styled import applied, segments
+from .form_values import TYPED
 from .pdf_adapter import char_styles
 
 OUTPUT_DPI = 200                    # the background picture, as page downloads (page_writer.OUTPUT_DPI)
@@ -257,8 +258,7 @@ def textless(source: bytes, number: int, dpi: float = OUTPUT_DPI, strict: bool =
         try:
             page = pdf[number - 1]
             turn = page.get_rotation() % 360
-            page.set_cropbox(*page.get_mediabox())
-            x0, y0, x1, y1 = page.get_mediabox()
+            x0, y0, x1, y1 = pages.whole_page(page)
             width, height = (y1 - y0, x1 - x0) if turn in (90, 270) else (x1 - x0, y1 - y0)
             if width * height * (dpi / 72.0) ** 2 > pages.MAX_PIXELS:
                 raise pages.PictureTooLarge
@@ -610,13 +610,14 @@ def _paint(page, units, by_unit, areas, invisible_units: set[str], moved: list) 
         tuple: (what, box in page units) in order: "blank" for each picture area, with "keep" for the
         words read from it (D-32); "blank" for each replaced word and each word that moved where it was
         in the picture (they are written as text), and for faces and codes, whatever was read in them
-        (D-47), with their margin in points; "area" for each area the reviewer covered.
+        (D-47), with their margin in points; "tick" for each ticked box of a form (D-65); "area" for each area the reviewer covered.
     """
     out = []
     words = [_span_box(u.char_boxes, i, j) for u in units for i, j in _word_spans(u.char_boxes)] if page.pictures else []
     for area in page.pictures:
         out.append(("blank", 0.0, tuple(area)))
         out += [("keep", 1.0, box) for box in words if _inside(box, area)]
+    out += [("tick", 0.0, tuple(box)) for box in page.ticks]
     for unit in units:
         if unit.locator.kind != "picture" and unit.unit_id not in invisible_units:
             continue                                   # typed text is not in the picture
@@ -630,12 +631,16 @@ def _paint(page, units, by_unit, areas, invisible_units: set[str], moved: list) 
 
 def _painted(picture: Image.Image, scale: float, paint: tuple) -> bytes:
     """The picture with `paint` on it, as the JPEG a download holds."""
+    from .page_writer import draw_tick
+
     original = picture.copy() if any(what == "keep" for what, _, _ in paint) else picture
     draw = ImageDraw.Draw(picture)
     for what, margin, box in paint:
         spot = _px(box, scale, margin)
         if what == "keep":
             picture.paste(original.crop(spot), spot[:2])
+        elif what == "tick":
+            draw_tick(draw, scale, box)
         else:
             draw.rectangle(spot, fill=BLANK if what == "blank" else AREA)
     buffer = io.BytesIO()
@@ -647,7 +652,7 @@ def _invisible_units(units, boxes: list) -> set[str]:
     """Units of the text layer drawn invisibly in the source (a scan's OCR layer)."""
     out = set()
     for unit in units:
-        if unit.locator.kind != "page_block":
+        if unit.locator.kind != "page_block" or unit.locator.field == TYPED:      # a form is on top of the page, never in it
             continue
         drawn = [b for b in unit.char_boxes if b]
         inside = sum(any(_inside(b, box, 0.5) for box in boxes) for b in drawn)
@@ -737,7 +742,7 @@ class _Download:
                 raise LayoutError("a unit has no redacted text")
             style = None
             if unit.locator.kind == "page_block" and unit.unit_id not in invisible:
-                style = self.work.styles.get((number, unit.locator.bbox))
+                style = self.work.styles.get((number, unit.char_boxes))
                 if style is None or len(style) != len(unit.char_boxes):
                     raise LayoutError("the text layer could not be matched")
             plan.unit(unit, shared, style)

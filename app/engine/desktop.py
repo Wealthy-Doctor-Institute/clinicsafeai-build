@@ -21,6 +21,7 @@ DEID_DEV_UNVERIFIED_MODELS=1.
 
 from __future__ import annotations
 
+import gc
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -149,10 +150,10 @@ class Desktop:
 
     def wait_ready(self) -> None:
         """Returns once every model is verified and loaded; raises StartError when one cannot be."""
-        if not isinstance(self.engine, LateEngine):
-            return
+        if not isinstance(self.engine, LateEngine) or not self.engine.started:
+            return                               # not started: the app works on the clinic's server (D-62)
         try:
-            self.engine.wait()
+            self.engine.wait(stop=lambda: not self.engine.started)       # the app may join a server meanwhile
         except EngineNotReady:
             raise start_error(self.engine.failure) or self.engine.failure from None
 
@@ -178,8 +179,18 @@ def start_error(exc: BaseException) -> StartError | None:
     return None
 
 
+def _unload() -> None:
+    """Lets go of the models this process keeps between files. They are verified again before the next load (SEC-2)."""
+    from deid import models, pipeline, recognizers
+
+    for kept in (pipeline._analyzer, pipeline._nlp_engine, recognizers._load_gliner2, recognizers._load_gliner):
+        kept.cache_clear()
+    models.reset()
+    gc.collect()                                 # a detector and the calls it shares hold on to each other
+
+
 def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True, wait: bool = True,
-          status: Callable[[str], None] = lambda message: None) -> Desktop:
+          status: Callable[[str], None] = lambda message: None, server_setup=None) -> Desktop:
     """
     Disk, key store, screen files and models, in that order.
 
@@ -190,6 +201,8 @@ def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True, wait: boo
         wait (bool): Return once the models are loaded; False returns at once and loads them behind
             the screen (`Desktop.wait_ready`).
         status (Callable): Told what is being done, in plain words.
+        server_setup (ServerSetup | None): Makes this computer the clinic's server when the screen asks for it
+            (app/launcher/server_setup.py); None in a copy that is not installed.
 
     Raises:
         StartError: The app cannot start on this computer.
@@ -221,23 +234,27 @@ def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True, wait: boo
             engine.warm_up()
         return engine
 
-    if wait:
+    from .clinic.connection import Connection
+
+    connection = Connection(launch.vault_path().parent / "clinic.json")
+    if wait and not connection.active:
         try:
             engine = load()
         except Exception as exc:                # noqa: BLE001 - told apart by start_error
             raise start_error(exc) or exc from None
-    else:
-        engine = LateEngine(load)
+    else:                                       # joined to a clinic's server, which checks the files: no model is loaded here
+        engine = LateEngine(load, start=not connection.active, unload=_unload)
+    late = isinstance(engine, LateEngine)
     token = new_token()
     from .workspace import HistoryStore, PreferencesStore
 
     def verified() -> bool:
-        return (wait or engine.ready) and models.all_verified()
+        return (not late or engine.ready) and models.all_verified()
 
     def lab_engine():
         from deid.engine import ClinicPrivacyEngine
 
-        if not wait:
+        if late:
             engine.wait()
         return ClinicPrivacyEngine(vault=None, **options)
 
@@ -247,7 +264,7 @@ def build(*, ui: bool, rules_only: bool = False, warm_up: bool = True, wait: boo
                            retention_days=lambda: preferences.get()["history_retention_days"])
     app = create_app(engine=engine, vault=access, registry=default_registry(), token=token, vault_access=access,
                      models_verified=verified, ui_dir=UI_DIST if ui else None, history=history,
-                     preferences=preferences, drive_encrypted=encrypted,
+                     preferences=preferences, connection=connection, server_setup=server_setup, drive_encrypted=encrypted,
                      # Test lab: same detectors (models cached per process), in-memory vault per run
                      lab_engine=lab_engine)
     return Desktop(app=app, access=access, engine=engine, token=token)

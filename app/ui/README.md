@@ -23,11 +23,14 @@ Closing the engine discards open files; the vault keeps the codes, so Restore na
 | Screen | File | Requirements |
 |---|---|---|
 | Set up, Unlock, Recover: PIN twice and how long names are kept, recovery passphrase shown once, PIN entry with the five-try lock, recovery with the passphrase and a new PIN | `src/screens/Vault.tsx` | R7.3, R7.5 |
-| New file, the main page: a drop area and a box for pasted text, what happens next in four steps, then the open files and the last ones; a file may be dropped anywhere on it | `src/screens/Home.tsx`, `src/components/Steps.tsx`, `LastFiles.tsx` | R2.1, R2.2, D-64 |
-| Dashboard: files, what was hidden, what the reviewer decided, AI answers restored, files each day, types, the last files, and how the protection stands | `src/screens/Dashboard.tsx`, sums in `src/activity.ts` | R1.6, D-64 |
-| Sidebar: the screens, and the open files with how each stands | `src/components/Sidebar.tsx` | D-35, D-63 |
+| New file, the main page: a place to drop a file, between the brackets of the mark, and a box for pasted text, what happens next in four steps, then the open files and the last ones; a file may be dropped anywhere on it | `src/screens/Home.tsx`, `src/components/Steps.tsx`, `LastFiles.tsx` | R2.1, R2.2, D-64 |
+| Dashboard: the files checked, one dot for each (downloaded, only checked, or waiting for a check), then what was hidden, what the reviewer decided and AI answers restored; the last files, types, and how the protection stands | `src/screens/Dashboard.tsx`, sums in `src/activity.ts` | R1.6, D-64, D-67 |
+| Sidebar: the screens, and the open files on a line under New file with how each stands; the mark, the icons of the screens and the sheets of the kinds of files | `src/components/Sidebar.tsx`, `Brand.tsx`, `Icon.tsx` | D-35, D-63, D-67 |
 | Review: the document (Original, To share), one panel beside it (what to check, opened in place; what was replaced; the next action, always in view), the file's actions in the top bar | `src/screens/Review.tsx` holds the file and the reviewer's steps; `src/screens/review/` draws the parts: `TopBar`, `DocumentPane`, `SidePanel`, `PickedItem`, `ShareStep`, `Popovers`, `Checking` | R2.3-R2.9, R5.1-R5.7 |
 | The document itself: text and tables, a spreadsheet that draws only the rows in view (one grid or side by side, tabs, zoom), the pages of a PDF or picture, the report; the map and Find beside them | `src/components/DocPanes.tsx`, `SheetGrid.tsx`, `SheetTabs.tsx`, `PageView.tsx`, `ReportView.tsx`, `MapStrip.tsx`, `FindBar.tsx` | R2.8, R6.1-R6.4, D-46, D-63 |
+| Shared files and People without a server: what they are for, make this computer the server, or connect to the one there is; both ways also below the PIN | `src/screens/Together.tsx`, `src/components/ServerHere.tsx`, steps in `src/serverSetup.ts` | R1.3, D-65 |
+| Where the app works, on this computer or on the clinic's server; a server that does not answer or has another version, started again or updated on its own computer | `src/Place.tsx` | R1.3, D-62, D-65 |
+| Clinic's server only: People (what each right allows, who has it, invitations) and Activity; Shared files; the sign-in; the server's settings, and bringing this computer's names over | `src/screens/People.tsx`, `Shared.tsx`, `SignIn.tsx`, `ClinicSettings.tsx`, rules in `src/clinic.ts`, `src/invitation.ts` | R1.3, SEC-3, D-62, D-64, D-65 |
 | History, Test lab | `src/screens/History.tsx`, `TestLab.tsx` | D-35, D-37 |
 | Restore names: what the AI gave (text or file) beside the same with real names, one PIN | `src/screens/Restore.tsx` | R7.2, R7.3 |
 | Settings: this computer, word lists, saved names (PIN, how long they are kept, delete one patient) | `src/screens/Workstation.tsx`, `src/components/WordLists.tsx`, `src/screens/Vault.tsx` (`Settings`) | R7.3, R7.4, D-47 |
@@ -40,7 +43,9 @@ A screen shows the work and the one next action; position, size and state say wh
 label goes when the thing itself is obvious, nothing is said twice on a screen, and what is worth knowing
 once is in How it works. The look is a desk with paper on it (D-63): dark pine, white paper, the colours of
 the types as data, and highlighter yellow for one thing only, what still needs a check. `src/styles.css` holds the one system: spaces of 4, 8, 12, 16, 24 and 32 pixels,
-controls 36 pixels high, four sizes of type. Below 1100 pixels (200% on a 1920 by 1080 display) the
+controls 36 pixels high, four sizes of type. Every page starts at the same left edge and height, a surface is a
+flat sheet, a state is words (yellow for what waits, red for what is stopped, no colour otherwise), and numbers
+are plain and to the right (D-67). The app's icons are made by `scripts/make_icons.py`. Below 1100 pixels (200% on a 1920 by 1080 display) the
 sidebar becomes a rail. `e2e/shots.mjs` photographs every screen and state and counts the words on each;
 `e2e/speed.mjs` times a 1,500-row sheet and a 100-page PDF. Neither is a test.
 

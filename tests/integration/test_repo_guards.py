@@ -31,7 +31,10 @@ NETWORK_MODULES = {
     "websockets", "grpc", "boto3", "botocore", "azure", "google.cloud", "huggingface_hub",
     "opentelemetry", "sentry_sdk", "fastapi",        # telemetry, or a framework that bundles it
 }
-UPDATES = ROOT / "app" / "engine" / "updates.py"  # the only permitted network client (SEC-1)
+# The files that may hold a network client (SEC-1). network.py connects an app to the clinic's own server and to
+# nothing else (D-62).
+UPDATES = ROOT / "app" / "engine" / "updates.py"
+CLINIC_NETWORK = ROOT / "app" / "engine" / "clinic" / "network.py"
 
 
 def _imports(path: Path) -> list[tuple[str, int]]:
@@ -76,16 +79,29 @@ def test_contracts_is_standard_library_only():
     assert not problems, "\n".join(problems)
 
 
-def test_sec1_no_network_library_outside_updates():
+def test_sec1_no_network_library_outside_the_two_files_that_may_connect():
     problems = []
     for package in PROJECT_PACKAGES:
         for path in _files(package):
-            if path == UPDATES:
+            if path in (UPDATES, CLINIC_NETWORK):
                 continue
             for module, line in _imports(path):
                 if _is_network(module):
                     problems.append(f"{path.relative_to(ROOT)}:{line} imports {module}")
     assert not problems, "\n".join(problems)
+
+
+def test_sec1_only_the_joining_of_a_server_makes_connections():
+    """What opens a connection (Link, learn) is used by connection.py alone; the server only asks for
+    this computer's own names and address, and takes its port (D-62)."""
+    users = {}
+    for package in PROJECT_PACKAGES:
+        for path in _files(package):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "network":
+                    users.setdefault(path.name, set()).update(alias.name for alias in node.names)
+    assert {name for name, used in users.items() if used & {"Link", "learn"}} == {"connection.py"}
+    assert set(users) == {"connection.py", "start.py", "app.py", "server.py"} and users["server.py"] == {"own_address"}
 
 
 def test_sec1_no_remote_detection_engine():

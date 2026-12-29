@@ -6,7 +6,7 @@ import type { OpenFile } from "../screens/Home.tsx";
 import { taskState, taskTone } from "../tasks.ts";
 import type { HistoryRecord } from "../types.ts";
 import { FileIcon } from "./Icon.tsx";
-import { Spectrum } from "./Spectrum.tsx";
+import { Found } from "./Spectrum.tsx";
 
 interface Props {
   items: HistoryRecord[];
@@ -22,9 +22,8 @@ export function LastFiles({ items, files = [], onFile, onHistory }: Props) {
   return (
     <section className="panel last-files" aria-labelledby="last-files">
       <header><h2 id="last-files">{t("dash.recent")}</h2><button className="link" onClick={() => onHistory()}>{t("dash.recent.all")}</button></header>
-      <table className="data rows">
-        <thead><tr><th>{t("dash.file")}</th><th>{t("history.col.created")}</th><th className="num">{t("history.col.found")}</th>
-          <th className="grow"><span className="sr">{t("history.col.types")}</span></th><th>{t("history.col.state")}</th></tr></thead>
+      <table className="data rows files">
+        <thead><tr><th>{t("dash.file")}</th><th>{t("history.col.state")}</th><th className="found">{t("history.col.found")}</th><th className="when">{t("history.col.created")}</th></tr></thead>
         <tbody>
           {items.map((r) => {
             const file = files.find((f) => f.job.task_id === r.task_id);
@@ -33,11 +32,10 @@ export function LastFiles({ items, files = [], onFile, onHistory }: Props) {
             const go = () => (file && !file.refused && onFile ? onFile(file.job.job_id) : onHistory(r.task_id));
             return (
               <tr key={r.task_id} onClick={go}>
-                <td><button className="link with-icon" onClick={(e) => { e.stopPropagation(); go(); }}><FileIcon source={r.source} size={18} /><span className="file">{name}</span></button></td>
-                <td>{when.format(new Date(r.created_at))}</td>
-                <td className="num figures">{r.entities.toLocaleString(language)}</td>
-                <td className="grow">{r.entities > 0 && <Spectrum counts={familyCounts(r.by_category)} />}</td>
+                <td><button className="link with-icon" onClick={(e) => { e.stopPropagation(); go(); }}><FileIcon source={r.source} /><span className="file">{name}</span></button></td>
                 <td><span className={`badge ${taskTone(r, open)}`}>{t(taskState(r, open))}</span></td>
+                <td className="found"><Found n={r.entities} counts={familyCounts(r.by_category)} /></td>
+                <td className="when figures">{when.format(new Date(r.created_at))}</td>
               </tr>
             );
           })}

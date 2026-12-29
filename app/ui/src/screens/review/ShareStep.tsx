@@ -1,3 +1,4 @@
+import { useClinic } from "../../clinic.ts";
 import { AI_REMINDER, ATTESTATION, reasonWording } from "../../labels.ts";
 import type { Job } from "../../types.ts";
 import { FORMAT_NAMES, formatsOf, PAGE_FORMATS, PICTURE_FORMATS, TEXT_ONLY } from "./model.ts";
@@ -51,6 +52,7 @@ interface Props {
  * download. */
 export function ShareStep(p: Props) {
   const formats = formatsOf(p.job);
+  const clinic = useClinic();
   const short = PICTURE_FORMATS.includes(p.format) ? p.job.page_codes_short ?? 0 : 0;
   return (
     <>
@@ -84,6 +86,7 @@ export function ShareStep(p: Props) {
             <button className="primary" disabled={p.busy} onClick={p.onDownload}>Download for AI</button>
             <button disabled={p.busy} onClick={p.onCopy}>Copy</button>
           </div>
+          {clinic && <p className="muted">Everyone at {clinic.name} finds it in Shared files too.</p>}
         </>
       )}
       <button className="link" disabled={p.busy} onClick={p.onChange}

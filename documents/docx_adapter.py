@@ -23,6 +23,8 @@ from xml.etree import ElementTree as ET
 
 from contracts import CanonicalDocument, Locator
 
+from ._names import APP_NO_TEXT
+from ._symbols import shown, symbol
 from .image_adapter import READABLE_PICTURES, read_embedded_picture
 from .inventory import (
     IMAGES_NOT_INCLUDED, PICTURE_WORDS_UNCLEAR, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE, Inventory,
@@ -33,10 +35,6 @@ MAX_PARTS = 2000
 MAX_PART_BYTES = 64 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 
-# docProps/app.xml fields that are counts, flags or the name of the software: no document text.
-_APP_NO_TEXT = {"Pages", "Words", "Characters", "CharactersWithSpaces", "Lines", "Paragraphs", "TotalTime",
-                "DocSecurity", "ScaleCrop", "LinksUpToDate", "SharedDoc", "HyperlinksChanged", "AppVersion",
-                "Application", "Slides", "Notes", "HiddenSlides", "MMClips"}
 _PERSON_FIELDS = {"creator", "lastModifiedBy", "Manager"}
 _DATE_FIELDS = {"created", "modified", "lastPrinted"}
 _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T")
@@ -68,6 +66,12 @@ def _parse(data: bytes) -> ET.Element:
         return ET.fromstring(data)
     except ET.ParseError as exc:
         raise _Unreadable from exc
+
+
+def run_font(run: ET.Element) -> str | None:
+    """The font a run of text names for itself."""
+    fonts = next((f for props in run if _local(props.tag) == "rPr" for f in props if _local(f.tag) == "rFonts"), None)
+    return None if fonts is None else _attr(fonts, "ascii") or _attr(fonts, "hAnsi")
 
 
 def _find(element: ET.Element, target: str, stop: tuple[str, ...]):
@@ -197,7 +201,9 @@ class _Reader:
         for child in element:
             name = _local(child.tag)
             if name == "t":
-                para.text(child.text or "", deleted, inserted)
+                para.text(shown(child.text or "", run_font(element)), deleted, inserted)
+            elif name == "sym":
+                para.text(symbol(_attr(child, "font"), _attr(child, "char")), deleted, inserted)
             elif name == "delText":
                 para.text(child.text or "", True, inserted)
             elif name in ("instrText", "delInstrText"):
@@ -266,7 +272,7 @@ class _Reader:
             return
         for field in root:
             name = _local(field.tag)
-            if name in _APP_NO_TEXT:
+            if name in APP_NO_TEXT:
                 continue
             category = "PERSON" if name in _PERSON_FIELDS else "ORGANIZATION" if name == "Company" else None
             for piece in field.itertext():

@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 
 from contracts import CanonicalDocument, DocumentResult
-from contracts.tables import find_header_row, normalize_header
+from contracts.tables import find_header_row, label_columns, normalize_header
 
 K = 5
 KINDS: dict[str, tuple[str, ...]] = {
@@ -58,8 +58,9 @@ def columns(doc: CanonicalDocument) -> list[dict]:
     """The quasi-identifier columns: sheet, column, header and kind, with the header's row."""
     found = []
     for sheet, rows in sorted(_tables(doc).items()):
-        header = find_header_row({r: {c: u.text for c, u in cells.items()} for r, cells in rows.items()})
-        if header is None:
+        texts = {r: {c: u.text for c, u in cells.items()} for r, cells in rows.items()}
+        header = find_header_row(texts)
+        if header is None or label_columns(texts):      # labels down the side: its columns are not kinds of values
             continue
         for col, unit in sorted(rows[header].items()):
             kind = column_kind(unit.text)

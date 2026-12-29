@@ -383,7 +383,8 @@ class VaultKeys:
         state = json.loads(self._store.get(name) or "{}")
         if state.get("locked_until"):
             until = datetime.fromisoformat(state["locked_until"])
-            if now < until:
+            # A wait that has much more left than it ever lasts was written while the computer's clock was ahead.
+            if now < until <= now + 2 * timedelta(minutes=LOCK_MINUTES):
                 return until
         return None
 

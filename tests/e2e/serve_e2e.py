@@ -41,11 +41,78 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--models", action="store_true", help="use the verified models in DEID_MODELS_DIR")
 parser.add_argument("--second-check", action="append", default=[], metavar="WORD",
                     help="a word the second check always reports (test stand-in for a model finding)")
+parser.add_argument("--clinic", action="store_true",
+                    help="the clinic's server instead (D-62): TLS on this computer, a temporary vault; the start-up line "
+                         "also gives its set-up code and check code")
 parser.add_argument("--withhold-key", metavar="FILE",
                     help="while FILE exists, the key store answers as if it held nothing (test stand-in)")
 parser.add_argument("--past", type=int, default=0, metavar="DAYS", help="start with an invented history")
+parser.add_argument("--server-setup", action="store_true",
+                    help="Shared files and People can make this computer the clinic's server (D-65): the first try is "
+                         "declined, the second starts a server in this process in place of the installed one")
 parser.add_argument("--drive-encrypted", action="store_true", help="answer as on an encrypted drive")
 args = parser.parse_args()
+
+
+def clinic_server(home: Path):
+    """A clinic's server of this process on a free port, with a vault in `home`."""
+    import os
+    import socket
+
+    from app.engine.clinic import start
+
+    os.environ.update(DEID_DEV_MEMORY_KEYSTORE="1", DEID_DEV_ALLOW_UNENCRYPTED_DISK="1")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    return start.build_server(home=home, port=port, host="127.0.0.1", rules_only=not args.models).start(), port
+
+
+def server_setup(home: Path):
+    """What the installed app does with Windows (app/launcher/server_setup.py), with a server of this process."""
+    import time
+
+    from app.engine.clinic import tls
+    from app.launcher.server_setup import COPYING, DONE, STARTING, Answer, ServerSetup
+
+    tries, kept = [], []
+
+    def run(arguments):
+        answer = Answer(Path(arguments[-1]))
+        tries.append(1)
+        time.sleep(1)
+        if len(tries) == 1:
+            return None
+        for step in (COPYING, STARTING) if "install" in arguments else ():
+            answer.say(step)
+            time.sleep(1)
+        if not kept:
+            kept.append(clinic_server(home))
+        running, port = kept[0]
+        code = running.server.files.setup_code
+        answer.say(DONE, address=f"localhost:{port}", check_code=tls.check_code(running.server.identity.authority),
+                   setup_code=code.read_text().strip() if code.exists() else None)
+        return 0
+
+    return ServerSetup(run, available=True)
+
+
+def serve_clinic() -> None:
+    import json
+
+    from app.engine.clinic import tls
+
+    with tempfile.TemporaryDirectory() as home:
+        running, port = clinic_server(Path(home) / "server")
+        print(json.dumps({"clinicsafeai_engine": {
+            "host": "localhost", "port": port, "setup_code": running.server.files.setup_code.read_text().strip(),
+            "check_code": tls.check_code(running.server.identity.authority)}}), flush=True)
+        running.thread.join()
+
+
+if args.clinic:
+    serve_clinic()
+    sys.exit(0)
 
 
 class WithheldKeyStore(MemoryKeyStore):
@@ -118,6 +185,7 @@ with tempfile.TemporaryDirectory() as tmp:
     also_report(engine, args.second_check)
     token = new_token()
     options = {} if args.models else {"engines": ("rules",), "verify_engines": ()}
+    from app.engine.clinic.connection import Connection  # noqa: E402
     from app.engine.workspace import HistoryStore, PreferencesStore  # noqa: E402
 
     preferences = PreferencesStore(Path(tmp) / "preferences.json")
@@ -127,7 +195,9 @@ with tempfile.TemporaryDirectory() as tmp:
                            retention_days=lambda: preferences.get()["history_retention_days"])
     app = create_app(engine=engine, vault=access, registry=default_registry(), token=token, vault_access=access,
                      models_verified=models.all_verified if args.models else (lambda: False), ui_dir=UI_DIST,
-                     history=history, preferences=preferences, drive_encrypted=args.drive_encrypted,
+                     history=history, preferences=preferences, connection=Connection(Path(tmp) / "clinic.json"),
+                     server_setup=server_setup(Path(tmp) / "server") if args.server_setup else None,
+                     drive_encrypted=args.drive_encrypted,
                      lab_engine=lambda: ClinicPrivacyEngine(vault=None, **options))
     try:
         serve(app, token, ui=True, open_browser=False)

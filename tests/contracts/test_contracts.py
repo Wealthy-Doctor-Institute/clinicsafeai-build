@@ -215,8 +215,14 @@ def test_r6_openapi_report_json_and_pdf():
     assert "x-contains-phi" not in pdf
 
 
+def test_d65_openapi_says_where_the_server_is_and_what_became_of_names_brought_over():
+    schemas = _api()["components"]["schemas"]
+    assert {"here", "names_here", "address", "clinic", "lost", "mode"} == set(schemas["Connection"]["properties"])
+    assert schemas["NamesBrought"]["required"] == list(schemas["NamesBrought"]["properties"]) == ["added", "already", "left", "deleted", "clashes"]
+
+
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.17.0"   # 0.17.0: what the dashboard is given (D-64)
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.18.0"   # 0.18.0: the server set up from the app, names brought over (D-65). 0.17.0: what the dashboard is given (D-64)
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --

@@ -1,11 +1,13 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from "react";
 
 import { api, ApiError, saveFile } from "../api.ts";
+import { useClinic } from "../clinic.ts";
 import { copyText } from "../clipboard.ts";
 import { isCode, type Piece, pieces, restoredPieces } from "../codes.ts";
-import { FileIcon, Icon } from "../components/Icon.tsx";
+import { FileIcon } from "../components/Icon.tsx";
 import { Spinner, Working } from "../components/Spinner.tsx";
 import { useDelayed, useFocusReturn } from "../hooks.ts";
+import { restoredNote } from "../restored.ts";
 import type { RestoreResult, RestoredFile } from "../types.ts";
 
 /** After restoring: the result's Copy button, or the PIN field when there is nothing to copy. */
@@ -54,6 +56,7 @@ function Answer({ parts, restored }: { parts: Piece[]; restored: boolean }) {
  * the right. The codes are recognised as soon as the answer is pasted; the PIN turns them into names. A file
  * comes back as the same type of file (contract 0.4.0). Nothing here is stored. */
 export function Restore() {
+  const clinic = useClinic();                       // signed in: a role takes the place of the PIN
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [saved, setSaved] = useState<Omit<RestoredFile, "blob"> | null>(null);
@@ -145,9 +148,10 @@ export function Restore() {
     setOver(false);
     choose(e.dataTransfer.files?.[0]);
   };
-  const ready = !busy && pin !== "" && (file !== null || text.trim() !== "");
+  const ready = !busy && (clinic !== null || pin !== "") && (file !== null || text.trim() !== "");
   const go = () => { if (ready) void (file ? restoreFile() : restore()); };
   const replaced = result?.restored ?? saved?.restored;
+  const note = saved && restoredNote(saved, Boolean(clinic));
   const settled = useDeferredValue(text);
   const parts = useMemo(() => pieces(settled), [settled]);
   const codes = parts.filter((p) => p.family).length;
@@ -162,7 +166,8 @@ export function Restore() {
     <div className={`review restore${empty ? " blank" : ""}`}>
       <header className="lead">
         <h1>Restore names</h1>
-        {empty && <p>Paste the AI’s answer or add its file, then enter your PIN. The codes turn back into the real names, on this computer only.</p>}
+        {empty && <p>{clinic ? "Paste the AI’s answer or add its file. The codes turn back into the real names."
+          : "Paste the AI’s answer or add its file, then enter your PIN. The codes turn back into the real names, on this computer only."}</p>}
       </header>
       <div className="desk-pair">
         <section className={`restore-card given${over ? " over" : ""}`} aria-label="From the AI" onDragOver={(e) => { e.preventDefault(); setOver(true); }}
@@ -173,7 +178,7 @@ export function Restore() {
           </header>
           {file ? (
             <div className="chosen-file">
-              <FileIcon source={/\.(xlsx|csv)$/i.test(file.name) ? "xlsx" : OVER_THE_CODES.test(file.name) ? "pdf" : "txt"} size={40} />
+              <FileIcon source={/\.(xlsx|csv)$/i.test(file.name) ? "xlsx" : OVER_THE_CODES.test(file.name) ? "pdf" : "txt"} size={36} />
               <strong className="file" title={file.name}>{file.name}</strong>
               {OVER_THE_CODES.test(file.name) && <p className="muted">In a PDF or a picture, names are written over the codes that can be read.</p>}
               <button aria-label="Remove this file" disabled={busy} onClick={() => setFile(null)}>Remove</button>
@@ -200,7 +205,7 @@ export function Restore() {
           </header>
           <div className="half" aria-live="polite">
             {empty && <Example />}
-            {unknownCodes.length > 0 && <p className="banner warn" role="status">Not found on this computer: {unknownCodes.join(", ")}.</p>}
+            {unknownCodes.length > 0 && <p className="banner warn" role="status">Not found {clinic ? "in the clinic’s names" : "on this computer"}: {unknownCodes.join(", ")}.</p>}
             {damaged.length > 0 && (
               <p className="banner warn" role="status">
                 {damaged.length === 1 ? "This looks like a code but is incomplete, so it was" : "These look like codes but are incomplete, so they were"} left
@@ -213,12 +218,7 @@ export function Restore() {
             {!result && settled.trim() && codes === 0 && <p className="muted">There is no complete code such as [PATIENT-7K3Q9F] in this text.</p>}
             {saved && (
               <>
-                {saved.unknown > 0 && (
-                  <p className="banner warn">
-                    {saved.unknown === 1 ? "1 code was" : `${saved.unknown} codes were`} not restored and {saved.unknown === 1 ? "stays as it is" : "stay as they are"}:
-                    not made on this computer, not complete, or not read clearly.
-                  </p>
-                )}
+                {note && <p className="banner warn" role="status">{note}</p>}
                 <p className="banner ok">Saved as {saved.name}.</p>
               </>
             )}
@@ -242,10 +242,12 @@ export function Restore() {
               </div>
             ) : (
               <form className="actions" onSubmit={(e) => { e.preventDefault(); go(); }}>
-                <label className="inline"><Icon name="lock" />PIN
-                  <input type="password" autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value)} data-focus="pin"
-                    onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} />
-                </label>
+                {!clinic && (
+                  <label className="inline">PIN
+                    <input type="password" autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value)} data-focus="pin"
+                      onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} />
+                  </label>
+                )}
                 <button className="primary" type="submit" disabled={!ready} aria-busy={busy}>{busy ? <><Spinner />Restoring…</> : "Restore names"}</button>
               </form>
             )}

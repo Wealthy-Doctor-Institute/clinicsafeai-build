@@ -84,5 +84,7 @@ if sys.platform == "darwin":
     app = BUNDLE(                                        # noqa: F821
         coll, name="ClinicSafeAI.app", icon=str(ASSETS / "icon.icns"), bundle_identifier="ai.clinicsafe.desktop",
         info_plist={"CFBundleDisplayName": "ClinicSafeAI", "CFBundleShortVersionString": VERSION,
-                    "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0"},
+                    "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0",
+                    # macOS 15 and later ask before an app may reach another computer of the network (D-65).
+                    "NSLocalNetworkUsageDescription": "ClinicSafeAI connects to your clinic's own server."},
     )
