@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
@@ -184,10 +185,30 @@ def test_d65_on_windows_the_answer_can_be_read_by_the_person_at_the_screen(monke
     monkeypatch.setattr(server_setup.sys, "platform", "win32")
     monkeypatch.setattr(server_setup.tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(server_setup.tempfile, "mkdtemp", lambda **_: pytest.fail("mkdtemp"))
-    made = []
+    made, ran = [], []
+
+    def windows(command, **_):
+        ran.append(command)
+        return SimpleNamespace(returncode=0, stdout='"clinic-pc\\zoë, md","S-1-5-21-11-22-33-1001"\n')
+
+    monkeypatch.setattr(server_setup.subprocess, "run", windows)
     monkeypatch.setattr(Path, "mkdir", lambda self, *a, **k: made.append((self.parent, a, k)))
-    server_setup.own_folder()
-    assert made == [(tmp_path, (), {})]                                # no mode: the rights of Temp are taken over
+    folder = server_setup.own_folder()
+    assert made == [(tmp_path, (), {})]                                # no mode: that would be for the owner of what is in it
+    # The user's own right is given by name: Temp passes nothing on where it was made anew (a build machine of 2026-12-29).
+    assert ran[-1] == ["icacls", str(folder), "/inheritance:r", "/grant:r", "*S-1-5-21-11-22-33-1001:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F",
+                       "*S-1-5-32-544:(OI)(CI)F"]
+
+
+@pytest.mark.parametrize("answer", ["", "no such command"])
+def test_d65_a_windows_that_does_not_say_who_the_user_is_leaves_the_folder_as_temp_made_it(monkeypatch, tmp_path, answer):
+    from app.launcher import server_setup
+
+    monkeypatch.setattr(server_setup.sys, "platform", "win32")
+    monkeypatch.setattr(server_setup.tempfile, "gettempdir", lambda: str(tmp_path))
+    ran = []
+    monkeypatch.setattr(server_setup.subprocess, "run", lambda command, **_: ran.append(command) or SimpleNamespace(returncode=1, stdout=answer))
+    assert server_setup.own_folder().is_dir() and [command[0] for command in ran] == ["whoami"]
 
 
 def test_sec4_an_answer_nobody_read_is_deleted_when_the_app_opens_again(monkeypatch, tmp_path):
