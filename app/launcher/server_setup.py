@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -80,15 +81,31 @@ def read(path: Path) -> dict | None:
 
 def own_folder() -> Path:
     """
-    A new folder for the answer. On Windows its rights are those of the user's own Temp folder, which everything made in it takes
-    over: not `tempfile.mkdtemp`, whose folders are open to the *owner* of what is in them, and what an administrator's program
-    writes belongs to the administrators. This user could then never read the answer.
+    A new folder for the answer. On Windows not `tempfile.mkdtemp`: its folders are open to the *owner* of what is in them, and what
+    an administrator's program writes belongs to the administrators. This user could then never read the answer.
     """
     if sys.platform != "win32":
         return Path(tempfile.mkdtemp(prefix=_FOLDER))
     folder = Path(tempfile.gettempdir()) / (_FOLDER + secrets.token_hex(8))
     folder.mkdir()
+    _give_to_this_user(folder)
     return folder
+
+
+def _give_to_this_user(folder: Path) -> None:
+    """
+    Windows: the empty folder, and all that comes into it, is open to this user, by their fixed id, and to the system and the
+    administrators. A user's Temp folder passes the same rights on, but not one that a program made anew. When Windows does not say
+    who the user is, the folder stays as it is.
+    """
+    def ask(*command: str) -> str:
+        done = subprocess.run(list(command), stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", check=False,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return done.stdout if done.returncode == 0 else ""
+
+    user = re.search(r'"(S-1-[0-9-]+)"\s*$', ask("whoami", "/user", "/fo", "csv", "/nh"))
+    if user:
+        ask("icacls", str(folder), "/inheritance:r", "/grant:r", *(f"*{sid}:(OI)(CI)F" for sid in (user[1], "S-1-5-18", "S-1-5-32-544")))
 
 
 def _at_work(folder: Path) -> bool:
