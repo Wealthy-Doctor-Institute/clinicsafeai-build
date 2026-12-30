@@ -11,7 +11,8 @@ addresses, an aging bucket "120+" as an age over 89, which then hid every date i
   event ("days_since_dos"), which give the exact date back once the export date is known, and
   for code-like identifiers that no header rule names ("patient_ref", a column of 6-digit codes).
 - ``skip``: no identifier can be in the column, so its cells are neither detected nor verified:
-  true/false flags, numbers that the header or their format names as amounts or counts, and
+  true/false flags, numbers that a whole word of the header or their format (cents, a sign) names
+  as amounts or counts, and
   operational fields such as a status or the payer, when the column has few distinct values.
   The engine checks each distinct operational value once before it trusts the column
   (`ClinicPrivacyEngine._confirm_skips`). Every skipped value must keep that shape in the
@@ -46,11 +47,26 @@ _DERIVED_DATE = re.compile(
 )
 _ID_HEADER = re.compile(r"(?:id|ids|ref|reference|number|num|nbr|no|key|uuid|guid|identifier)$")
 _PERSON_HEADER = re.compile(r"^(?:patient|pt|person|member|subscriber|client|subject|resident|guarantor)")
-_MEASURE_HEADER = re.compile(
-    r"(?:count|total|amount|amt|charge|charges|balance|bal|adjustment|adjustments|receipt|receipts|payment|"
-    r"payments|paid|fee|fees|cost|price|qty|quantity|units|lines|percent|pct|rate|score|days|minutes|hours)$"
-    r"|^(?:total|line|num|number|count|sum|avg|mean|min|max)"
-)
+# A header names an amount or a count by its whole words, never by letters inside a word: "account"
+# ends in "count", "discharge" in "charge", and "county" and "number" begin with a counting word,
+# and each of those columns holds identifiers (review of 2026-12-30).
+_HEADER_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+_MEASURE_LAST = frozenset({
+    "count", "total", "amount", "amt", "charge", "charges", "balance", "bal", "adjustment", "adjustments", "receipt",
+    "receipts", "payment", "payments", "paid", "fee", "fees", "cost", "price", "qty", "quantity", "units", "lines",
+    "percent", "pct", "rate", "score", "days", "minutes", "hours"})
+_MEASURE_FIRST = frozenset({"total", "line", "num", "number", "count", "sum", "avg", "mean", "min", "max"})
+# A header written as one word ("totalcharges", "patientbalance") is an amount only when it is one of
+# these words followed by one of the words above.
+_MEASURE_JOINED_FIRST = frozenset({
+    "total", "sum", "avg", "mean", "net", "gross", "billed", "allowed", "paid", "expected", "patient", "insurance",
+    "claim", "line", "visit", "service", "unit", "copay", "open", "due"})
+# Words that name an identifier. As the last word of a header they are stronger than a counting
+# first word ("Min ID", "Line Number"); a column they name is replaced whole when its values are codes.
+_ID_WORDS = frozenset({
+    "id", "ids", "ref", "reference", "number", "num", "nbr", "no", "key", "uuid", "guid", "identifier", "account",
+    "acct", "mrn", "csn", "har", "chart", "record", "ssn", "npi", "phone", "fax", "zip", "code"})
+_FLOAT_EXPORT = re.compile(r"\.0$")           # a whole number a spreadsheet wrote as "4482913.0"
 _OPERATIONAL_HEADER = re.compile(
     r"(?:status|statusmixed|bucket|priority|escalation|escalationlevel|level|tier|type|category|flag|ambiguous|"
     r"mixed|stage|workflow|queue|payer|payor|payername|payercanonical|insurer|insurername|carrier|carriername|"
@@ -98,39 +114,79 @@ def plan_column(header: str, values: list[str]) -> ColumnPlan:
         return ColumnPlan(SKIP, "empty", shape="values", values=frozenset())
     if key and _DERIVED_DATE.search(key) and all(_NUMBER.fullmatch(v) for v in filled):
         return ColumnPlan(WHOLE, "days_from_a_date", category="DATE")
-    if _is_code_column(key, filled, distinct):
+    if _is_code_column(header, key, filled, distinct):
         category = "MRN" if _PERSON_HEADER.match(key) else "ID"
         return ColumnPlan(WHOLE, "code_like_identifier", category=category)
     if all(v.casefold() in _BOOLEAN for v in filled):
         return ColumnPlan(SKIP, "true_false", shape="boolean")
-    if all(_NUMBER.fullmatch(v) for v in filled) and _is_measure(key, filled):
+    if all(_NUMBER.fullmatch(v) for v in filled) and _is_measure(header, filled):
         return ColumnPlan(SKIP, "amount_or_count", shape="number")
     if key and _OPERATIONAL_HEADER.search(key) and len(distinct) <= MAX_OPERATIONAL_VALUES:
         return ColumnPlan(SKIP, "operational_field", shape="values", values=frozenset(distinct))
     return ColumnPlan(SCAN, "free_text")
 
 
-def _is_code_column(key: str, filled: list[str], distinct: set[str]) -> bool:
+def _header_words(header: str) -> list[str]:
+    return [w.lower() for w in _HEADER_WORD.findall(header or "")]
+
+
+def _measure_header(header: str) -> bool:
+    """Whether the header names an amount or a count: its last word does ("patient_balance",
+    "Visit Count"), or its first word does and the last word names no identifier ("total_cents",
+    "num_claims", but not "Min ID" and never "Number" alone)."""
+    words = _header_words(header)
+    if not words:
+        return False
+    if words[-1] in _ID_WORDS:
+        return False
+    if words[-1] in _MEASURE_LAST:
+        return True
+    if len(words) > 1:
+        return words[0] in _MEASURE_FIRST
+    word = words[0]                              # one word: "totalcharges", never "account" or "discharge"
+    return any(word.startswith(first) and word[len(first):] in _MEASURE_LAST for first in _MEASURE_JOINED_FIRST)
+
+
+def _id_header(header: str, key: str) -> bool:
+    words = _header_words(header)
+    return bool(key and _ID_HEADER.search(key)) or bool(words and words[-1] in _ID_WORDS)
+
+
+def _is_code_column(header: str, key: str, filled: list[str], distinct: set[str]) -> bool:
     """Codes that identify a record: no spaces, a digit in each, many distinct values. Named by
-    the header ("patient_ref", "account_no"), or, without a telling header, fixed-width numbers of
-    five or more digits (a 6-digit patient code is never an amount)."""
+    the header ("patient_ref", "account_no", "Hospital Account"), or, without a telling header,
+    fixed-width numbers of five or more digits (a 6-digit patient code is never an amount), also
+    when a spreadsheet wrote them as "4482913.0"."""
     if len(distinct) < min(MIN_CODE_VALUES, len(filled)):
         return False
-    if key and _MEASURE_HEADER.search(key):
+    if _measure_header(header):
         return False                            # "total_cents" of equal width is still an amount
-    if key and _ID_HEADER.search(key):
+    if _id_header(header, key):
         return all(_CODE.fullmatch(v) and any(ch.isdigit() for ch in v) for v in filled)
-    widths = {len(v) for v in filled}
-    return len(widths) == 1 and min(widths) >= 5 and all(v.isdigit() for v in filled)
+    plain = [_FLOAT_EXPORT.sub("", v) for v in filled]
+    widths = {len(v) for v in plain}
+    return len(widths) == 1 and min(widths) >= 5 and all(v.isdigit() for v in plain)
 
 
-def _is_measure(key: str, filled: list[str]) -> bool:
-    """An amount or count, never an identifier: the header says so, or the values are written as
-    money (decimals, signs, thousands separators). Short whole numbers under any other header are
-    checked: an unlabelled column of 92s and 97s can be ages."""
-    if key and _MEASURE_HEADER.search(key):
+def _written_as_money(value: str) -> bool:
+    """A sign, a currency sign, or cents. A thousands separator alone, or ".0" after a whole number,
+    is how a spreadsheet writes any number, a record number included."""
+    if value[0] in "+-$":
         return True
-    return sum(("." in v) or v[0] in "+-$" or "," in v for v in filled) >= max(1, len(filled) // 10)
+    _, dot, cents = value.rstrip("%").partition(".")
+    return bool(dot) and (len(cents) == 2 or bool(cents.strip("0")))
+
+
+def _is_measure(header: str, filled: list[str]) -> bool:
+    """An amount or count, never an identifier: the header says so, or the values are written as
+    money (cents, signs). Short whole numbers under any other header are checked: an unlabelled
+    column of 92s and 97s can be ages. A header that names an identifier is never an amount."""
+    if _measure_header(header):
+        return True
+    words = _header_words(header)
+    if words and words[-1] in _ID_WORDS:
+        return False
+    return sum(_written_as_money(v) for v in filled) >= max(1, len(filled) // 10)
 
 
 def plan_columns(header: list[str], columns: dict[int, list[str]],
