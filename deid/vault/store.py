@@ -26,7 +26,7 @@ from ..names import NAME_TYPES
 from .keys import (
     KEY_BYTES, KeyStore, VaultKeys, VaultLocked, check_pin_format, new_recovery_passphrase, unwrap_key, wrap_key,
 )
-from .tokens import TOKEN_RE, list_key, new_token, normalize_value, person_key, restore_codes, tokens_in
+from .tokens import TOKEN_RE, list_key, new_token, normalize_value, person_key, restore_codes, stored_keys, tokens_in
 
 SCHEMA_VERSION = 4
 # Version 2 (QA-021): `token_documents` also holds the value as each document writes it and when,
@@ -410,9 +410,9 @@ class SqlCipherVault:
     def _person_of(self, key: str | None) -> str | None:
         if key is None:
             return None
-        row = self._db.execute("SELECT person_id FROM person_names WHERE name_key = ? ORDER BY rowid LIMIT 1",
-                               (key,)).fetchone()
-        return row[0] if row else None
+        rows = self._db.execute("SELECT person_id, written FROM person_names WHERE name_key IN (?, ?) ORDER BY rowid",
+                                stored_keys(key))
+        return next((person for person, written in rows if person_key(written) == key), None)      # D-70: an older key names others too
 
     def _attach(self, token: str, value: str, stamp: str) -> str | None:
         """

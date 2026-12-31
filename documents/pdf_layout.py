@@ -5,7 +5,9 @@ Each page of the download is built new, with PDFium:
 1. the background: a picture of the source page with every text object removed, so what is left is
    lines, boxes, shading, shapes and pictures. It is painted as a page download is (D-32): each
    picture area white except the words read from it, each replaced word read from a picture (and
-   each word that moves, below) white, and each area the reviewer covered dark grey;
+   each word that moves, below) white, and each area the reviewer covered dark grey. A word of the source's own text
+   keeps the picture under it only where this app read the same word in the picture (`PageWork.seen`); behind typed text the
+   picture gives way to its plain colour;
 2. the redacted text of every unit on the page, as real text: each word of the text layer at its
    own origin, size and colour, in the built-in PDF font closest to the source's (Helvetica, Times
    or Courier, bold and italic as in the source), stretched to the width it had; each replacement
@@ -14,8 +16,9 @@ Each page of the download is built new, with PDFium:
    line cannot grow (`_Plan.line`). Words read from pictures (a scan, a pasted label) and the
    source's own invisible text layer lie over the picture as invisible text, so they can be
    selected and searched; where a replacement there needs room, the words after it on its row
-   are written in visible text in their new place. Text under an area the reviewer covered is not
-   written.
+   are written in visible text in their new place. So is a word of that layer whose picture is not on the page because the
+   app could not read it. Where the app read something else, the page has what it read. Text under an area the reviewer
+   covered is not written.
 
 Nothing else from the source is in the file: no font, property, note, link, form field, bookmark,
 attached file or script. Its text is the redacted text and nothing else, so the download re-scan
@@ -36,12 +39,12 @@ import io
 import re
 from collections.abc import Callable
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageStat
 
 from contracts import CanonicalDocument, CoveredArea, DocumentResult
 
 from . import pages
-from ._page_work import Sheet, page_work
+from ._page_work import OFF, Sheet, page_work, places_read
 from ._styled import applied, segments
 from .form_values import TYPED
 from .pdf_adapter import char_styles
@@ -222,15 +225,19 @@ class _Page:
 
 
 # -- the source page without its text -----------------------------------------------------------------
+def _objects(page_raw, form=None) -> list:
+    """What a page, or a form on it, is drawn with."""
+    c = _raw()
+    if form is None:
+        return [c.FPDFPage_GetObject(page_raw, i) for i in range(c.FPDFPage_CountObjects(page_raw))]
+    return [c.FPDFFormObj_GetObject(form, i) for i in range(c.FPDFFormObj_CountObjects(form))]
+
+
 def _strip(page_raw, form=None, invisible: list | None = None) -> None:
     """Remove every text object of a page, inside forms too; the bounds of page-level invisible
     text go to `invisible`. Raises LayoutError for invisible text inside a form (not placed)."""
     c = _raw()
-    if form is None:
-        objects = [c.FPDFPage_GetObject(page_raw, i) for i in range(c.FPDFPage_CountObjects(page_raw))]
-    else:
-        objects = [c.FPDFFormObj_GetObject(form, i) for i in range(c.FPDFFormObj_CountObjects(form))]
-    for obj in objects:
+    for obj in _objects(page_raw, form):
         kind = c.FPDFPageObj_GetType(obj)
         if kind == c.FPDF_PAGEOBJ_TEXT:
             if c.FPDFTextObj_GetTextRenderMode(obj) in _INVISIBLE_MODES:
@@ -244,6 +251,41 @@ def _strip(page_raw, form=None, invisible: list | None = None) -> None:
             c.FPDFPageObj_Destroy(obj)
         elif kind == c.FPDF_PAGEOBJ_FORM:
             _strip(page_raw, obj, invisible)
+
+
+def _strip_the_rest(page_raw, form=None) -> None:
+    """Remove everything but the text of a page, inside forms too, and make the text black."""
+    c = _raw()
+    for obj in _objects(page_raw, form):
+        kind = c.FPDFPageObj_GetType(obj)
+        if kind == c.FPDF_PAGEOBJ_TEXT:
+            c.FPDFPageObj_SetFillColor(obj, 0, 0, 0, 255)
+        elif kind == c.FPDF_PAGEOBJ_FORM:
+            _strip_the_rest(page_raw, obj)
+        elif c.FPDFPage_RemoveObject(page_raw, obj) if form is None else c.FPDFFormObj_RemoveObject(form, obj):
+            c.FPDFPageObj_Destroy(obj)
+        else:
+            raise LayoutError("a picture could not be removed from the page")
+
+
+def text_alone(source: bytes, number: int, dpi: float) -> Image.Image:
+    """The visible text of page `number` in black on white, without anything else the page shows. White when the rest of the
+    page cannot be taken away."""
+    import pypdfium2 as pdfium
+
+    with pages._PDFIUM:
+        pdf = pdfium.PdfDocument(source)
+        try:
+            page = pdf[number - 1]
+            pages.whole_page(page)
+            try:
+                _strip_the_rest(page.raw)
+            except LayoutError:
+                width, height = page.get_size()
+                return Image.new("L", (int(width * dpi / 72) + 1, int(height * dpi / 72) + 1), 255)
+            return page.render(scale=dpi / 72.0, draw_annots=False, may_draw_forms=False).to_pil().convert("L")
+        finally:
+            pdf.close()
 
 
 def textless(source: bytes, number: int, dpi: float = OUTPUT_DPI, strict: bool = True, drawn: bool = True):
@@ -364,6 +406,21 @@ def _same_row(a, b) -> bool:
     return b[1] <= (a[1] + a[3]) / 2 <= b[3] or a[1] <= (b[1] + b[3]) / 2 <= a[3]
 
 
+def _one_for_each_place(items: list[_Item]) -> list[_Item]:
+    """The words of a picture without those that stand at the place of another. What this app read in the picture comes
+    before the source's own text of it, but a replacement in either comes before a word that is kept: no word stays under it."""
+    layer, read = [i for i in items if i.layer], [i for i in items if not i.layer]
+    if not layer or not read:
+        return items
+    read = [r for r in read if r.code or not any(w.code and _on_one_place(r.box, w.box) for w in layer)]
+    return read + [w for w in layer if not any(_on_one_place(r.box, w.box) for r in read)]
+
+
+def _on_one_place(a, b) -> bool:
+    width, height = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    return width > 0.3 * min(a[2] - a[0], b[2] - b[0]) and height > 0.3 * min(a[3] - a[1], b[3] - b[1])
+
+
 def _covered(box, areas) -> bool:
     return any(_inside(box, a.bbox) for a in areas)
 
@@ -371,22 +428,24 @@ def _covered(box, areas) -> bool:
 class _Item:
     """A kept word (its runs) or a replacement (its text and the style of what it replaces) on one
     line, with the box it had in the source. `picture`: read from a picture, so its pixels are on
-    the page and it is written invisibly while it keeps its place."""
+    the page and it is written invisibly while it keeps its place. `layer`: from the source's own invisible text; then
+    `spots` are the boxes it was read in, and `unread` says that its pixels are not on the page, because it was not."""
 
-    __slots__ = ("box", "runs", "code", "style", "picture", "band")
+    __slots__ = ("box", "runs", "code", "style", "picture", "band", "layer", "spots", "unread")
 
-    def __init__(self, box, runs: list | None = None, code: str = "", style: tuple | None = None,
-                 picture: bool = False, band: bool = True) -> None:
+    def __init__(self, box, runs: list | None = None, code: str = "", style: tuple | None = None, picture: bool = False,
+                 band: bool = True, layer: bool = False, spots: list | None = None, unread: bool = False) -> None:
         self.box, self.runs, self.code, self.style, self.picture = box, runs or [], code, style, picture
-        self.band = band
+        self.band, self.layer, self.spots, self.unread = band, layer, spots or [], unread
 
 
 class _Plan:
     """What one page of the download shows: drawing operations in order, and the words read from a
     picture that moved (their pixels are painted white before the picture is placed)."""
 
-    def __init__(self, width: float, height: float, factor: float, units, by_unit, areas, invisible: set[str]) -> None:
+    def __init__(self, width: float, height: float, factor: float, units, by_unit, areas, invisible: set[str], seen: dict) -> None:
         self.width, self.height, self.factor = width, height, factor
+        self.seen = {u.unit_id: seen.get((u.locator.page, u.char_boxes), ()) for u in units if u.unit_id in invisible}
         self.by_unit, self.areas, self.invisible = by_unit, areas, invisible
         self.drawn = [b for u in units for b in u.char_boxes if b]
         self.margin = max((b[2] for b in self.drawn), default=width / factor)
@@ -412,7 +471,7 @@ class _Plan:
 
     def settled(self) -> _Plan:
         """The finished plan, to be kept: without the working lists, which hold the whole page."""
-        self.drawn, self.by_unit, self.areas = [], {}, []
+        self.drawn, self.by_unit, self.areas, self.seen = [], {}, [], {}
         return self
 
     # -- the units --------------------------------------------------------------------------------
@@ -423,20 +482,23 @@ class _Plan:
         pieces = segments(len(boxes), shared, self.by_unit.get(unit.unit_id, []))
         if pieces is None:
             raise LayoutError("the shared text does not follow the findings")
-        picture = style is None
+        picture, layer = style is None, unit.unit_id in self.invisible
+        answers = self.seen.get(unit.unit_id, ())
+        gone, off = ([(start, end) for start, end, place in answers if place == answer] for answer in (None, OFF))
         items: list[_Item] = []
         for piece in pieces:
             if piece[0] == "keep":
                 _, text, start, _ = piece
                 for i, j in _word_spans(boxes, start, start + len(text), text):
                     box = _span_box(boxes, i, j)
-                    if _covered(box, self.areas):
+                    if _covered(box, self.areas) or any(a < j and i < b for a, b in off):
                         continue
                     if picture:
                         word = drawable(text[i - start:j - start])
                         if word.strip():
                             items.append(_Item(box, runs=[(word, self.read_style(box), (box[2] - box[0]) * self.factor)],
-                                               picture=True))
+                                               picture=True, layer=layer, spots=places_read(answers, boxes, i, j),
+                                               unread=any(a < j and i < b for a, b in gone)))
                     else:
                         items.append(_Item(box, runs=self.runs(boxes, style, text, start, i, j)))
                 continue
@@ -446,7 +508,7 @@ class _Plan:
                 continue
             if picture:
                 items.append(_Item(lines[0], code=drawable(text), style=self.read_style(lines[0]), picture=True,
-                                   band=banded(finding)))
+                                   band=banded(finding), layer=layer))
                 continue
             first = next(k for k in range(start, len(boxes)) if boxes[k] is not None)
             if not style[first][4]:
@@ -468,7 +530,7 @@ class _Plan:
         """The words read from pictures, in rows across the blocks text recognition made, top to
         bottom and left to right, so a replacement can move what follows it on its row."""
         rows: list[list[_Item]] = []
-        for item in sorted(self.pool, key=lambda i: (i.box[1], i.box[0])):
+        for item in sorted(_one_for_each_place(self.pool), key=lambda i: (i.box[1], i.box[0])):
             row = next((r for r in rows if _same_row(item.box, r[0].box)), None)
             if row is None:
                 rows.append([item])
@@ -542,8 +604,8 @@ class _Plan:
                 continue
             shift = x - item.box[0] * self.factor
             visible = not item.picture
-            if item.picture and abs(shift) > 0.25:
-                self.moved.append(item.box)
+            if item.picture and (abs(shift) > 0.25 or item.unread):
+                self.moved += [item.box, *item.spots]
                 visible = True
             for n, (piece, s, run_width) in enumerate(item.runs):
                 font = standard_font(s[0])
@@ -601,28 +663,37 @@ def measure(text: str, font: str, size: float) -> float:
     return max(0.01, advance(text, font) * size)
 
 
-def _paint(page, units, by_unit, areas, invisible_units: set[str], moved: list) -> tuple:
+def _paint(page, units, by_unit, areas, invisible_units: set[str], moved: list, seen: dict) -> tuple:
     """
     What is painted on the picture of a page without its text, as plain values, so that a page is
     drawn again only when this changes.
 
     Returns:
         tuple: (what, box in page units) in order: "blank" for each picture area, with "keep" for the
-        words read from it (D-32); "blank" for each replaced word and each word that moved where it was
+        words read from it (D-32) and "plain" for the typed text over it, which is written there again; "blank" for each
+        replaced word and each word that moved where it was
         in the picture (they are written as text), and for faces and codes, whatever was read in them
         (D-47), with their margin in points; "tick" for each ticked box of a form (D-65); "area" for each area the reviewer covered.
     """
-    out = []
-    words = [_span_box(u.char_boxes, i, j) for u in units for i, j in _word_spans(u.char_boxes)] if page.pictures else []
+    out, words = [], []
+    for unit in units if page.pictures else ():
+        answers = seen.get((page.number, unit.char_boxes), ())
+        if unit.unit_id in invisible_units:
+            words += [("keep", 1.0, box) for _, _, box in answers if box]
+        else:
+            what = "keep" if unit.locator.kind == "picture" else "plain"
+            words += [(what, 1.0, _span_box(unit.char_boxes, i, j)) for i, j in _word_spans(unit.char_boxes)]
+    words.sort(key=lambda word: word[0], reverse=True)         # "plain" first: what was read in a picture is kept beside typed text
     for area in page.pictures:
         out.append(("blank", 0.0, tuple(area)))
-        out += [("keep", 1.0, box) for box in words if _inside(box, area)]
+        out += [word for word in words if _inside(word[2], area)]
     out += [("tick", 0.0, tuple(box)) for box in page.ticks]
     for unit in units:
         if unit.locator.kind != "picture" and unit.unit_id not in invisible_units:
             continue                                   # typed text is not in the picture
-        out += [("blank", 1.0, box) for f in applied(by_unit.get(unit.unit_id, []))      # its replacement is on a band over it
-                for box in _line_boxes(unit.char_boxes, f.start, f.end)]
+        for f in applied(by_unit.get(unit.unit_id, [])):                                 # its replacement is on a band over it
+            out += [("blank", 1.0, box) for box in _line_boxes(unit.char_boxes, f.start, f.end)]
+            out += [("blank", 1.0, box) for box in places_read(seen.get((page.number, unit.char_boxes), ()), unit.char_boxes, f.start, f.end)]
     out += [("blank", 1.0, box) for box in moved]
     out += [("blank", 2.0, tuple(box)) for _kind, box in page.marks]
     out += [("area", 0.0, tuple(area.bbox)) for area in areas]
@@ -633,12 +704,14 @@ def _painted(picture: Image.Image, scale: float, paint: tuple) -> bytes:
     """The picture with `paint` on it, as the JPEG a download holds."""
     from .page_writer import draw_tick
 
-    original = picture.copy() if any(what == "keep" for what, _, _ in paint) else picture
+    original = picture.copy() if any(what in ("keep", "plain") for what, _, _ in paint) else picture
     draw = ImageDraw.Draw(picture)
     for what, margin, box in paint:
         spot = _px(box, scale, margin)
         if what == "keep":
             picture.paste(original.crop(spot), spot[:2])
+        elif what == "plain":
+            draw.rectangle(spot, fill=tuple(ImageStat.Stat(original.crop(spot)).median))
         elif what == "tick":
             draw_tick(draw, scale, box)
         else:
@@ -735,7 +808,7 @@ class _Download:
         page, units, sheet = self.pages[number], self.units[number], self.sheet(number)
         invisible = _invisible_units(units, sheet.invisible) if self.is_pdf else set()
         plan = _Plan(sheet.width, sheet.height, sheet.width / page.width if page.width else 1.0, units, self.by_unit,
-                     self.areas.get(number, []), invisible)
+                     self.areas.get(number, []), invisible, self.work.seen)
         for unit in units:
             shared = self.result.redacted_units.get(unit.unit_id)
             if shared is None:
@@ -753,7 +826,7 @@ class _Download:
         """The picture under the page's text, drawn again only when what is painted on it changed."""
         sheet = self.sheet(number)
         paint = _paint(self.pages[number], self.units[number], self.by_unit, self.areas.get(number, []), plan.invisible,
-                       plan.moved)
+                       plan.moved, self.work.seen)
         if sheet.painted != paint:
             sheet.jpeg, sheet.painted = _painted(*self.draw(number), paint), paint
         return sheet.jpeg

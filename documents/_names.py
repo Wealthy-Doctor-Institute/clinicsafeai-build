@@ -42,7 +42,9 @@ def builtin_style_name(name: str | None) -> bool:
     rest = _WORD.sub("", name)
     if not words or re.search(r"[^ ()\-.,_]", rest):
         return False
-    return all(w.isdigit() and len(w) <= 2 or w.lower() in STYLE_WORDS for w in words)
+    numbers = [w for w in words if w.isdigit()]                # "Grid Table 4 Accent 1" has two; more are a number in pieces
+    return (len(numbers) <= 2 and len(numbers) < len(words)
+            and all(len(w) <= 2 if w.isdigit() else w.lower() in STYLE_WORDS for w in words))
 
 
 # Font families of Windows, macOS, Office and the common free families. Lower case.

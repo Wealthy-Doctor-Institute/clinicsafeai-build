@@ -6,7 +6,10 @@ layer, no form fields, notes, links or properties. On every page:
 
 1. each picture area (`Page.pictures`: pictures, drawings, the whole of a scan) is painted white,
    except the words read from it, which are put back: what was not read (a photo, a signature,
-   handwriting, a word read with low confidence) is never in the download;
+   handwriting, a word read with low confidence) is never in the download. Read means read by this app's
+   own text recognition: where a scan brings text of its own, that text says nothing about the picture, and a word of it
+   puts the picture back only where the same word was read there (`PageWork.seen`). Typed text over a picture stays, and
+   what the picture shows behind it goes;
 2. each replaced item is covered at its character boxes (`ContentUnit.char_boxes`) with a light
    grey box that shows its replacement (a code such as [PATIENT-7K3Q9F], or the generalized date);
    an item kept by the reviewer stays as it is, and an item that still needs a check is covered;
@@ -29,12 +32,12 @@ import time
 from collections.abc import Sequence
 from functools import lru_cache
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat
 
 from contracts import Box, CanonicalDocument, CoveredArea, DocumentResult
 
 from . import ocr, pages
-from ._page_work import page_work
+from ._page_work import page_work, places_read
 from ._side_by_side import side_by_side
 from .form_values import TYPED
 
@@ -239,25 +242,49 @@ def _px(box: Box, scale: float, pad: float = 0.0) -> tuple[int, int, int, int]:
             int((box[2] + pad) * scale + 0.999), int((box[3] + pad) * scale + 0.999))
 
 
-def _paint(picture: Image.Image, scale: float, doc: CanonicalDocument, result: DocumentResult,
+def _typed_only(source: bytes, picture: Image.Image, scale: float, number: int, spots: list[tuple[int, int, int, int]]) -> None:
+    """Writes the page's typed text again at `spots`, on the colour most of each has, in black, or in white on a dark one:
+    nothing the picture shows behind the text is left, not even where the two cross."""
+    from .pdf_layout import text_alone, textless
+
+    without_text, text = textless(source, number, scale * 72.0, strict=False)[0], text_alone(source, number, scale * 72.0)
+    for spot in spots:
+        colour = tuple(ImageStat.Stat(without_text.crop(spot)).median)
+        tile = Image.new("RGB", (spot[2] - spot[0], spot[3] - spot[1]), colour)
+        tile.paste((0, 0, 0) if sum(colour) > 330 else BLANK, mask=ImageChops.invert(text.crop(spot)))
+        picture.paste(tile, spot[:2])
+
+
+def _paint(source: bytes, picture: Image.Image, scale: float, doc: CanonicalDocument, result: DocumentResult,
            areas: list[CoveredArea], number: int) -> None:
     original = picture.copy()
     draw = ImageDraw.Draw(picture)
     page = next((p for p in doc.pages if p.number == number), None)
     units = [u for u in doc.units if u.locator.kind in _ON_PAGE and u.locator.page == number and u.char_boxes]
-    read = [box for u in units for box in _words(u.char_boxes)]
+    seen = {u.unit_id: page_work(doc).seen.get((number, u.char_boxes), ()) for u in units}
+    read = [box for u in units if u.locator.kind == "picture" for box in _words(u.char_boxes)]
+    read += [box for u in units for _, _, box in seen[u.unit_id] if box]
+    found = {u.unit_id: {n for i, j, place in seen[u.unit_id] if place for n in range(i, j)} for u in units}
+    typed = [box for u in units if u.locator.kind != "picture"
+             for box in _words([None if n in found[u.unit_id] else box for n, box in enumerate(u.char_boxes)])
+             if any(_inside(box, area) for area in (page.pictures if page else ()))]
     for area in page.pictures if page else ():
         draw.rectangle(_px(area, scale), fill=BLANK)
-        for box in read:
-            if _inside(box, area):
-                spot = _px(box, scale, 1.0)
-                picture.paste(original.crop(spot), spot[:2])
+    if typed:
+        _typed_only(source, picture, scale, number, [_px(box, scale, 1.0) for box in typed])
+        _draw_typed(picture, scale, doc, number)                  # a form is no text of the page
+    for area in page.pictures if page else ():
+        for spot in (_px(box, scale, 1.0) for box in read if _inside(box, area)):
+            picture.paste(original.crop(spot), spot[:2])
     for box in page.ticks if page else ():             # once more: a scanned form was painted over with the rest of its picture
         draw_tick(draw, scale, box)
     for _kind, box in page.marks if page else ():      # faces and codes, whatever was read in them (D-47)
         draw.rectangle(_px(box, scale, 2.0), fill=BLANK)
     for f, unit, i, box in _item_boxes(doc, result, number, scale):
         spot = _px(box, scale, 1.0)
+        if i == 0:
+            for place in places_read(seen[unit.unit_id], unit.char_boxes, f.start, f.end):
+                draw.rectangle(_px(place, scale, 1.0), fill=COVER)
         draw.rectangle(spot, fill=COVER)
         if i == 0 and f.replacement:
             _label(picture, spot, f.replacement, f"[{f.category}]", _fill(unit), _typed(unit))
@@ -468,7 +495,7 @@ class PageDownloadWriter:
             raise ValueError("no such page")
         picture, scale = _page_picture(source, doc, page, PREVIEW_DPI, PREVIEW_SIDE)
         if shared:
-            _paint(picture, scale, doc, result, areas, page)
+            _paint(source, picture, scale, doc, result, areas, page)
         return _png(picture, quick=True)
 
     def download_page(self, source: bytes, doc: CanonicalDocument, result: DocumentResult, areas: list[CoveredArea],
@@ -483,7 +510,7 @@ class PageDownloadWriter:
             return write_pdf_page(source, doc, result, areas, page), 1
         except LayoutError:                      # pictures only, as `write` makes it then
             picture, scale = _page_picture(source, doc, page, OUTPUT_DPI, MAX_PICTURE_SIDE)
-            _paint(picture, scale, doc, result, areas, page)
+            _paint(source, picture, scale, doc, result, areas, page)
             return save_pages([picture], "pdf"), 1
 
     def write(self, source: bytes, doc: CanonicalDocument, result: DocumentResult,
@@ -501,7 +528,7 @@ class PageDownloadWriter:
         frames = []
         for page in doc.pages:
             picture, scale = _page_picture(source, doc, page.number, OUTPUT_DPI, MAX_PICTURE_SIDE)
-            _paint(picture, scale, doc, result, areas, page.number)
+            _paint(source, picture, scale, doc, result, areas, page.number)
             frames.append(picture)
         return save_pages(frames, fmt)
 

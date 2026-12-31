@@ -20,6 +20,9 @@ Each character of a unit's redacted text takes the formatting of the source char
 for (`documents/_styled.py`); a code takes the formatting of the first character of what it
 replaces. The layout walk reads the source's run lengths and formatting, never its text into the
 output. If the layout cannot be rebuilt, `ExportWriter` falls back to the plain Word writer.
+
+The allow-lists below name elements. What their attributes may hold is in `documents/_values.py`: a value is a
+free string in the XML of any file, so it is written only when Word can mean it, and lists and notes are counted anew.
 """
 
 from __future__ import annotations
@@ -29,13 +32,14 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 from xml.etree import ElementTree as ET
-from xml.sax.saxutils import escape, quoteattr, unescape
+from xml.sax.saxutils import escape, quoteattr
 
 from contracts import CanonicalDocument, DocumentResult
 
 from ._names import builtin_style_name, known_font
 from ._styled import owners
 from ._symbols import shown, symbol
+from ._values import WORD, kept
 from .docx_adapter import MAX_PART_BYTES, _local, _parse, _Reader, _Story, run_font
 from .inventory import Inventory, classify_docx_part
 
@@ -48,7 +52,7 @@ _NOT_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 _FIXED = (1980, 1, 1, 0, 0, 0)
 _NS = f'xmlns:w="{_W}" xmlns:r="{_R}"'
 
-# -- allow-lists: element -> allowed children (None: attributes only) ---------------------------------
+# -- allow-lists: element -> allowed children (None: attributes only); their attributes: _values.WORD ----
 _BORDER = {k: None for k in ("top", "left", "bottom", "right", "start", "end", "insideH", "insideV", "tl2br",
                              "tr2bl", "between", "bar")}
 _MARGINS = {k: None for k in ("top", "left", "bottom", "right", "start", "end")}
@@ -84,10 +88,10 @@ STYLE.update({"pPr": PPR, "rPr": RPR, "tblPr": TBLPR, "trPr": TRPR, "tcPr": TCPR
 LEVEL: dict = {k: None for k in ("start", "numFmt", "lvlRestart", "pStyle", "isLgl", "suff", "lvlText", "lvlJc")}
 LEVEL.update({"pPr": PPR, "rPr": RPR})
 _STYLE_REFS = {"pStyle", "rStyle", "tblStyle", "basedOn", "next", "link", "styleLink", "numStyleLink"}
-# Attributes that hold free text in an allowed element: left out.
-_TEXT_ATTRIBUTES = {"tblCaption", "tblDescription", "format"}    # "format": a custom list number format
+_SEPARATORS = ("separator", "continuationSeparator", "continuationNotice")
 _PAGE_FIELDS = {"PAGE", "NUMPAGES", "SECTIONPAGES"}
-_LIST_LABEL = re.compile(r"^(?:%[1-9]|[\s.,:;()\[\]/\\\-–—·•▪◦○●■□◆◇➢➤✓✔*>+=~\uf000-\uf0ff]|o)*$")
+# A list label: places for numbers and signs, or one bullet; a sign font has a letter for each (U+F000 to U+F0FF).
+_LIST_LABEL = re.compile(r"(?:%[1-9]|[\s.,:;()\[\]/\\\-–—·•▪◦○●■□◆◇➢➤✓✔*>+=~])*|\s*[o\uf000-\uf0ff]\s*")
 _THEME_FONT = re.compile(r"^(minor|major)")
 
 
@@ -97,6 +101,15 @@ class LayoutError(Exception):
 
 def _w(name: str) -> str:
     return f"{{{_W}}}{name}"
+
+
+def _given(element: ET.Element) -> list[tuple[str, str]]:
+    """The attributes of an element in Word's own namespace, by their local names."""
+    return [(_local(key), value) for key, value in element.attrib.items() if key.startswith(f"{{{_W}}}")]
+
+
+def _written(attributes: list[tuple[str, str]]) -> str:
+    return "".join(f" w:{name}={quoteattr(value)}" for name, value in attributes)
 
 
 @dataclass
@@ -148,6 +161,8 @@ class _Package:
         self.rpr: list[str] = [""]
         self._rpr_index: dict[str, int] = {"": 0}
         self.style_ids: dict[str, str] = {}
+        self.list_ids: dict[str, str] = {}              # the source's number of a list -> its number in the download
+        self.note_ids: dict[str, dict[str, int]] = {}   # "footnote" or "endnote" -> the same for its notes
         self.theme_fonts: dict[str, str] = {}
         self.used_units: set[str] = set()
 
@@ -166,36 +181,38 @@ class _Package:
 
     # -- allow-listed copy ------------------------------------------------------------------------
     def copy(self, element: ET.Element, spec: dict | None, name: str | None = None) -> str:
+        """An element with the attributes and children it may have; "" when it says nothing without a value that
+        was left out."""
         tag = name or _local(element.tag)
-        attrs = []
-        for key, value in element.attrib.items():
-            if not key.startswith(f"{{{_W}}}") or _local(key) in _TEXT_ATTRIBUTES or _local(key).startswith("rsid"):
-                continue
-            local = _local(key)
-            if local == "val" and tag in _STYLE_REFS:
-                value = self.style_ids.get(value, value)
-            attrs.append(f" w:{local}={quoteattr(value)}")
+        attrs = kept(WORD, tag, [(key, self._renamed(tag, value)) for key, value in _given(element)])
+        if attrs is None:
+            return ""
         if tag == "rFonts":
-            attrs = self._fonts(element, attrs)
+            attrs += self._theme_fonts_by_name(element)
         inner = ""
         if spec:
             inner = "".join(self.copy(child, spec[_local(child.tag)]) for child in element
                             if child.tag.startswith(f"{{{_W}}}") and _local(child.tag) in spec)
-        return f"<w:{tag}{''.join(attrs)}>{inner}</w:{tag}>" if inner else f"<w:{tag}{''.join(attrs)}/>"
+        if tag == "tabs" and not inner:
+            return ""                                    # Word refuses a file with a list of no tab stops
+        return f"<w:{tag}{_written(attrs)}>{inner}</w:{tag}>" if inner else f"<w:{tag}{_written(attrs)}/>"
 
-    def _fonts(self, element: ET.Element, attrs: list[str]) -> list[str]:
+    def _renamed(self, tag: str, value: str) -> str:
+        """What refers to a style or a list, under its name in the download; a list nobody defines is no list (0)."""
+        if tag in _STYLE_REFS:
+            return self.style_ids.get(value, value)
+        return self.list_ids.get(value, "0") if tag == "numId" else value
+
+    def _theme_fonts_by_name(self, element: ET.Element) -> list[tuple[str, str]]:
         """Theme fonts written out by name, so no theme part is needed."""
-        out = [a for a in attrs if not re.match(r" w:(ascii|hAnsi|eastAsia|cs)Theme=", a)]
-        # A font name is free text: only a known family is kept; the run then falls back to the default font.
-        out = [a for a in out if not (m := re.match(r" w:(ascii|hAnsi|eastAsia|cs)=(['\"])(.*)\2$", a))
-               or known_font(unescape(m.group(3), {"&quot;": '"', "&apos;": "'"}))]
+        out = []
         for slot in ("ascii", "hAnsi", "eastAsia", "cs"):
             theme = element.get(_w(f"{slot}Theme"))
             if theme and element.get(_w(slot)) is None:
                 match = _THEME_FONT.match(theme)
                 font = self.theme_fonts.get(match.group(1)) if match else None
                 if font:
-                    out.append(f" w:{slot}={quoteattr(font)}")
+                    out.append((slot, font))
         return out
 
     def style(self, rpr: ET.Element | None, own_font: bool = True) -> int:
@@ -340,8 +357,8 @@ class _Builder:
                     self.inline(branch, para, rpr, deleted)
             elif name in ("footnoteReference", "endnoteReference"):
                 if not deleted:
-                    ref = child.get(_w("id"))
-                    if ref is not None and re.fullmatch(r"-?\d+", ref):
+                    ref = pkg.note_ids.get(name[:-len("Reference")], {}).get(child.get(_w("id")) or "")
+                    if ref is not None:
                         para.marks.append((para.length, f"<w:r>{pkg.rpr[pkg.style(rpr)]}"
                                                          f"<w:{name} w:id=\"{ref}\"/></w:r>"))
             elif name in ("footnoteRef", "endnoteRef", "separator", "continuationSeparator"):
@@ -405,7 +422,7 @@ class _Builder:
 
     def _emit(self, pieces, marks) -> str:
         out: list[str] = []
-        marks = sorted(marks)
+        marks = sorted(marks, key=lambda mark: mark[0])        # two in one place stay in their order
         m = 0
         run: list[str] = []
         current: tuple[int, str | None] | None = None
@@ -483,6 +500,38 @@ def _style_ids(styles: ET.Element | None) -> dict[str, str]:
     return out
 
 
+def _abstract_ids(numbering: ET.Element | None) -> dict[str, str]:
+    """List definitions, counted from 0 as Word counts them: a number of the source could be anybody's record number."""
+    found = numbering.findall(_w("abstractNum")) if numbering is not None else []
+    ids = dict.fromkeys(a.get(_w("abstractNumId")) or "" for a in found)
+    return {source: str(n) for n, source in enumerate(i for i in ids if re.fullmatch(r"[0-9]{1,10}", i))}
+
+
+def _list_ids(numbering: ET.Element | None) -> dict[str, str]:
+    """Lists, counted from 1 as Word counts them (0 is "no list"); one without a definition is none."""
+    if numbering is None:
+        return {}
+    abstract = _abstract_ids(numbering)
+    ids = {}
+    for num in numbering.findall(_w("num")):
+        source, of = num.get(_w("numId")) or "", num.find(_w("abstractNumId"))
+        if re.fullmatch(r"[0-9]{1,10}", source) and of is not None and of.get(_w("val")) in abstract:
+            ids.setdefault(source, str(len(ids) + 1))
+    return ids
+
+
+def _note_ids(root: ET.Element | None, item: str) -> dict[str, int]:
+    """Footnotes or endnotes, counted as Word counts them: the lines above the notes are -1 and 0, the notes 1, 2, ..."""
+    found = root.findall(_w(item)) if root is not None else []
+    notes = {n.get(_w("id")): n.get(_w("type")) in _SEPARATORS for n in found if re.fullmatch(r"-?[0-9]{1,10}", n.get(_w("id")) or "")}
+    lines = 0
+    for is_line in notes.values():
+        if not is_line or lines == 2:
+            break
+        lines += 1
+    return {source: n - lines for n, source in enumerate(notes, start=1)}
+
+
 def _theme_fonts(theme: ET.Element | None) -> dict[str, str]:
     out: dict[str, str] = {}
     if theme is None:
@@ -501,26 +550,24 @@ def _styles_xml(pkg: _Package, styles: ET.Element | None) -> str:
         defaults = styles.find(_w("docDefaults"))
         if defaults is not None:
             out.append(pkg.copy(defaults, {"rPrDefault": {"rPr": RPR}, "pPrDefault": {"pPr": PPR}}))
-        n = 0
+        neutral = {sid: f"Custom style {n}" for n, sid in enumerate(pkg.style_ids, start=1)}
         for style in styles.findall(_w("style")):
             sid = style.get(_w("styleId"))
             if not sid:
                 continue
-            custom = sid in pkg.style_ids
-            attrs = "".join(f" w:{k}={quoteattr(style.get(_w(k)))}" for k in ("type", "default", "customStyle")
-                            if style.get(_w(k)) is not None)
+            attrs = [(k, style.get(_w(k))) for k in ("type", "default", "customStyle") if style.get(_w(k)) is not None]
+            attrs = kept(WORD, "style", attrs + [("styleId", pkg.style_ids.get(sid, sid))])
+            name = style.find(_w("name"))                    # the one `_style_ids` looked at: a second one is left out
             inner = []
             for child in style:
-                name = _local(child.tag)
-                if name not in STYLE or not child.tag.startswith(f"{{{_W}}}"):
+                tag = _local(child.tag)
+                if tag not in STYLE or not child.tag.startswith(f"{{{_W}}}"):
                     continue
-                if name == "name":
-                    n += custom
-                    value = f"Custom style {list(pkg.style_ids).index(sid) + 1}" if custom else child.get(_w("val"), "")
-                    inner.append(f"<w:name w:val={quoteattr(value)}/>")
-                else:
-                    inner.append(pkg.copy(child, STYLE[name]))
-            out.append(f"<w:style{attrs} w:styleId={quoteattr(pkg.style_ids.get(sid, sid))}>{''.join(inner)}</w:style>")
+                if child is name:
+                    inner.append(f"<w:name w:val={quoteattr(neutral.get(sid, child.get(_w('val'), '')))}/>")
+                elif tag != "name":
+                    inner.append(pkg.copy(child, STYLE[tag]))
+            out.append(f"<w:style{_written(attrs)}>{''.join(inner)}</w:style>")
     out.append("</w:styles>")
     return "".join(out)
 
@@ -529,34 +576,31 @@ def _numbering_xml(pkg: _Package, numbering: ET.Element | None) -> str | None:
     if numbering is None:
         return None
     out = [f"<w:numbering {_NS}>"]
+    abstract_ids = _abstract_ids(numbering)
     for abstract in numbering.findall(_w("abstractNum")):
-        aid = abstract.get(_w("abstractNumId"))
-        if aid is None or not aid.isdigit():
+        aid = abstract_ids.get(abstract.get(_w("abstractNumId")) or "")
+        if aid is None:
             continue
         inner = []
         for child in abstract:
             name = _local(child.tag)
-            if name == "multiLevelType":
-                inner.append(pkg.copy(child, None))
-            elif name in ("styleLink", "numStyleLink"):
+            if name in ("multiLevelType", "styleLink", "numStyleLink"):
                 inner.append(pkg.copy(child, None))
             elif name == "lvl":
                 inner.append(_level(pkg, child))
         out.append(f'<w:abstractNum w:abstractNumId="{aid}">{"".join(inner)}</w:abstractNum>')
     for num in numbering.findall(_w("num")):
-        nid = num.get(_w("numId"))
-        if nid is None or not nid.isdigit():
+        nid, of = pkg.list_ids.get(num.get(_w("numId")) or ""), num.find(_w("abstractNumId"))
+        aid = abstract_ids.get(of.get(_w("val")) or "") if of is not None else None
+        if nid is None or aid is None:
             continue
-        inner = []
-        for child in num:
-            name = _local(child.tag)
-            if name == "abstractNumId":
-                inner.append(pkg.copy(child, None))
-            elif name == "lvlOverride":
+        inner = [f'<w:abstractNumId w:val="{aid}"/>']
+        for child in num.findall(_w("lvlOverride")):
+            ilvl = child.get(_w("ilvl"), "0")
+            if WORD["lvlOverride"]["ilvl"](ilvl):
                 parts = [pkg.copy(c, None) if _local(c.tag) == "startOverride" else _level(pkg, c)
                          for c in child if _local(c.tag) in ("startOverride", "lvl")]
-                ilvl = child.get(_w("ilvl"), "0")
-                inner.append(f'<w:lvlOverride w:ilvl={quoteattr(ilvl)}>{"".join(parts)}</w:lvlOverride>')
+                inner.append(f'<w:lvlOverride w:ilvl="{ilvl}">{"".join(parts)}</w:lvlOverride>')
         out.append(f'<w:num w:numId="{nid}">{"".join(inner)}</w:num>')
     out.append("</w:numbering>")
     return "".join(out)
@@ -564,6 +608,8 @@ def _numbering_xml(pkg: _Package, numbering: ET.Element | None) -> str | None:
 
 def _level(pkg: _Package, level: ET.Element) -> str:
     ilvl = level.get(_w("ilvl"), "0")
+    if not WORD["lvl"]["ilvl"](ilvl):
+        return ""                                            # no level of a list
     inner = []
     for child in level:
         name = _local(child.tag)
@@ -577,27 +623,24 @@ def _level(pkg: _Package, level: ET.Element) -> str:
             inner.append(f"<w:lvlText w:val={quoteattr(value)}/>")
         else:
             inner.append(pkg.copy(child, LEVEL[name]))
-    return f"<w:lvl w:ilvl={quoteattr(ilvl)}>{''.join(inner)}</w:lvl>"
+    return f'<w:lvl w:ilvl="{ilvl}">{"".join(inner)}</w:lvl>'
 
 
 def _settings_xml(settings: ET.Element | None) -> str:
     inner = []
     if settings is not None:
-        tab = settings.find(_w("defaultTabStop"))
-        if tab is not None and (tab.get(_w("val")) or "").isdigit():
-            inner.append(f'<w:defaultTabStop w:val="{tab.get(_w("val"))}"/>')
-        if settings.find(_w("evenAndOddHeaders")) is not None:
-            inner.append("<w:evenAndOddHeaders/>")
-        compat = settings.find(_w("compat"))
-        if compat is not None:
-            items = []
-            for item in compat.findall(_w("compatSetting")):
-                name, uri, val = item.get(_w("name")), item.get(_w("uri")), item.get(_w("val"))
-                if name and uri and val and re.fullmatch(r"[\w]{1,40}", name) and re.fullmatch(r"[\w:/.-]{1,80}", uri) \
-                        and re.fullmatch(r"[\w.]{1,10}", val):
-                    items.append(f"<w:compatSetting w:name={quoteattr(name)} w:uri={quoteattr(uri)} w:val={quoteattr(val)}/>")
-            if items:
-                inner.append(f"<w:compat>{''.join(items)}</w:compat>")
+        for name in ("defaultTabStop", "evenAndOddHeaders"):
+            found = settings.find(_w(name))
+            attrs = kept(WORD, name, _given(found)) if found is not None else None
+            if attrs or attrs is not None and name == "evenAndOddHeaders":       # the word alone means yes
+                inner.append(f"<w:{name}{_written(attrs)}/>")
+        items = []
+        for item in settings.findall(f"{_w('compat')}/{_w('compatSetting')}"):
+            attrs = kept(WORD, "compatSetting", _given(item))
+            if attrs is not None and {name for name, value in attrs if value} == {"name", "uri", "val"}:
+                items.append(f"<w:compatSetting{_written(attrs)}/>")
+        if items:
+            inner.append(f"<w:compat>{''.join(items)}</w:compat>")
     return f"<w:settings {_NS}>{''.join(inner)}</w:settings>"
 
 
@@ -636,6 +679,9 @@ def write_docx_layout(source: bytes, doc: CanonicalDocument, result: DocumentRes
         if roots[name] is not None:
             capture.blocks(roots[name], _Story(part, False))
     pkg.style_ids = _style_ids(pkg.root("word/styles.xml") if "word/styles.xml" in names else None)
+    numbering = pkg.root("word/numbering.xml") if "word/numbering.xml" in names else None
+    pkg.list_ids = _list_ids(numbering)
+    pkg.note_ids = {item: _note_ids(roots.get(f"word/{item}s.xml"), item) for item in ("footnote", "endnote")}
     pkg.theme_fonts = _theme_fonts(pkg.root("word/theme/theme1.xml") if "word/theme/theme1.xml" in names else None)
     build = _Builder(pkg, capture.where)
 
@@ -710,12 +756,11 @@ def write_docx_layout(source: bytes, doc: CanonicalDocument, result: DocumentRes
         notes = []
         item = tag[:-1]
         for note in root.findall(_w(item)):
-            nid = note.get(_w("id"))
-            if nid is None or not re.fullmatch(r"-?\d+", nid):
+            nid = pkg.note_ids[item].get(note.get(_w("id")) or "")
+            if nid is None:
                 continue
             kind = note.get(_w("type"))
-            attr = f' w:type={quoteattr(kind)}' if kind in ("separator", "continuationSeparator",
-                                                              "continuationNotice") else ""
+            attr = f' w:type="{kind}"' if kind in _SEPARATORS else ""
             notes.append(f'<w:{item} w:id="{nid}"{attr}>{build.blocks(note, in_cell=True)}</w:{item}>')
         parts[name] = f"<w:{tag} {_NS}>{''.join(notes)}</w:{tag}>"
         new_rels.append(f'<Relationship Id="rId{tag}" Type="{_R}/{tag}" Target="{tag}.xml"/>')
@@ -724,9 +769,9 @@ def write_docx_layout(source: bytes, doc: CanonicalDocument, result: DocumentRes
     parts["word/styles.xml"] = _styles_xml(pkg, pkg.root("word/styles.xml") if "word/styles.xml" in names else None)
     new_rels.append(f'<Relationship Id="rIdStyles" Type="{_R}/styles" Target="styles.xml"/>')
     overrides.append(f'<Override PartName="/word/styles.xml" ContentType="{_DOC}.styles+xml"/>')
-    numbering = _numbering_xml(pkg, pkg.root("word/numbering.xml") if "word/numbering.xml" in names else None)
-    if numbering:
-        parts["word/numbering.xml"] = numbering
+    lists = _numbering_xml(pkg, numbering)
+    if lists:
+        parts["word/numbering.xml"] = lists
         new_rels.append(f'<Relationship Id="rIdNumbering" Type="{_R}/numbering" Target="numbering.xml"/>')
         overrides.append(f'<Override PartName="/word/numbering.xml" ContentType="{_DOC}.numbering+xml"/>')
     parts["word/settings.xml"] = _settings_xml(pkg.root("word/settings.xml") if "word/settings.xml" in names else None)

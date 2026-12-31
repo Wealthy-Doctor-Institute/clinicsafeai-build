@@ -15,7 +15,7 @@ from collections.abc import Callable
 
 from contracts import TOKEN_PATTERN, TOKENIZED_CATEGORIES
 
-from ..names import fold, generation, name_key
+from ..names import full_key
 
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # Crockford Base32: no I, L, O, U
 TOKEN_LENGTH = 6
@@ -35,24 +35,47 @@ def list_key(text: str) -> str:
 
 def person_key(value: str) -> str | None:
     """
-    Lookup key of a person across files (D-54, contract 0.13.0).
+    Lookup key of a person across files (D-54, D-70, contract 0.13.0).
 
     Given names first and surname last, without titles, credentials, accents or case, so
-    "Lee, Sarah MD" and "Dr. Sarah Lee" are one person. A generational suffix keeps a father and
-    his son apart. The key is only ever looked up in the vault; a token is never made from it.
+    "Lee, Sarah MD" and "Dr. Sarah Lee" are one person. Initials and a generational suffix are
+    part of it: "John A. Smith", "John B. Smith" and "John Smith" are three keys, because nothing
+    in two files says that they are one person. The key is only ever looked up in the vault; a
+    token is never made from it.
 
     Args:
         value (str): A name as written, or the full name the linker gave it.
 
     Returns:
-        str | None: "sarah lee", or None for a name too weak to join across files: one word or
-        initials alone.
+        str | None: "sarah lee" or "john smith ^a", or None for a name too weak to join across
+        files: one word or initials alone.
     """
-    words = [fold(w) for w in name_key(value)]
-    if len(words) < 2:
-        return None
-    gen = generation(value)
-    return " ".join(words + ([f"~{gen}"] if gen else []))
+    key = full_key(value)
+    return " ".join(key) if len(key) > 1 and key[1][0] not in "^~" else None
+
+
+# The key 1.5.0 to 1.7.0 stored for a name: without initials, "V", and words that are also a title or a degree.
+_LEFT_OUT = frozenset(
+    "mr mrs ms miss mx dr prof sir madam mister doctor señor señora señorita sra srta don doña monsieur madame mademoiselle mme mlle "
+    "herr frau signor signora signorina senhor senhora md do np pa pa-c rn lpn aprn dnp phd facr facp dds dmd pharmd od dpm mph mba "
+    "crnp fnp fnp-c pac jr sr ii iii iv v".split())
+_ENDS = re.compile(r" ~(?:jr|sr|ii|iii|iv)$")
+
+
+def stored_keys(key: str) -> tuple[str, str]:
+    """
+    The keys a vault can hold a person under: today's, and the one an earlier version wrote (D-70).
+
+    Args:
+        key (str): What `person_key` gives.
+
+    Returns:
+        tuple[str, str]: Both; the second also stands for other people, so whoever looks it up compares the name
+            that was written.
+    """
+    ends = _ENDS.search(key)
+    words = [w for w in key.split() if w[0] not in "^~" and w not in _LEFT_OUT]
+    return key, " ".join(words) + (ends.group() if ends else "")
 
 
 def new_token(category: str) -> str:

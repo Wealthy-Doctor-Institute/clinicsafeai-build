@@ -297,7 +297,7 @@ class EngineService:
         self._wait_for_engine(job, session)
         if job.cancelled:
             raise Cancelled()
-        self._load_word_lists()                  # the clinic's lists, for this and every later file (D-47)
+        self._load_word_lists(needed=True)       # the clinic's lists, for this and every later file (D-47)
         try:
             with self._lock:
                 if background:
@@ -845,22 +845,35 @@ class EngineService:
         if session != self._vault_session and self.clears_lists:
             set_lists([], [])
 
-    def _load_word_lists(self, again: bool = False) -> None:
+    def _load_word_lists(self, again: bool = False, needed: bool = False) -> None:
         """
         Gives the engine the lists kept in the vault, once in each unlocked session.
 
         Args:
             again (bool): Load them even if this session already has, after a change.
+            needed (bool): A file is about to be checked. Without the words the clinic always replaces it would be
+                checked less strictly than the clinic asked, and nobody would be told (D-71).
+
+        Raises:
+            Problem: `word_lists_unreadable`, when they are needed and cannot be read or used.
         """
         if self._lists_session == self._vault_session and not again:
             return
         ready, session = not getattr(self.engine, "loading", False), self._vault_session
         try:
+            store = self._list_store()
+        except Problem:
+            return                               # a mode without lists
+        try:
             with self._lock:                     # read in one's turn: lists saved while this waited are not undone (D-62)
-                lists = self._list_store().word_lists()
+                lists = store.word_lists()
                 self._give_engine(lists.get("always", []), lists.get("never", []), lists.get("remembered", []), session)
         except (Problem, VaultError, ValueError, KeyError, TypeError):
-            return                               # no lists: every file is checked as before
+            self._lists_session = None           # the next file asks for them again
+            locked = self.access is not None and self.access.state() is not VaultState.UNLOCKED
+            if needed and not locked:            # a vault locked meanwhile discards the file anyway (SEC-6)
+                raise Problem("word_lists_unreadable") from None
+            return
         self._lists_session = session if ready else None      # an engine still loading has only checked them
 
     def _touch_lists(self, job_id: str) -> None:

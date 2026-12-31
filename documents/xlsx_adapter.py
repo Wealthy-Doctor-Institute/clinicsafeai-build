@@ -31,6 +31,7 @@ from contracts.tables import column_categories, column_texts, find_header_row, l
 from ._names import APP_NO_TEXT
 from ._symbols import shown
 from ._text import plain_breaks
+from ._values import cell_place
 from .csv_adapter import MAX_CELLS, TOO_MANY_CELLS
 from .image_adapter import READABLE_PICTURES, read_embedded_picture
 from .inventory import (
@@ -50,7 +51,6 @@ MAX_PARTS = 5000
 MAX_PART_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
 _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"     # an encrypted workbook is an OLE file, not a zip package
-_CELL = re.compile(r"([A-Z]{1,3})(\d+)$")
 _BY_NUMBER = re.compile(r"_x([0-9A-Fa-f]{4})_")
 # Built-in number formats that show a date or a time (ECMA-376 part 1, 18.8.30).
 _DATE_FORMATS = set(range(14, 23)) | set(range(27, 37)) | {45, 46, 47} | set(range(50, 59))
@@ -117,13 +117,6 @@ def _texts(element: ET.Element, attributes: bool = False) -> list[str]:
             if piece and piece.strip():
                 out.append(shown_string(piece).strip())
     return out
-
-
-def _column(letters: str) -> int:
-    n = 0
-    for ch in letters:
-        n = n * 26 + ord(ch) - 64
-    return n - 1
 
 
 def _is_date_format(code: str) -> bool:
@@ -337,8 +330,8 @@ class _Workbook:
             for c in row:
                 if _local(c.tag) != "c":
                     continue
-                match = _CELL.match(c.get("r", ""))
-                if not match:
+                place = cell_place(c.get("r", ""))
+                if place is None:                       # none, or one beyond the last cell of a sheet
                     raise ValueError("cell without a reference")
                 text, formula = self.value(c, shared, dates, date1904)
                 if formula:
@@ -346,7 +339,7 @@ class _Workbook:
                     if text is None and c.get("t", "n") == "n":        # a result "" is saved as a string
                         self.inv.warn(RESULTS_NOT_SAVED)
                 if text is not None and text.strip():
-                    cells.append((int(match.group(2)), _column(match.group(1)), text))
+                    cells.append((place[0], place[1] - 1, text))
         self.cells += len(cells)
         if self.cells > MAX_CELLS:
             raise _TooManyCells

@@ -31,7 +31,7 @@ from .keys import (
     KEY_BYTES, KeyStore, RecoveryFailed, VaultKeys, VaultLocked, new_recovery_passphrase, unwrap_key, wrap_key,
 )
 from .store import SqlCipherVault, VaultOutOfReach, _stamp, write_recovery
-from .tokens import TOKEN_RE, normalize_value, person_key
+from .tokens import TOKEN_RE, normalize_value, person_key, stored_keys
 
 _TABLES = (
     "CREATE TABLE IF NOT EXISTS accounts (account_id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE, name TEXT NOT NULL, "
@@ -117,8 +117,10 @@ def _same_or(value: str, category: str, written: str) -> str:
     into every file that is restored."""
     same = normalize_value(category, written) == normalize_value(category, value)
     if category in NAME_TYPES:
-        key = person_key(written)
-        same = _NAME.fullmatch(written) and (same or key is not None and key == person_key(value))
+        keys = person_key(written), person_key(value)
+        # Compared as 1.7.0 did: it gave "John A. Smith" and "John B. Smith" one code, and what each file wrote is the right name (D-70).
+        older = [stored_keys(key)[1] for key in keys] if all(keys) else ["", ""]
+        same = _NAME.fullmatch(written) and (same or " " in older[0] and older[0] == older[1])
     elif category == "IP":                                  # its dots are part of it: 1.23.4.5 is not 12.3.4.5
         same = re.findall(r"\w+", written.casefold()) == re.findall(r"\w+", value.casefold())
     else:

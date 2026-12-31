@@ -98,7 +98,8 @@ _LABEL_WORDS = (
     "claim|claims|ref|reference|payer|payor|insurer|carrier|canonical|ambiguous|mixed|line|lines|count|total|"
     "charge|charges|adjustment|adjustments|receipt|receipts|payment|payments|paid|balance|amount|due|billed|"
     "allowed|workflow|priority|escalation|level|has|is|unreviewed|reviewed|change|changes|days|since|dos|aging|"
-    "bucket|category|flag|stage|queue|tier|source|financial|class|cpt|icd|modifier|place|pos|units|charge")
+    "bucket|category|flag|stage|queue|tier|source|financial|class|cpt|icd|modifier|place|pos|units|charge|"
+    "hospital|clinic|facility|visits|acct|guarantor")
 # The words may be joined by spaces, underscores or other separators ("Member ID", "member_id").
 _COLUMN_LABEL = re.compile(rf"(?i)^\s*(?:(?:{_LABEL_WORDS})(?![a-z0-9])[\s_\-/#.:()]*)+$")
 # A machine-style column name ("tebra_status_mixed", "lineCount"): never a person's name or code.
@@ -244,6 +245,7 @@ class _Job:
     # sheet with its labels down the side -> (its label columns, label -> plan of what stands beside it)
     side: dict[int, tuple[set[int], dict[str, ColumnPlan | None]]] = field(default_factory=dict)
     labels: set[str] = field(default_factory=set)               # unit ids of known column or row names
+    listed: set[str] = field(default_factory=set)               # unit ids of cells under a header: each names one person (D-70)
     # Text left as written by a table plan: known column names and measurements in clinical
     # columns. Permitted where it appears whole in the download re-scan (D-45).
     left: set[str] = field(default_factory=set)
@@ -597,6 +599,7 @@ class ClinicPrivacyEngine:
                 if r <= first:
                     continue
                 for c, unit in row.items():
+                    job.listed.add(unit.unit_id)
                     values.setdefault(c, []).append(unit.text)
                     if unit.column_category:
                         schema[c] = unit.column_category
@@ -629,8 +632,10 @@ class ClinicPrivacyEngine:
                         if r == header:
                             if known_header(unit.text) or _label_text(unit.text):
                                 job.labels.add(unit.unit_id)
-                        elif r > header and plans.get(c) is not None and plans[c].action != SCAN:
-                            job.cell_plans[unit.unit_id] = plans[c]
+                        elif r > header:
+                            job.listed.add(unit.unit_id)
+                            if plans.get(c) is not None and plans[c].action != SCAN:
+                                job.cell_plans[unit.unit_id] = plans[c]
                 continue
             _plan_row_labels(job, rows, beside)
 
@@ -1287,14 +1292,19 @@ class ClinicPrivacyEngine:
         """
         full = [(f, value, len(name_key(value))) for f, value in named]
         ordered = sorted((item for item in full if item[2] >= 2), key=lambda item: -item[2])
-        key = tuple((f.category, value) for f, value, _ in ordered)
+        key = tuple((f.category, value, self._fills_a_cell(job, f, value)) for f, value, _ in ordered)
         if job.name_index is not None and job.name_index[0] == key:
             return job.name_index[1]
         index = NameIndex()
-        for f, value, _ in ordered:
-            index.add(f.category, value)
+        for category, value, listed in key:
+            index.add(category, value, listed)
         job.name_index, job.mentions, job.owners = (key, index), {}, {}
         return index
+
+    @staticmethod
+    def _fills_a_cell(job: _Job, f: Finding, value: str) -> bool:
+        """Whether a name is all there is in a cell of a table with a header."""
+        return f.unit_id in job.listed and value.strip() == job.units[f.unit_id].text.strip()
 
     @staticmethod
     def _owner(job: _Job, index: NameIndex, category: str, value: str) -> tuple[str, ...] | None:

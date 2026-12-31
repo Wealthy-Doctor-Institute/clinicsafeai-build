@@ -10,6 +10,9 @@ module builds an index of the full names already found in a document, then:
 
 Rules that keep it safe:
 - a part shared by two different full names is still replaced, but linked to neither;
+- an initial, a generation or a middle name that two names do not share keeps them apart, and two
+  names that each fill a cell of a table are two people (D-70): two codes for one person is a
+  nuisance, one code for two people is a wrong name in a chart;
 - a doctor's name is never linked to a patient's or a relative's name, and the reverse;
 - a part that is also a common English word ("May", "Will", "Faith") becomes a review item,
   never an automatic replacement;
@@ -23,7 +26,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import lru_cache
 
 from .context import person_context, word_use
@@ -39,6 +44,11 @@ _CREDENTIALS = {"md", "do", "np", "pa", "pa-c", "rn", "lpn", "aprn", "dnp", "phd
                 "dds", "dmd", "pharmd", "od", "dpm", "mph", "mba", "crnp", "fnp", "fnp-c", "pac"}
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 _DROP = _TITLES | _CREDENTIALS | _SUFFIXES
+_NAMED_LIKE_A_TITLE = {"don", "herr"}                                 # "Don Smith", "Michael Herr"
+_GENERATION_NAME = {"junior": "jr", "senior": "sr"}
+# Degrees written with full stops after a name: "Sarah Lee, M.D.". Their letters are nobody's initials.
+_DOTTED_DEGREE = re.compile(r"(?i)(?<=[^\W\d_]{2})(\.?[\s,]+)(?:ph\.\s?d|pharm\.\s?d|m\.\s?d|d\.\s?o|r\.\s?n|n\.\s?p|p\.\s?a|"
+                            r"m\.\s?p\.\s?h|d\.\s?p\.\s?m|d\.\s?d\.\s?s|d\.\s?n\.\s?p)\.?(?=\s*(?:,|$))")
 
 # Name parts that are also ordinary words in clinical English. A capitalized mention of one of
 # these may start a sentence ("May we call...", "Will follow up"), so it is only ever reviewed.
@@ -61,24 +71,135 @@ COMMON_WORDS = {
 _WORD = re.compile(r"[^\W\d_](?:[^\W\d_]|['’-](?=[^\W\d_]))*")
 
 
-def name_key(value: str) -> tuple[str, ...]:
-    """Lookup key for a person's name: given names first, surname last, casefolded, without
-    titles, credentials, suffixes and initials. "Johnson, Mary A." and "Ms. Mary Johnson, MD"
-    give ("mary", "johnson")."""
+@dataclass(frozen=True)
+class NameParts:
+    """
+    A person's name taken apart, given names first.
+
+    Args:
+        words (tuple[str, ...]): Its full words, casefolded: ("john", "smith").
+        initials (tuple[str, ...]): Its single letters, casefolded: ("a",).
+        generation (str): "jr", "sr", "ii", "iii", "iv", "v" or "".
+        written (tuple[str, ...]): Words and initials as written, surname last: ("John", "A.", "Smith").
+    """
+    words: tuple[str, ...] = ()
+    initials: tuple[str, ...] = ()
+    generation: str = ""
+    written: tuple[str, ...] = ()
+
+
+def _degree(segment: list[str], at: int, first: bool, name: list[str]) -> bool:
+    """
+    Whether a word that can be a degree is one here, and not a name ("Kim Do", "Md Rahman", "Pa Houa Vang").
+
+    Args:
+        segment (list[str]): The words between two commas.
+        at (int): The place of the word in it.
+        first (bool): True for the words before the first comma.
+        name (list[str]): Every word of the whole name.
+
+    Returns:
+        bool: True for "Sarah Lee DO" and "Lee, Sarah MD", False for "Kim Do Nguyen" and "Do, Kim".
+    """
+    word, last = segment[at], at == len(segment) - 1
+    folded = word.casefold()
+    if folded not in ("do", "md", "pa"):
+        return True
+    others = [w for w in name if len(w) > 1 and w is not word and w.casefold() not in _DROP - _NAMED_LIKE_A_TITLE]
+    if not last:                                                 # a name goes on after it: "DO Jane Smith" only
+        return at == 0 and word.isupper() and not segment[1].isupper()
+    doctor = any(w.casefold() in ("dr", "doctor") for w in name)
+    if folded != "do":                                           # "Vang, Pa" is a name, "Lee, PA" and "Sarah Lee, Md" are not
+        return not (len(segment) == 1 and not first and word.istitle() and len(others) == 1 and not doctor)
+    if len(segment) == 1 and first:                              # "Do, Kim"
+        return not any(len(w) > 1 and w is not word and w.casefold() not in _TITLES - _NAMED_LIKE_A_TITLE for w in name)
+    if len(segment) == 1:                                        # "Sarah Lee, DO"
+        return True
+    if word.isupper() and not all(w.isupper() for w in others):  # "Sarah Lee DO"
+        return True
+    return word != "Do" and (len(others) >= 2 or doctor)         # "SARAH LEE DO" is a degree, "KIM DO" a name
+
+
+def _title(segment: list[str], at: int, first: bool) -> bool:
+    """Whether a word that can be a title is one here: "Don" is a name in "Don Smith" and "Smith, Don", "Herr" in
+    "Michael Herr"."""
+    folded = segment[at].casefold()
+    if folded == "herr":
+        return at == 0 and first and len(segment) > 1
+    if folded == "don":
+        following = [w for w in segment[at + 1:] if len(w) > 1]
+        return at == 0 and first and (len(following) >= 2 or segment[at] == "don" and bool(following))
+    return True
+
+
+def name_parts(value: str) -> NameParts:
+    """
+    Takes a name apart: titles and degrees go, initials and the generation are kept apart from the words.
+
+    Args:
+        value (str): A name as written: "Smith, John A.", "Dr. Kim Do Nguyen", "Hale Jr., Robert".
+
+    Returns:
+        NameParts: Its parts, empty when nothing in it is a name.
+    """
     text = unicodedata.normalize("NFC", value).replace("’", "'").strip()
-    segments = [s.strip() for s in text.split(",")]
-    segments = [s for s in segments
-                if s and not all(w.casefold().strip(".") in _DROP for w in s.split())]
-    if len(segments) == 2:                   # "Last, First Middle"
-        segments = [segments[1], segments[0]]
-    words = []
-    for segment in segments:
-        for w in _WORD.findall(segment):
-            folded = w.casefold()
-            if folded in _DROP or len(folded) == 1:
-                continue
-            words.append(folded)
-    return tuple(words)
+    while (shorter := _DOTTED_DEGREE.sub(r"\1", text).rstrip(" ,")) != text and shorter:
+        text = shorter
+    segments = [[(m.group(), text_[m.end():m.end() + 1] == ".") for m in _WORD.finditer(text_)] for text_ in text.split(",")]
+    segments = [s for s in segments if s]
+    everyone = [w for s in segments for w, _ in s]
+    generation_, read = "", []
+    for n, segment in enumerate(segments):
+        before = sum(len(w) > 1 and w.casefold() not in _DROP for s in read for w, _ in s)
+        while segment:                                           # what follows a name: a degree, a generation
+            words = [w for w, _ in segment]
+            last, own = words[-1].casefold(), sum(len(w) > 1 and w.casefold() not in _TITLES - _NAMED_LIKE_A_TITLE for w in words[:-1])
+            if last in _CREDENTIALS and _degree(words, len(words) - 1, n == 0, everyone):
+                segment = segment[:-1]
+            elif (last in _SUFFIXES and last != "v" and own + before + (len(words) == 1 and n)
+                  or last == "v" and not segment[-1][1] and (own >= 2 and not before or len(words) == 1 and before >= 2)
+                  or last in _GENERATION_NAME and (own >= 2 or len(words) == 1 and before)):
+                generation_, segment = generation_ or _GENERATION_NAME.get(last, last), segment[:-1]
+            else:
+                break
+        words = [w for w, _ in segment]
+        kept = [(w, dot) for at, (w, dot) in enumerate(segment)
+                if not (w.casefold() in _TITLES and _title(words, at, n == 0)
+                        or w.casefold() in _CREDENTIALS and _degree(words, at, n == 0, everyone)
+                        or w.casefold() in _SUFFIXES and w.casefold() != "v")]
+        if kept and n >= 2 and read and all(len(w) == 1 for w, _ in kept):
+            read[-1] = read[-1] + kept                           # "Smith, John, A."
+        elif kept:
+            read.append(kept)
+    if len(read) == 2:                                           # "Last, First Middle"
+        read = [read[1], read[0]]
+    tokens = [token for segment in read for token in segment]
+    return NameParts(tuple(w.casefold() for w, _ in tokens if len(w) > 1), tuple(w.casefold() for w, _ in tokens if len(w) == 1),
+                     generation_, tuple(w + "." * (dot and len(w) == 1) for w, dot in tokens))
+
+
+def name_key(value: str) -> tuple[str, ...]:
+    """The full words of a person's name: given names first, surname last, casefolded, without
+    titles, credentials, suffixes and initials. "Johnson, Mary A." and "Ms. Mary Johnson, MD"
+    give ("mary", "johnson"). Two people can share it: `full_key` tells them apart."""
+    return name_parts(value).words
+
+
+def full_key(value: str) -> tuple[str, ...]:
+    """
+    What tells one person's name from another's (D-70), without accents and case.
+
+    Args:
+        value (str): A name as written.
+
+    Returns:
+        tuple[str, ...]: Its words, then "^a" for each initial and "~jr" for a generation: ("john", "smith", "^a").
+            Empty for a text without a full word.
+    """
+    parts = name_parts(value)
+    if not parts.words:
+        return ()
+    return (*map(fold, parts.words), *("^" + fold(i) for i in parts.initials), *(["~" + parts.generation] if parts.generation else ()))
 
 
 _KIN_BEFORE = re.compile(
@@ -137,9 +258,6 @@ def _compatible(mention: str, owner: str) -> bool:
 
 
 # -- matching keys -----------------------------------------------------------------------------------
-# A generational suffix tells two people apart ("Robert Hale Jr." and his father "Robert Hale Sr.").
-_GENERATION = re.compile(r"(?i)(?:,|\s)\s*(jr|junior|sr|senior|ii|iii|iv)\.?\s*$")
-_GENERATION_NAME = {"junior": "jr", "senior": "sr"}
 PARTICLES = frozenset({"de", "la", "del", "della", "der", "den", "van", "von", "da", "di", "du", "le", "dos",
                        "das", "do", "ter", "ten", "zu", "af", "bin", "ibn", "al", "el", "y", "e", "ó", "o"})
 # Dotted or capital initials that are everyday clinical abbreviations: replaced as a person's
@@ -159,9 +277,9 @@ _ALIAS_CUE = re.compile(
 
 
 def generation(value: str) -> str:
-    """ "jr", "sr", "ii", "iii", "iv" or "" for a name as written."""
-    m = _GENERATION.search(value.strip())
-    return _GENERATION_NAME.get(m.group(1).lower(), m.group(1).lower()) if m else ""
+    """ "jr", "sr", "ii", "iii", "iv", "v" or "" for a name as written. It tells two people apart ("Robert Hale Jr." and
+    his father "Robert Hale Sr.")."""
+    return name_parts(value).generation
 
 
 def fold(word: str) -> str:
@@ -223,6 +341,27 @@ def _slip_key(base: tuple[str, ...]) -> tuple:
     return len(base), "".join(sorted(base[0])), base[1:-1]
 
 
+def _alike(one: str, other: str) -> bool:
+    """Whether two parts of a name can be the same: "a" and "adam", "ann" and "anne", never "a" and "b"."""
+    if len(one) == 1 or len(other) == 1:
+        return one[0] == other[0]
+    return _translit(one) == _translit(other) or _edits(one, other) <= 1
+
+
+def _pieces(words) -> list[str]:
+    return [_translit(piece) for word in words for piece in {word, *word.split("-")}]
+
+
+def _all_in(few: list[str], many: list[str]) -> bool:
+    left = list(many)
+    for part in few:
+        found = next((p for p in left if _alike(part, p)), None)
+        if found is None:
+            return False
+        left.remove(found)
+    return True
+
+
 def initials_of(value: str) -> str:
     """ "mg" for "M.G." or "MG"; "" when the text is not written as initials."""
     v = value.strip().strip("\"“”'‘’()")
@@ -265,7 +404,7 @@ class _Spelling:
 
 class NameIndex:
     """Full names found in one document and the parts they are made of. Names are compared without
-    accents and case; a generational suffix keeps father and son apart."""
+    accents and case; an initial and a generational suffix keep two people apart (`full_key`)."""
 
     def __init__(self) -> None:
         # Each role a full name has in this document (D-54): one person can be the patient in one
@@ -279,58 +418,81 @@ class NameIndex:
         self._initials: dict[str, set[tuple[str, ...]]] = {}
         self._short: dict[str, set[tuple[str, ...]]] = {}        # given name cut after three letters or more
         self._compiled: list[tuple[str, re.Pattern]] | None = None     # made by _part_patterns()
+        self._listed: set[tuple[str, ...]] = set()               # names that fill a cell of a table
 
-    def _same_person(self, key: tuple[str, ...]) -> tuple[str, ...] | None:
+    def _same_person(self, key: tuple[str, ...], listed: bool = False) -> tuple[str, ...] | None:
         """An indexed name that `key` is another spelling of: the same letters without umlauts
         ("Mueller"), the given names alone ("Mary Ann" for "Mary Ann Whitfield"), or a misspelling
-        with the first name intact ("Maira Gonzales")."""
+        with the first name intact ("Maira Gonzales"). Never one without an initial that `key` has,
+        and never the name in one cell of a list for the name in another ("Anna Hansen", "Anna Hanson")."""
         base, gen = self._base(key), self._generation(key)
+        if len(base) == 2 and base[0] == "don" and not listed:                  # "Don Carlos", after "Carlos Ruiz"
+            called = {k for k in self._parts.get(base[1], ()) if self._base(k)[0] == base[1]}
+            if len(called) == 1:
+                return next(iter(called))
         found = set()
         none: set[tuple[str, ...]] = set()
         for k in (self._loose.whole.get(self._loose.words(base), none) | self._exact.starts.get(base, none)
                   | self._slips.get(_slip_key(base), none)):
             b = self._base(k)
-            if gen and self._generation(k) not in ("", gen) or (not gen and self._generation(k) and b == base):
+            if b == base or listed and k in self._listed:
+                continue
+            if gen and self._generation(k) not in ("", gen) or Counter(self._letters(key)) - Counter(self._letters(k)):
                 continue
             if tuple(map(_translit, b)) == tuple(map(_translit, base)) or (len(b) > len(base) and b[:len(base)] == base) \
                     or _misspelt(b, base):
                 found.add(k)
+        found = {self._fullest(k) for k in found}
         return next(iter(found)) if len(found) == 1 else None
 
     def __bool__(self) -> bool:
         return bool(self._display)
 
     # -- keys -----------------------------------------------------------------------------------
-    @staticmethod
-    def _key(value: str) -> tuple[str, ...]:
-        key = tuple(fold(w) for w in name_key(value))
-        gen = generation(value)
-        return key + ("~" + gen,) if key and gen else key
+    _key = staticmethod(full_key)
 
     @staticmethod
     def _base(key: tuple[str, ...]) -> tuple[str, ...]:
-        return key[:-1] if key and key[-1].startswith("~") else key
+        end = len(key)
+        while end and key[end - 1][0] in "^~":
+            end -= 1
+        return key[:end]
+
+    @staticmethod
+    def _letters(key: tuple[str, ...]) -> list[str]:
+        """The initials of a key: ["a"] for "John A. Smith"."""
+        return [part[1:] for part in key if part[0] == "^"]
 
     @staticmethod
     def _generation(key: tuple[str, ...]) -> str:
         return key[-1][1:] if key and key[-1].startswith("~") else ""
 
-    def add(self, category: str, value: str) -> None:
-        """Index a full name (two or more words after dropping titles and initials)."""
+    def add(self, category: str, value: str, listed: bool = False) -> None:
+        """
+        Index a full name (two or more words after dropping titles and initials).
+
+        Args:
+            category (str): Its type; anything but a name is left out.
+            value (str): The name as written.
+            listed (bool): True for a name that fills a cell of a table. Two different names in a list are
+                two people, however alike they are written (D-70).
+        """
         if category not in NAME_TYPES:
             return
         key = self._key(value)
         base = self._base(key)
         if len(base) < 2:
             return
-        if key not in self._display and (same := self._same_person(key)) is not None:
+        if key not in self._display and (same := self._same_person(key, listed)) is not None:
             self._alias[key] = same                # another spelling of a name already indexed
             key, base = same, base + self._base(same)
+        if listed:
+            self._listed.add(key)
         self._roles.setdefault(key, set()).add(category)
         self._compiled = None
         if key not in self._display:
             self._display[key] = (" ".join(value.replace(",", " ").split()) if "," not in value
-                                  else _display_from_key(value))
+                                  else _in_order(value))
             self._place(key)
         for part in base:
             for piece in {part, *part.split("-")}:
@@ -353,32 +515,82 @@ class NameIndex:
             self._initials.setdefault(form, set()).add(key)
 
     def patients(self) -> set[tuple[str, ...]]:
-        return {k for k, roles in self._roles.items() if "PATIENT" in roles}
+        return {self._fullest(k, "PATIENT") for k, roles in self._roles.items() if "PATIENT" in roles}
 
     def category_of(self, key: tuple[str, ...]) -> str:
         """The highest role a full name has in this document."""
         return max(self._roles[key], key=_PRIORITY.__getitem__)
 
+    # -- one person written with and without an initial (D-70) ---------------------------------------
+    def _plays(self, key: tuple[str, ...], category: str | None) -> bool:
+        return category is None or any(_compatible(category, role) for role in self._roles[key])
+
+    def _fullest(self, key: tuple[str, ...], category: str | None = None) -> tuple[str, ...]:
+        """
+        The fuller form of a name that this document gives only one of: "John A. Smith" for "John Smith".
+
+        Args:
+            key (tuple[str, ...]): A full name of the index.
+            category (str | None): The type of the mention it is looked up for; a doctor's fuller name says
+                nothing about a patient.
+
+        Returns:
+            tuple[str, ...]: That form; `key` itself when there is none, when there are two ("John A. Smith" and
+                "John B. Smith"), or when both are names of a list.
+        """
+        same = self._loose.whole.get(self._loose.words(self._base(key)), ())
+        if len(same) < 2:
+            return key
+        mine, gen, listed = Counter(self._letters(key)), self._generation(key), key in self._listed
+        more = {k: letters for k in same if self._generation(k) == gen and self._plays(k, category) and not (listed and k in self._listed)
+                and mine < (letters := Counter(self._letters(k)))}
+        most = [k for k, letters in more.items() if not any(letters < others for others in more.values())]
+        return most[0] if len(most) == 1 else key
+
+    def _another(self, key: tuple[str, ...], known: tuple[str, ...]) -> bool:
+        """Whether an initial or a middle name says that a mention is not this person: "John B. Smith" is neither
+        "John A. Smith" nor "John Adam Smith". What only one of them has says nothing."""
+        a, b, mine, theirs = self._base(key), self._base(known), self._letters(key), self._letters(known)
+        if not mine and (len(a) == 1 or not theirs and len(a) <= 2):
+            return False
+        if len(a) >= 2 and len(b) >= 2 and (_translit(a[0]) == _translit(b[0]) and _translit(a[-1]) == _translit(b[-1]) or _misspelt(a, b)):
+            a, b = a[1:-1], b[1:-1]
+        else:
+            shared = set(_pieces(a)) & set(_pieces(b))           # "Müller" of "Müller-Lüdenscheidt" too
+            a, b = ([w for w in words if shared.isdisjoint(_pieces([w]))] for words in (a, b))
+        a, b = [*a, *mine], [*b, *theirs]
+        return not _all_in(*sorted((a, b), key=len))
+
+    def _meant(self, key: tuple[str, ...], pool, category: str | None) -> set[tuple[str, ...]]:
+        """The people of `pool` a mention can mean, each once: a name with and without its initial is one person."""
+        pool = {k for k in pool if self._plays(k, category) and not self._another(key, k)}
+        if len(pool) < 2 and key not in pool:
+            return {self._fullest(k, category) for k in pool}
+        whole = self._fullest(key, category) if key in self._display else None
+        pool = {self._fullest(k, category) for k in pool}
+        return {whole} if whole in pool else pool                # written exactly like one of them
+
     # -- who a mention refers to -------------------------------------------------------------------
-    def _by_initials(self, value: str) -> set[tuple[str, ...]]:
+    def _by_initials(self, value: str, category: str | None) -> set[tuple[str, ...]]:
         letters = initials_of(value)
         if not letters:
             return set()
-        with_middle = self._initials.get(letters[0] + "*" + letters[-1], set()) if len(letters) == 3 else set()
-        return self._initials.get(letters, set()) | with_middle
+        pool = set(self._initials.get(letters, ()))
+        if len(letters) == 3:
+            pool |= {k for k in self._initials.get(letters[0] + "*" + letters[-1], ()) if letters[1] in (self._letters(k) or letters[1])}
+        return {self._fullest(k, category) for k in pool if self._plays(k, category)}
 
-    def _candidates(self, value: str) -> set[tuple[str, ...]]:
-        return self._by_name(value) or self._by_initials(value)
+    def _candidates(self, value: str, category: str | None = None) -> set[tuple[str, ...]]:
+        return self._by_name(value, category) or self._by_initials(value, category)
 
-    def _by_name(self, value: str) -> set[tuple[str, ...]]:
-        if (alias := self._alias.get(self._key(value))) is not None:
-            return {alias}
+    def _by_name(self, value: str, category: str | None = None) -> set[tuple[str, ...]]:
         key = self._key(value)
-        base, gen = self._base(key), self._generation(key)
+        if (alias := self._alias.get(key)) is not None:
+            alike = {k for k in self._exact.whole[self._base(alias)] if self._generation(k) == self._generation(alias)}
+            return self._meant(key, alike, category)
+        base, gen, lead = self._base(key), self._generation(key), self._letters(key)
         if not base:
             return set()
-        lead = [w.strip(".").casefold() for w in re.split(r"[\s,]+", value.strip())
-                if len(w.strip(".")) == 1 and w.strip(".").isalpha()]
 
         none: set[tuple[str, ...]] = set()
         for spelling in (self._exact, self._loose):
@@ -388,22 +600,22 @@ class NameIndex:
                 pool = {k for k in pool if self._generation(k) in ("", gen)}
                 exact = {k for k in pool if self._generation(k) == gen}
                 pool = exact or pool
-            if pool:
-                return set(pool)
+            if pool := self._meant(key, pool, category):
+                return pool
             if len(base) == 1:
                 pool = spelling.parts.get(mine[0], none)
                 if lead:
                     pool = {k for k in pool if self._base(k)[0][:1] == lead[0]}
             else:                                            # then "Mary Ann", then "Ann Whitfield"
                 pool = spelling.outer.get((mine[0], mine[-1])) or spelling.starts.get(mine) or spelling.ends.get(mine, none)
-            if pool:
-                return set(pool)
+            if pool := self._meant(key, pool, category):
+                return pool
         if len(base) == 1 and len(base[0]) >= 3:            # a short form of a given name: "Mari" for "Maria"
-            if pool := self._short.get(base[0]):
-                return set(pool)
+            if pool := self._meant(key, self._short.get(base[0], none), category):
+                return pool
         if len(base) >= 2:                                   # a misspelling: "Maira Gonzales" for "Maria Gonzalez"
-            return {k for k in self._slips.get(_slip_key(base), none)
-                    if _misspelt(self._base(k), base) and (not gen or self._generation(k) in ("", gen))}
+            return self._meant(key, {k for k in self._slips.get(_slip_key(base), none)
+                                     if _misspelt(self._base(k), base) and (not gen or self._generation(k) in ("", gen))}, category)
         return set()
 
     def owners_of_parts(self, value: str) -> set[tuple[str, ...]]:
@@ -413,7 +625,7 @@ class NameIndex:
 
     def owner(self, category: str, value: str) -> tuple[str, ...] | None:
         """The one full name this mention refers to, or None when unknown or ambiguous."""
-        candidates = {k for k in self._candidates(value) if any(_compatible(category, r) for r in self._roles[k])}
+        candidates = self._candidates(value, category)
         return next(iter(candidates)) if len(candidates) == 1 else None
 
     def resolve(self, key: tuple[str, ...], mention: str | None = None) -> tuple[str, str]:
@@ -428,7 +640,11 @@ class NameIndex:
         Returns:
             tuple[str, str]: The role and the full name.
         """
-        roles = [r for r in self._roles[key] if mention is None or _compatible(mention, r)] or list(self._roles[key])
+        known = set(self._roles[key])
+        for k in self._loose.whole.get(self._loose.words(self._base(key)), ()):
+            if k != key and self._fullest(k, mention) == key:    # the same person, written without the initial
+                known |= self._roles[k]
+        roles = [r for r in known if mention is None or _compatible(mention, r)] or list(known)
         return max(roles, key=_PRIORITY.__getitem__), self._display[key]
 
     # -- mentions no detector reported -------------------------------------------------------------
@@ -522,10 +738,8 @@ _PARTICLE_BEFORE = re.compile(r"(?<![\w'’-])(?:(?:de|la|del|della|der|den|van|
 _INITIAL_AFTER = re.compile(r" ([A-Z]\b\.?)(?=,? (?:MD|M\.D\.|DO|D\.O\.|NP|PA|PA-C|RN|PhD)\b)")
 
 
-def _display_from_key(value: str) -> str:
-    """"Johnson, Mary" -> "Mary Johnson", keeping the original capitalization."""
-    words = [w for w in _WORD.findall(value.replace("’", "'"))
-             if w.casefold() not in _DROP and len(w) > 1]
-    key = name_key(value)
-    by_fold = {w.casefold(): w for w in words}
-    return " ".join(by_fold.get(k, k) for k in key)
+def _in_order(value: str) -> str:
+    """ "Johnson, Mary A." -> "Mary A. Johnson" and "Hale Jr., Robert" -> "Robert Hale Jr.", as they were written."""
+    parts = name_parts(value)
+    ends = {"jr": "Jr.", "sr": "Sr."}
+    return " ".join([*parts.written, *([ends.get(parts.generation, parts.generation.upper())] if parts.generation else ())])

@@ -58,15 +58,22 @@ def test_d32_a_picture_without_text_gets_the_painted_over_warning():
 
 
 def test_d32_a_word_the_text_layer_has_at_the_same_place_is_not_read_twice():
-    from documents.pdf_adapter import _typed_already
+    from documents.pdf_adapter import _compared, _own_words
 
-    layer = [("vance", (100.0, 200.0, 140.0, 212.0))]
-    same = ocr.Word("Vance", (400, 800, 560, 850), 95, 1, 1, 1)       # pixels at 300 dpi: about (96-134, 192-204)
-    assert _typed_already(same, 72 / 300, (0.0, 0.0), layer)
-    other_word = ocr.Word("Harriet", (400, 800, 560, 850), 95, 1, 1, 1)
-    assert not _typed_already(other_word, 72 / 300, (0.0, 0.0), layer)      # a picture that says something else
-    elsewhere = ocr.Word("Vance", (1400, 2000, 1560, 2050), 95, 1, 1, 1)
-    assert not _typed_already(elsewhere, 72 / 300, (0.0, 0.0), layer)       # a second copy at another place
+    def word(text: str, left: float, top: float) -> ocr.Word:
+        return ocr.Word(text, (left, top, left + 160, top + 50), 95, 1, 1, 1)
+
+    boxes = [(100.0 + 8 * i, 200.0, 108.0 + 8 * i, 212.0) for i in range(6)]
+    own = _own_words([(200.0, 100.0, "Vance,", boxes, (100.0, 200.0, 148.0, 212.0))])
+    # pixels at 300 dpi: 410, 830 is about (98, 199)
+    same, places, other = _compared([word("Vance", 410, 830)], 72 / 300, (0.0, 0.0), own)
+    assert same == {0} and other == [] and [round(v, 1) for v in places[own[0]]] == [98.4, 199.2, 136.8, 211.2]
+    same, places, other = _compared([word("Harriet", 410, 830)], 72 / 300, (0.0, 0.0), own)
+    assert same == set() and places == {} and other == [({0}, {own[0]})]                       # a picture that says something else
+    assert _compared([word("Vance", 1400, 2000)], 72 / 300, (0.0, 0.0), own) == (set(), {}, [])   # a second copy at another place
+    assert _compared([word("vance", 410, 830)], 72 / 300, (0.0, 0.0), own)[0] == set()             # the checks tell Will from will
+    cut = [ocr.Word("Van", (410, 830, 490, 880), 95, 1, 1, 1), ocr.Word("ce", (500, 830, 570, 880), 95, 1, 1, 1)]
+    assert _compared(cut, 72 / 300, (0.0, 0.0), own)[0] == {0, 1}                                  # one word, cut in two
 
 
 def test_d32_words_read_with_low_confidence_are_left_out_and_counted():

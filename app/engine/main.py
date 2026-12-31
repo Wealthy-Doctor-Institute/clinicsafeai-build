@@ -154,7 +154,12 @@ async def _lock_when_idle(service: EngineService) -> None:
     """SEC-7: lock the vault once nobody has used the screen for service.idle_lock_seconds."""
     while True:
         await asyncio.sleep(IDLE_CHECK_SECONDS)
-        fields = await run_in_threadpool(service.lock_if_idle)
+        try:
+            fields = await run_in_threadpool(service.lock_if_idle)
+        except Exception as exc:                 # one failed try must not end the watch: the vault would stay open for good (D-71)
+            audit.event("vault_lock", outcome="error", reason="idle", user_id="local", request_id=audit.new_id(),
+                        error_type=type(exc).__name__)
+            continue
         if fields is not None:
             audit.event("vault_lock", outcome="ok", reason="idle", user_id="local", request_id=audit.new_id(),
                         **fields)

@@ -68,6 +68,8 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "word_lists_changed": (409, "Somebody else changed the word lists in the meantime. Please try again."),
     "invalid_word_lists": (422, "A word list could not be saved. Each always-replace entry needs a type; a never-replace "
                                 "entry must be a word or a name, not a number, a date, an email or a web address."),
+    "word_lists_unreadable": (503, "The clinic's word lists could not be read, so the file was not checked. Please lock ClinicSafeAI, "
+                                   "unlock it and try again. If it happens again, open Settings and save the word lists once more."),
     "word_lists_not_available": (501, "Word lists are not available in this mode."),
     # remembered decisions (contract 0.12.0, D-53)
     "cannot_remember": (409, "Only an ordinary word can be shown as written in later files. A name, a number, an "

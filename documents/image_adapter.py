@@ -112,10 +112,11 @@ class ImageAdapter:
             words = ocr.read_words(frame)
         except ocr.OcrUnavailable:
             return None, []
+        words, codes = picture_checks.words_and_codes(frame, words)
         try:
-            return words, picture_checks.find_marks(frame) if picture_checks.available() else []
+            return words, codes + picture_checks.find_marks(frame) if picture_checks.available() else codes
         except Exception:                      # fail closed: the picture is painted over in any case
-            return words, []
+            return words, codes
 
     @staticmethod
     def _marks(found: list, number: int, inv: Inventory) -> tuple:

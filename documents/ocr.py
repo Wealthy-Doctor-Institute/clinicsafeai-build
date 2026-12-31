@@ -22,7 +22,7 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PIL import Image
@@ -48,6 +48,7 @@ class Word:
     block: int                                # Tesseract's block, paragraph and line numbers
     paragraph: int
     line: int
+    turn: int = 0                             # the text runs this many degrees counter-clockwise: 90 is up, 270 is down
 
 
 def _candidates() -> list[Path]:
@@ -101,8 +102,24 @@ def _folder(program: Path) -> str | None:
     return str(program.parent.absolute()) if sys.platform == "win32" else None
 
 
-def read_words(picture: Image.Image) -> list[Word]:
-    """Every word Tesseract reads in `picture`, in reading order, with its confidence."""
+def read_words(picture: Image.Image, turn: int = 0) -> list[Word]:
+    """
+    Every word Tesseract reads in `picture`, in reading order, with its confidence.
+
+    Args:
+        picture (Image.Image): The picture.
+        turn (int): 90, 180 or 270 where its text is known to run up, upside down or down: it is read turned level, because
+            Tesseract reads only text that is level or runs down.
+
+    Returns:
+        list[Word]: The words, with their boxes in `picture` as it was given.
+
+    Raises:
+        OcrUnavailable: Tesseract is not installed, failed or took too long.
+    """
+    if turn:
+        level = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}[turn]
+        return [replace(word, box=_turned_back(word.box, turn, *picture.size), turn=turn) for word in read_words(picture.transpose(level))]
     program = tesseract_program()
     if program is None:
         raise OcrUnavailable("tesseract_missing")
@@ -122,6 +139,16 @@ def read_words(picture: Image.Image) -> list[Word]:
     if done.returncode != 0:
         raise OcrUnavailable("tesseract_failed")
     return _parse_tsv(done.stdout.decode("utf-8", errors="replace"))
+
+
+def _turned_back(box, turn: int, width: int, height: int) -> tuple[float, float, float, float]:
+    """A box of a picture that was turned level to be read, in the picture as it was (`width` by `height`)."""
+    left, top, right, bottom = box
+    if turn == 90:
+        return top, height - right, bottom, height - left
+    if turn == 180:
+        return width - right, height - bottom, width - left, height - top
+    return width - bottom, left, width - top, right
 
 
 def _parse_tsv(tsv: str) -> list[Word]:
@@ -154,6 +181,20 @@ class Reading:
     box: tuple[float, float, float, float]
 
 
+def _letters(word: Word) -> list[tuple[float, float, float, float]]:
+    """A box for each letter of a word, all of one width, along the way the word runs."""
+    left, top, right, bottom = word.box
+    count = len(word.text)
+    turn = word.turn or (270 if count > 2 and bottom - top > 1.5 * (right - left) else 0)       # Tesseract reads text that runs down as it is
+    if turn in (90, 270):
+        step = (bottom - top) / count
+        out = [(left, top + i * step, right, top + (i + 1) * step) for i in range(count)]
+    else:
+        step = (right - left) / count
+        out = [(left + i * step, top, left + (i + 1) * step, bottom) for i in range(count)]
+    return out[::-1] if turn in (90, 180) else out
+
+
 def blocks(words: list[Word], scale: float = 1.0, offset: tuple[float, float] = (0.0, 0.0)) -> tuple[list[Reading], int]:
     """Group readable words into Tesseract's blocks, each one Reading in reading order. Words under
     MIN_CONFIDENCE are left out; returns the readings and how many words were left out. A box in
@@ -175,11 +216,8 @@ def blocks(words: list[Word], scale: float = 1.0, offset: tuple[float, float] = 
                 gap = "\n" if (word.paragraph, word.line) != previous else " "
                 text += gap
                 boxes.append(None)
-            left, top, right, bottom = (ox + word.box[0] * scale, oy + word.box[1] * scale,
-                                        ox + word.box[2] * scale, oy + word.box[3] * scale)
-            step = (right - left) / max(len(word.text), 1)
-            for i, _ in enumerate(word.text):
-                boxes.append((round(left + i * step, 2), round(top, 2), round(left + (i + 1) * step, 2), round(bottom, 2)))
+            boxes += [tuple(round(v, 2) for v in (ox + left * scale, oy + top * scale, ox + right * scale, oy + bottom * scale))
+                      for left, top, right, bottom in _letters(word)]
             text += word.text
             previous = (word.paragraph, word.line)
         drawn = [b for b in boxes if b]

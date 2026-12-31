@@ -16,9 +16,12 @@ import hashlib
 import importlib.metadata
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 from huggingface_hub import snapshot_download
+
+OPENMED_LIST = ".openmed-integrity.json"
 
 
 def _sha256(path: Path) -> str:
@@ -32,9 +35,9 @@ def _sha256(path: Path) -> str:
 def fetch(repo: str, revision: str, dest: Path) -> dict:
     path = Path(snapshot_download(repo_id=repo, revision=revision, local_dir=str(dest)))
     # Hash every model file (the Hugging Face download cache under .cache is excluded and
-    # deleted later in the build).
+    # deleted later in the build), and so is the list for OpenMed that an earlier run of this script wrote there.
     files = {p.relative_to(path).as_posix(): _sha256(p) for p in sorted(path.rglob("*"))
-             if p.is_file() and ".cache" not in p.relative_to(path).parts}
+             if p.is_file() and ".cache" not in p.relative_to(path).parts and p.name != OPENMED_LIST}
     return {"repo": repo, "revision": revision, "path": str(dest), "files": files}
 
 
@@ -68,7 +71,28 @@ def write_openmed_integrity(entry: dict) -> None:
         "artifact_root": ".",
         "artifacts": [{"path": k, "sha256": v} for k, v in records],
     }
-    Path(entry["path"], ".openmed-integrity.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    Path(entry["path"], OPENMED_LIST).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+def check_pinned(entry: dict, pin: dict) -> None:
+    """
+    Refuses a model whose files are not the ones that were tested (SEC-2, D-71). The manifest alone only says that nothing
+    changed after the download.
+
+    Args:
+        entry (dict): The manifest entry of what was downloaded.
+        pin (dict): The model's entry in model_pins.json, with the SHA-256 of each file.
+
+    Raises:
+        SystemExit: When a file is missing, was added or differs, naming it.
+    """
+    known = pin.get("files")
+    if not known or entry["revision"] not in (pin.get("revision"), pin.get("version")):
+        print(f"note: {entry['repo']} at {entry['revision']} is not the pinned revision; its files were not compared", file=sys.stderr)
+        return
+    wrong = sorted(name for name in known.keys() | entry["files"].keys() if known.get(name) != entry["files"].get(name))
+    if wrong:
+        raise SystemExit(f"{entry['repo']}: these files are not the pinned ones: {', '.join(wrong)}")
 
 
 PINS_FILE = Path(__file__).resolve().parent.parent / "model_pins.json"
@@ -110,6 +134,9 @@ def main() -> None:
         write_openmed_integrity(manifest[-1])
     if a.spacy_package:
         manifest.append(spacy_entry(a.spacy_package))
+    by_repo = {**{p.get("repo"): p for p in pins.values() if isinstance(p, dict)}, f"spacy/{pin('spacy', 'package')}": pins.get("spacy", {})}
+    for entry in manifest:
+        check_pinned(entry, by_repo.get(entry["repo"], {}))
     (out / "MANIFEST.json").write_text(json.dumps(manifest, indent=2))
     print(json.dumps(manifest, indent=2))
 

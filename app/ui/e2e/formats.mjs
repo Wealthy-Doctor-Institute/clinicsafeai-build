@@ -32,7 +32,8 @@ const EXPECT = {
   "note_scanned.pdf": { state: "review", format: "pdf", warning: true },
   "note_scan.pdf": { state: "review", format: "pdf" },
   "note_label.pdf": { state: "review", format: "pdf" },
-  "note_scan_text_layer.pdf": { state: "review", format: "pdf", warning: true },
+  // A scan whose own text is what the app reads in it: nothing to warn about (D-72).
+  "note_scan_text_layer.pdf": { state: "review", format: "pdf", warning: false },
   // Text drawn as shapes, with no words to read: nothing to check or share, so it is refused when it
   // is added, with the reason, and no task is made (QA-026).
   "note_outlined.pdf": { state: "refused", says: "No text could be read in this file" },
@@ -95,6 +96,7 @@ try {
     }
 
     if (expect.warning) await page.locator(".banner.warn").waitFor();
+    if (expect.warning === false) assert.equal(await page.locator(".banner.warn").count(), 0, `${name}: no warning`);
     // A PDF or a picture opens on its pages (D-46); the text marking below reads the Text layout.
     const textLayout = page.getByRole("group", { name: "Layout" }).getByRole("button", { name: "Text", exact: true });
     if (await textLayout.count()) await textLayout.click();

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from contracts import Finding
 
-from .names import NAME_TYPES, fold, name_key
+from .names import NAME_TYPES, full_key
 from .vault.tokens import normalize_value
 
 
@@ -42,7 +42,8 @@ def group_key(category: str, value: str) -> tuple[str, str]:
     Key under which items are the same value.
 
     Names are compared as the name linker compares them: given names first, without titles,
-    credentials, accents or case, so "Liu, Grace" and "grace  liu" are one key. Every other type
+    credentials, accents or case, so "Liu, Grace" and "grace  liu" are one key and "John A. Smith"
+    and "John B. Smith" are two (D-70). Every other type
     uses the vault's lookup key, so "(419) 555-0182" and "419.555.0182" are one key.
 
     Args:
@@ -53,9 +54,8 @@ def group_key(category: str, value: str) -> tuple[str, str]:
         tuple[str, str]: The type and the reduced value. Two types never share a key.
     """
     if category in NAME_TYPES:
-        words = [fold(w) for w in name_key(value)]
-        if words:
-            return category, " ".join(words)
+        if key := full_key(value):
+            return category, " ".join(key)
     return category, normalize_value(category, value)
 
 

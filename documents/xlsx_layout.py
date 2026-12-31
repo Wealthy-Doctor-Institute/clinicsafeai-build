@@ -19,12 +19,14 @@ A text cell is written as an inline string, so nothing can run as a formula; a n
 number where the source cell was a number and its redacted text is still a plain number, or what the
 sheet showed (a time, a filled-in "00482913"). A date cell whose date was cut to its year is written as text, so its date format cannot show the year
 as a date. If the layout cannot be rebuilt, `ExportWriter` falls back to the plain workbook writer.
+
+What the attributes of an allowed element may hold is in `documents/_values.py`: a value is a free string in the XML of
+any file, so it is written only when Excel can mean it, and number formats are counted anew.
 """
 
 from __future__ import annotations
 
 import colorsys
-import copy
 import io
 import re
 import zipfile
@@ -33,9 +35,9 @@ from xml.sax.saxutils import escape, quoteattr
 
 from contracts import CanonicalDocument, DocumentResult
 
-from ._names import known_font
+from ._values import EXCEL, cell_place, cell_range, kept, number_format
 from .inventory import Inventory
-from .xlsx_adapter import _CELL, _column, _local, _Workbook, stored_string
+from .xlsx_adapter import _local, _Workbook, stored_string
 
 _MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -45,10 +47,9 @@ _SHEET = "application/vnd.openxmlformats-officedocument.spreadsheetml"
 _NOT_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
 _NUMBER = re.compile(r"-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
 _FIXED = (1980, 1, 1, 0, 0, 0)
-# A number format with literal words ("Patient "@, \P\t) could show text of the source: General.
-_FORMAT_TEXT = re.compile(r'"[^"]*[^\W\d_][^"]*"|\\[^\W\d_]')
+_FIRST_OWN_FORMAT = 164                 # number formats below are Excel's
 
-COLOR = {"rgb", "theme", "tint", "indexed", "auto"}
+# -- allow-lists: element -> allowed children (None: attributes only); their attributes: _values.EXCEL ----
 FONT = {"b": None, "i": None, "u": None, "strike": None, "sz": None, "color": None, "name": None,
         "family": None, "charset": None, "vertAlign": None, "condense": None, "extend": None, "outline": None,
         "shadow": None}
@@ -67,13 +68,8 @@ def _m(name: str) -> str:
     return f"{{{_MAIN}}}{name}"
 
 
-def _letters(col: int) -> str:
-    out = ""
-    col += 1
-    while col:
-        col, rem = divmod(col - 1, 26)
-        out = chr(65 + rem) + out
-    return out
+def _written(attributes: dict[str, str]) -> str:
+    return "".join(f" {name}={quoteattr(value)}" for name, value in attributes.items())
 
 
 class _Theme:
@@ -104,10 +100,7 @@ class _Theme:
         if base is None:
             return None
         if tint:
-            try:
-                amount = float(tint)
-            except ValueError:
-                amount = 0.0
+            amount = float(tint)
             r, g, b = (int(base[i:i + 2], 16) / 255 for i in (0, 2, 4))
             h, lum, s = colorsys.rgb_to_hls(r, g, b)
             lum = lum * (1 + amount) if amount < 0 else lum * (1 - amount) + amount
@@ -117,37 +110,53 @@ class _Theme:
 
 
 class _Copier:
-    def __init__(self, theme: _Theme) -> None:
-        self.theme = theme
+    """Elements of the source with the attributes and children they may have. `styles` is the source's style part:
+    what refers to a format must find it there, and the workbook's own number formats are counted anew."""
 
-    def attrs(self, element: ET.Element, allowed: set[str] | None = None, drop: set[str] = frozenset()) -> str:
-        out = []
-        for key, value in element.attrib.items():
-            if "}" in key:
-                continue                                   # r:id and other namespaced attributes
-            if (allowed is not None and key not in allowed) or key in drop:
-                continue
-            out.append(f" {key}={quoteattr(value)}")
-        return "".join(out)
+    def __init__(self, theme: _Theme, styles: ET.Element | None) -> None:
+        self.theme = theme
+        found = styles.findall(f"{_m('numFmts')}/{_m('numFmt')}") if styles is not None else []
+        own = dict.fromkeys(f.get("numFmtId", "") for f in found if re.fullmatch(r"[0-9]{1,10}", f.get("numFmtId", "")))
+        own = [source for source in own if int(source) >= _FIRST_OWN_FORMAT]
+        self.formats = {str(n): str(n) for n in range(_FIRST_OWN_FORMAT)}
+        self.formats |= {source: str(n) for n, source in enumerate(own, start=_FIRST_OWN_FORMAT)}
+
+        def count(group: str, item: str) -> int:
+            return max(1, len(styles.findall(f"{_m(group)}/{_m(item)}")) if styles is not None else 1)
+
+        cells = count("cellXfs", "xf")
+        self.limits = {("xf", "numFmtId"): _FIRST_OWN_FORMAT + len(own), ("xf", "fontId"): count("fonts", "font"),
+                       ("xf", "fillId"): count("fills", "fill"), ("xf", "borderId"): count("borders", "border"),
+                       ("xf", "xfId"): count("cellStyleXfs", "xf"), ("cellStyle", "xfId"): count("cellStyleXfs", "xf"),
+                       ("c", "s"): cells, ("row", "s"): cells, ("col", "style"): cells}
+
+    def attrs(self, element: ET.Element) -> dict[str, str] | None:
+        """The attributes that may be written; None when the element says nothing without one that was left out."""
+        tag = _local(element.tag)
+        found = kept(EXCEL, tag, [(key, self.formats.get(value, "") if key == "numFmtId" else value)
+                                  for key, value in element.attrib.items()])
+        if found is None:
+            return None
+        return {key: value for key, value in found
+                if (tag, key) not in self.limits or value and int(value) < self.limits[tag, key]}
 
     def color(self, element: ET.Element, tag: str) -> str:
-        theme, tint = element.get("theme"), element.get("tint")
-        if theme is not None:
-            rgb = self.theme.rgb(theme, tint)
-            if rgb:
-                return f'<{tag} rgb="{rgb}"/>'
-        return f"<{tag}{self.attrs(element, COLOR)}/>"
+        found = self.attrs(element) or {}
+        rgb = self.theme.rgb(found["theme"], found.get("tint")) if "theme" in found else None
+        return f'<{tag} rgb="{rgb}"/>' if rgb else f"<{tag}{_written(found)}/>"
 
-    def copy(self, element: ET.Element, spec: dict | None, drop: set[str] = frozenset()) -> str:
+    def copy(self, element: ET.Element, spec: dict | None) -> str:
         tag = _local(element.tag)
         if tag in ("color", "fgColor", "bgColor", "tabColor"):
             return self.color(element, tag)
+        attrs = self.attrs(element)
+        if attrs is None:
+            return ""
         inner = ""
         if spec:
             inner = "".join(self.copy(child, spec[_local(child.tag)]) for child in element
                             if child.tag.startswith(f"{{{_MAIN}}}") and _local(child.tag) in spec)
-        attrs = self.attrs(element, None, drop | {"scheme"} if tag == "font" else drop)
-        return f"<{tag}{attrs}>{inner}</{tag}>" if inner else f"<{tag}{attrs}/>"
+        return f"<{tag}{_written(attrs)}>{inner}</{tag}>" if inner else f"<{tag}{_written(attrs)}/>"
 
 
 # Words of Excel's built-in cell style names ("Normal", "Comma [0]", "20% - Accent1", "Heading 1", "Check Cell").
@@ -157,18 +166,10 @@ input output calculation check cell linked total good bad neutral accent explana
 
 def _excel_style_name(name: str) -> bool:
     """A cell style name made of Excel's own words: any other name is free text and is not kept (SEC-11)."""
-    words = re.findall(r"[A-Za-z]+|\d+", name or "")
-    return (bool(words) and len(name) <= 40 and not re.search(r"[^\w %\[\]()-]", name)
-            and all(w.isdigit() or w.lower() in _EXCEL_STYLE_WORDS for w in words))
-
-
-def _known_font_only(font: ET.Element) -> ET.Element:
-    """A font with its name left out unless it is a known family: a font name is free text (SEC-11)."""
-    out = copy.copy(font)
-    for child in list(out):
-        if _local(child.tag) == "name" and not known_font(child.get("val")):
-            out.remove(child)
-    return out
+    words = re.findall(r"[A-Za-z]+|\d+", name)
+    numbers = [w for w in words if w.isdigit()]                # "20% - Accent1" has two; more are a number in pieces
+    return (len(numbers) <= 2 and len(numbers) < len(words) and len(name) <= 40 and not re.search(r"[^A-Za-z0-9 %\[\]()_-]", name)
+            and all(len(w) <= 2 if w.isdigit() else w.lower() in _EXCEL_STYLE_WORDS for w in words))
 
 
 def _styles(copier: _Copier, root: ET.Element | None) -> str:
@@ -179,20 +180,17 @@ def _styles(copier: _Copier, root: ET.Element | None) -> str:
                    '</fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs>'
                    '<cellXfs count="1"><xf/></cellXfs></styleSheet>')
         return "".join(out)
-    formats = root.find(_m("numFmts"))
-    if formats is not None:
-        items = []
-        for fmt in formats.findall(_m("numFmt")):
-            code = fmt.get("formatCode", "General")
-            if _FORMAT_TEXT.search(code) or len(code) > 120:
-                code = "General"
-            items.append(f'<numFmt numFmtId={quoteattr(fmt.get("numFmtId", "0"))} formatCode={quoteattr(code)}/>')
+    formats = {}
+    for fmt in root.findall(f"{_m('numFmts')}/{_m('numFmt')}"):
+        number, code = (copier.attrs(fmt) or {}).get("numFmtId"), fmt.get("formatCode", "General")
+        if number:
+            formats[number] = code if number_format(code) else "General"
+    if formats:
+        items = [f'<numFmt numFmtId="{number}" formatCode={quoteattr(code)}/>' for number, code in formats.items()]
         out.append(f'<numFmts count="{len(items)}">{"".join(items)}</numFmts>')
     for group, item, spec in (("fonts", "font", FONT), ("fills", "fill", FILL), ("borders", "border", BORDER)):
         node = root.find(_m(group))
         found = node.findall(_m(item)) if node is not None else []
-        if group == "fonts":
-            found = [_known_font_only(e) for e in found]
         items = [copier.copy(e, spec) for e in found]
         if not items:
             items = {"fonts": ["<font/>"], "fills": ['<fill><patternFill patternType="none"/></fill>'],
@@ -206,11 +204,11 @@ def _styles(copier: _Copier, root: ET.Element | None) -> str:
     if styles is not None:
         items = []
         for n, style in enumerate(styles.findall(_m("cellStyle")), start=1):
-            builtin = style.get("builtinId")
-            name = style.get("name", "") if builtin is not None and _excel_style_name(style.get("name", "")) \
-                else f"Style {n}"
-            extra = f' builtinId="{builtin}"' if builtin is not None and builtin.isdigit() else ""
-            items.append(f'<cellStyle name={quoteattr(name)} xfId={quoteattr(style.get("xfId", "0"))}{extra}/>')
+            attrs = copier.attrs(style)
+            builtin = attrs.get("builtinId")
+            name = style.get("name", "") if builtin and _excel_style_name(style.get("name", "")) else f"Style {n}"
+            extra = f' builtinId="{builtin}"' if builtin else ""
+            items.append(f'<cellStyle name={quoteattr(name)} xfId="{attrs.get("xfId", "0")}"{extra}/>')
         out.append(f'<cellStyles count="{len(items)}">{"".join(items)}</cellStyles>')
     out.append('<dxfs count="0"/>')
     colors = root.find(_m("colors"))
@@ -241,7 +239,7 @@ def write_xlsx_layout(source: bytes, doc: CanonicalDocument, result: DocumentRes
     dates = book.date_styles()
     styles_root = book.part("xl/styles.xml")
     theme_name = next((t for t in targets.values() if t.startswith("xl/theme/")), "xl/theme/theme1.xml")
-    copier = _Copier(_Theme(book.part(theme_name)))
+    copier = _Copier(_Theme(book.part(theme_name)), styles_root)
     cells_of: dict[tuple[int, int, int], str] = {}
     for unit in doc.units:
         loc = unit.locator
@@ -250,6 +248,7 @@ def write_xlsx_layout(source: bytes, doc: CanonicalDocument, result: DocumentRes
                 raise LayoutError("a cell has no redacted text")
             cells_of[(loc.table, loc.row, loc.col)] = unit.unit_id
     sheets = [e for e in workbook.iter() if _local(e.tag) == "sheet"]
+    copier.limits |= {("workbookView", key): len(sheets) for key in ("activeTab", "firstSheet")}
     placed: set[str] = set()
     parts: dict[str, str] = {}
     entries = []
@@ -266,11 +265,8 @@ def write_xlsx_layout(source: bytes, doc: CanonicalDocument, result: DocumentRes
     if set(cells_of.values()) - placed:
         raise LayoutError("some cells were not placed")          # never drop checked text silently
 
-    views = workbook.find(_m("bookViews"))
-    view = ""
-    if views is not None and views.find(_m("workbookView")) is not None:
-        v = views.find(_m("workbookView"))
-        view = f'<bookViews><workbookView{copier.attrs(v, {"activeTab", "firstSheet", "tabRatio"})}/></bookViews>'
+    window = workbook.find(f"{_m('bookViews')}/{_m('workbookView')}")
+    view = f"<bookViews>{copier.copy(window, None)}</bookViews>" if window is not None else ""
     props = '<workbookPr date1904="1"/>' if date1904 else ""
     sheet_list = "".join(f'<sheet name={quoteattr(name)} sheetId="{i + 1}" r:id="rIdSheet{i + 1}"/>' for name, i in entries)
     parts["xl/workbook.xml"] = (f'<workbook xmlns="{_MAIN}" xmlns:r="{_REL}">{props}{view}<sheets>{sheet_list}</sheets>'
@@ -304,12 +300,12 @@ def _sheet(copier: _Copier, root: ET.Element, index: int, cells_of: dict, result
     texts: dict[tuple[int, int], tuple[ET.Element, str]] = {}
     for row in rows:
         for c in row.findall(_m("c")):
-            match = _CELL.match(c.get("r", ""))
-            if not match:
+            place = cell_place(c.get("r", ""))
+            if place is None:
                 raise LayoutError("a cell without a reference")
             text, _ = book.value(c, shared, dates, date1904)
             if text is not None and text.strip():
-                texts[(int(match.group(2)), _column(match.group(1)))] = (c, text)
+                texts[place[0], place[1] - 1] = (c, text)
     first = min((r for r, _ in texts), default=1)
     out = [f'<worksheet xmlns="{_MAIN}" xmlns:r="{_REL}">']
     wide: dict[int, int] = {}                              # column -> longest redacted value written
@@ -318,28 +314,27 @@ def _sheet(copier: _Copier, root: ET.Element, index: int, cells_of: dict, result
         inner = "".join(copier.copy(e, None) for e in props if _local(e.tag) in ("tabColor", "outlinePr", "pageSetUpPr"))
         out.append(f"<sheetPr>{inner}</sheetPr>" if inner else "")
     dimension = root.find(_m("dimension"))
-    if dimension is not None and re.fullmatch(r"[A-Z]{1,3}\d+(?::[A-Z]{1,3}\d+)?", dimension.get("ref", "")):
+    if dimension is not None and cell_range(dimension.get("ref", "")):
         out.append(f'<dimension ref="{dimension.get("ref")}"/>')
     views = root.find(_m("sheetViews"))
     if views is not None:
-        items = [copier.copy(v, SHEET_VIEW) for v in views.findall(_m("sheetView"))]
-        out.append(f"<sheetViews>{''.join(items)}</sheetViews>" if items else "")
+        items = "".join(copier.copy(v, SHEET_VIEW) for v in views.findall(_m("sheetView")))
+        out.append(f"<sheetViews>{items}</sheetViews>" if items else "")
     fmt = root.find(_m("sheetFormatPr"))
     if fmt is not None:
         out.append(copier.copy(fmt, None))
     cols_at = len(out)                                     # columns are written once the values are known
     out.append("<sheetData>")
     for row in rows:
-        try:
-            number = int(row.get("r", "0"))
-        except ValueError:
-            raise LayoutError("a row without a number") from None
+        place = cell_place("A" + row.get("r", ""))
+        if place is None:
+            raise LayoutError("a row without a number")
+        number = place[0]
         cells = []
         for c in row.findall(_m("c")):
             ref = c.get("r", "")
-            match = _CELL.match(ref)
-            col = _column(match.group(1))
-            style = f' s="{c.get("s")}"' if (c.get("s") or "").isdigit() else ""
+            col = cell_place(ref)[1] - 1
+            style = _written(copier.attrs(c))
             found = texts.get((number, col))
             if found is None:
                 cells.append(f'<c r="{ref}"{style}/>')         # an empty cell keeps its borders and fill
@@ -353,34 +348,36 @@ def _sheet(copier: _Copier, root: ET.Element, index: int, cells_of: dict, result
             if len(value) > len(before) and "\n" not in value:      # only what got longer (a code)
                 wide[col] = max(wide.get(col, 0), len(value))
             cells.append(_cell(ref, style, source_cell, value, dates, same=value == before and _kept_format(book, source_cell)))
-        out.append(f'<row r="{number}"{copier.attrs(row, {"ht", "customHeight", "s", "customFormat", "outlineLevel", "collapsed"})}>'
-                   f'{"".join(cells)}</row>')
+        out.append(f'<row r="{number}"{_written(copier.attrs(row))}>{"".join(cells)}</row>')
     out.append("</sheetData>")
     out.insert(cols_at, _columns(copier, root.find(_m("cols")), wide, _default_width(root)))
     merges = root.find(_m("mergeCells"))
     if merges is not None:
-        refs = [m.get("ref", "") for m in merges.findall(_m("mergeCell"))
-                if re.fullmatch(r"[A-Z]{1,3}\d+:[A-Z]{1,3}\d+", m.get("ref", ""))]
+        refs = [m.get("ref", "") for m in merges.findall(_m("mergeCell")) if _two_corners(m.get("ref", ""))]
         if refs:
             out.append(f'<mergeCells count="{len(refs)}">' + "".join(f'<mergeCell ref="{r}"/>' for r in refs)
                        + "</mergeCells>")
     filters = root.find(_m("autoFilter"))
-    if filters is not None and re.fullmatch(r"[A-Z]{1,3}\d+:[A-Z]{1,3}\d+", filters.get("ref", "")):
+    if filters is not None and _two_corners(filters.get("ref", "")):
         out.append(f'<autoFilter ref="{filters.get("ref")}"/>')
     margins = root.find(_m("pageMargins"))
     if margins is not None:
         out.append(copier.copy(margins, None))
     setup = root.find(_m("pageSetup"))
     if setup is not None:
-        out.append(f"<pageSetup{copier.attrs(setup, {'orientation', 'paperSize', 'scale', 'fitToWidth', 'fitToHeight'})}/>")
+        out.append(copier.copy(setup, None))
     out.append("</worksheet>")
     return "".join(out)
+
+
+def _two_corners(ref: str) -> bool:
+    return ":" in ref and cell_range(ref)
 
 
 def _kept_format(book: _Workbook, cell: ET.Element) -> bool:
     """Whether the download writes the number format of this cell as it is (not one with words: `_styles`)."""
     code = book.codes.get(int(cell.get("s", "0")) if (cell.get("s") or "0").isdigit() else 0, "")
-    return not _FORMAT_TEXT.search(code) and len(code) <= 120
+    return number_format(code)
 
 
 def _cell(ref: str, style: str, source: ET.Element, text: str, dates: set[int], same: bool = False) -> str:
@@ -417,6 +414,9 @@ def _columns(copier: _Copier, cols: ET.Element | None, wide: dict[int, int], def
     need = {c: n + 2.0 for c, n in wide.items()}
     items, covered = [], set()
     for col in cols.findall(_m("col")) if cols is not None else []:
+        xml = copier.copy(col, None)
+        if not xml:
+            continue
         try:
             lo, hi = int(col.get("min", "0")) - 1, int(col.get("max", "0")) - 1
             width = float(col.get("width", default))
@@ -424,7 +424,6 @@ def _columns(copier: _Copier, cols: ET.Element | None, wide: dict[int, int], def
             continue
         covered.update(range(lo, hi + 1))
         target = max([width] + [need[c] for c in range(lo, hi + 1) if c in need])
-        xml = copier.copy(col, None)
         if target > width + 0.01:
             xml = re.sub(r' width="[^"]*"', "", xml).replace("<col", f'<col width="{target:.2f}" customWidth="1"', 1) \
                 if ' customWidth=' not in xml else re.sub(r' width="[^"]*"', f' width="{target:.2f}"', xml)

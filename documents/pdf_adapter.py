@@ -7,9 +7,15 @@ A page can hold text (a text layer), pictures (a scan, a photo, a stamp), shapes
   and columns are the cells of a table: they carry `table`, `row` and `col`, so the engine reads
   them by column (contract 0.7.0, D-45);
 - pictures, and shapes that are not plain lines or rectangles (text drawn as outlines, a drawn
-  signature, a box filled with a pattern): their areas are read with OCR (documents/ocr.py, decision D-32). Each block of words
-  read becomes a visible "picture" unit with its boxes. A word the text layer already has at the
-  same place is not read twice; a word read with low confidence is left out, with a warning;
+  signature, a box filled with a pattern): their areas are read with OCR (documents/ocr.py, decision D-32), as they are
+  without the page's typed text. Each block of words read becomes a visible "picture" unit with its boxes; a word read
+  with low confidence is left out, with a warning;
+- a scan can bring its own text, put there invisibly by the program that read it. That program can be wrong, and nobody sees
+  it on the page. So each of its words is compared with what is read here at the same place (`_compared`): the same word is
+  not read twice, and its place in the picture is noted for the downloads (`PageWork.seen`); where the two differ, what is
+  read here becomes a unit too, a whole line at a time, and is checked like the text of any other picture. It has to be
+  certain for that, or it is left out, unless the scan's own text is plainly not the text of this scan;
+- a page with lines or shapes is searched for barcodes and QR codes as it is drawn: label programs draw them bar by bar;
 - a page with no text layer at all is read with OCR as a whole (a scan);
 - without Tesseract installed, a page with no text layer is unsupported, which blocks release, and
   pictures on a page with text get a warning (they are not checked and not in a text download);
@@ -34,8 +40,10 @@ import html
 import io
 import logging
 import re
+import unicodedata
+from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
@@ -54,8 +62,8 @@ from pdfminer.utils import MATRIX_IDENTITY, decode_text
 from contracts import CanonicalDocument, Locator, Page
 from contracts.tables import field_category, name_shaped
 
-from . import ocr, pages, picture_checks
-from ._page_work import page_work
+from . import _ink, ocr, pages, picture_checks
+from ._page_work import OFF, moved_to, page_work
 from ._side_by_side import side_by_side
 from ._text import plain_breaks
 from .form_values import TYPED, font_size, lay_out, too_long
@@ -83,7 +91,13 @@ MAX_READ_PAGES = 200                   # pages read with OCR in one file
 MIN_SHAPES_FOR_OUTLINED_TEXT = 10      # fewer drawn shapes with no text: a blank page with a rule or border
 SCAN_AREA_SHARE = 0.5                  # a picture covering this share of the page is treated as a scan
 OCR_DPI = 300
+CODE_DPI = 200                         # a page that is only searched for barcodes
 MIN_READABLE_POINTS = 14               # a picture narrower or lower than this holds no readable word
+MAX_SQUARE = 5.0                       # points: the squares a two-dimensional code is drawn with are smaller, and its runs of squares lower
+MIN_INK = 60                           # of 255: something stands on the paper
+MANY_DIFFERENCES = 0.1                 # share of a scan's own words that were not read in the scan: the reviewer is told
+WRONG_TEXT = 0.2                       # share where the scan plainly says something else: its own text is no text of this scan
+CERTAIN = 85                           # Tesseract's confidence in a word that the scan's own text contradicts: of right readings, nine in ten have it
 SHAPE_GAP = 4.0                        # shapes closer than this (points) are one drawing
 
 SCRIPTS = "This file contains scripts, which could not be read."
@@ -114,6 +128,15 @@ def unreadable_text(page: int) -> str:
 def scan_with_text_layer(page: int) -> str:
     return (f"Page {page} looks like a scan with a text layer. Only the text layer was checked; "
             "please compare it with the page.")
+
+
+def text_unlike_the_scan(page: int) -> str:
+    return (f"Page {page} is a scan that brings its own text, and in several places that text is not what the app reads in the "
+            "scan. Both were checked. A PDF download shows only the parts of the scan the app could read.")
+
+
+def codes_not_searched(page: int) -> str:
+    return f"Page {page} has lines or shapes that could not be searched for barcodes."
 
 
 def not_in_the_download(page: int) -> str:
@@ -253,6 +276,9 @@ class _PageRead:
     largest_picture: float                # its share of the page
     scans_before: int = 0                 # earlier pages with something to read by OCR
     matrix: tuple = (1, 0, 0, 1, 0, 0)    # from the page's own space to the page as it is shown
+    shapes: int = 0                       # lines, boxes and curves drawn on the page
+    squares: list = field(default_factory=list)      # the middles of the small filled boxes among them
+    turn: int = 0                         # the way most of its text runs: 90 up, 180 upside down, 270 down
 
     def readable(self) -> list[tuple[tuple, bool]]:
         """The areas to read with OCR, each with whether it is a picture; the page as it looks when it
@@ -265,8 +291,14 @@ class _PageRead:
 
 @dataclass
 class _Seen:
-    """What was read in the pictures of a page: (words, offset in points, is a picture, faces and codes)."""
+    """What was read in the pictures of a page: (words, which of them the page's own text has too, which it contradicts and
+    are not certain, offset in points, is a picture, faces and codes)."""
     areas: list = field(default_factory=list)
+    own_text: dict = field(default_factory=dict)      # word of the page's own text -> where the same word was read in the picture, or None
+    contradicted: set = field(default_factory=set)    # words of a scan's own text where something else was read, certainly
+    codes: list = field(default_factory=list)         # barcodes and QR codes drawn on the page, in pixels at `dpi`
+    dpi: float = 0.0
+    not_searched: bool = False                        # the search for them stopped
     too_large: bool = False
     failed: bool = False                  # Tesseract stopped on one of them
 
@@ -285,6 +317,7 @@ class _Reader:
         self.marks: dict[int, list[tuple[str, tuple]]] = {}   # page -> faces and codes found (D-47)
         self.textless_pages: list[int] = []    # pages with a picture that holds no readable text
         self.styles: dict[tuple[int, tuple], list] = {}       # see char_styles
+        self.seen: dict[tuple[int, tuple], list] = {}         # see PageWork.seen
         self.ticks: dict[int, list[tuple]] = {}               # page -> the boxes of a form that are ticked (D-65)
         form = dict_value(document.catalog.get("AcroForm"))
         self.form_appearance = _text(form.get("DA"))
@@ -306,7 +339,7 @@ class _Reader:
         width, height = float(layout.bbox[2]), float(layout.bbox[3])
         area = max(width * height, 1.0)
         unreadable = False
-        boxes, images, drawings, shapes = [], [], [], 0
+        boxes, images, drawings, shapes, squares = [], [], [], [], []
         stack = [layout]
         while stack:
             for item in stack.pop():
@@ -317,16 +350,19 @@ class _Reader:
                 elif isinstance(item, LTFigure):
                     stack.append(item)
                 elif isinstance(item, LTCurve):
-                    shapes += 1
+                    shapes.append(item)
+                    if item.fill and len(item.pts) in (4, 5) and min(item.width, item.height) <= MAX_SQUARE:
+                        squares.append(((item.x0 + item.x1) / 2, height - (item.y0 + item.y1) / 2))
                     if not isinstance(item, (LTLine, LTRect)) or _filled_with(item, patterns):
                         drawings.append(self.position(item.bbox, height))
-        level, turned = [], []
+        level, turned, letters = [], [], 0
         for box in boxes:
             chars = [c for line in box for c in (line if hasattr(line, "__iter__") else [line]) if isinstance(c, LTChar)]
             if chars and 2 * sum(_is_turned(c) for c in chars) > len(chars):
                 turned += chars                      # read again in lines along its own direction
             else:
                 level.append(box)
+                letters += len(chars)
         blocks = []                                  # (top, left, text, char boxes, bbox)
         for text, char_boxes, bbox in _turned_blocks(turned, lambda b: self.position(b, height)):
             blocks.append((char_boxes_top(char_boxes), bbox[0], text, char_boxes, bbox))
@@ -337,13 +373,16 @@ class _Reader:
                 blocks.append((char_boxes_top(char_boxes), box.x0, text, char_boxes, self.position(box.bbox, height)))
                 unreadable = unreadable or bool(_CID.search(text))
         pictures = [self.position(i.bbox, height) for i in images]
-        shapes_drawn = _clusters(drawings)
-        if not blocks and not pictures and not shapes_drawn and shapes >= MIN_SHAPES_FOR_OUTLINED_TEXT:
+        ink = [self.position(area, height) for area in _ink.areas(shapes)] if blocks or pictures else []
+        pictures += ink                              # handled as a picture: what is not read in it is in no download (D-72)
+        shapes_drawn = _clusters([box for box in drawings if not _middle_in(box, ink)])
+        if not blocks and not pictures and not shapes_drawn and len(shapes) >= MIN_SHAPES_FOR_OUTLINED_TEXT:
             pictures = [(0.0, 0.0, width, height)]  # lines and boxes only: read the whole page
         if not blocks and shapes_drawn and not pictures:
             pictures, shapes_drawn = pictures + shapes_drawn, []   # no text layer: the drawing is the page
         largest = max(((i.x1 - i.x0) * (i.y1 - i.y0) for i in images), default=0.0) / area
-        return _PageRead(number, width, height, blocks, pictures, shapes_drawn, annotations, unreadable, largest)
+        return _PageRead(number, width, height, blocks, pictures, shapes_drawn, annotations, unreadable, largest,
+                         shapes=len(shapes), squares=squares, turn=_turn(turned, letters))
 
     def finish(self, page: _PageRead, seen: _Seen) -> None:
         """Adds a page's units, its notes and links, and what is said about its pictures."""
@@ -396,37 +435,69 @@ class _Reader:
 
     def look(self, page: _PageRead) -> _Seen:
         """OCR and the picture checks of the picture areas of one page (the whole page when it has no
-        text layer), at the positions they have on it. Runs on a thread of its own: it changes
-        nothing here."""
-        readable = page.readable()
-        if not readable or not ocr.available() or page.scans_before >= MAX_READ_PAGES:
+        text layer), at the positions they have on it, and the search for codes drawn on it. Runs on a thread of its own:
+        it changes nothing here."""
+        readable = page.readable() if ocr.available() and page.scans_before < MAX_READ_PAGES else []
+        if not readable and not page.shapes:
             return _Seen()
+        seen = _Seen(dpi=OCR_DPI if readable else CODE_DPI)
+        scale = seen.dpi / 72.0
         try:
-            picture = pages.render_pdf_page(self.data, page.number, OCR_DPI)
+            picture, unseen_text = self.drawn(page, seen.dpi)
         except pages.PictureTooLarge:
-            return _Seen(too_large=True)
-        scale = OCR_DPI / 72.0
-        seen = _Seen()
-        for (left, top, right, bottom), is_picture in readable:
-            crop = picture.crop((int(left * scale), int(top * scale), int(right * scale) + 1, int(bottom * scale) + 1))
+            seen.too_large = True
+            return seen
+        if page.shapes:
             try:
-                words = ocr.read_words(crop)
+                codes = picture_checks.find_codes(picture, [(x * scale, y * scale) for x, y in page.squares])
+                seen.codes = [c for c in codes if not _middle_in([v / scale for v in c.box], page.pictures)]
+            except Exception:                  # fail closed: what is drawn on the page is in its downloads (invariant 7)
+                seen.not_searched = True
+        own = _own_words(page.blocks)
+        for n, ((left, top, right, bottom), is_picture) in enumerate(readable):
+            crop = picture.crop((int(left * scale), int(top * scale), int(right * scale) + 1, int(bottom * scale) + 1))
+            within = any(_holds(other, (left, top, right, bottom)) and (m < n or other != (left, top, right, bottom))
+                         and (other_is_picture or not is_picture) for m, (other, other_is_picture) in enumerate(readable))
+            try:                               # a scan is often packed as two or three pictures on one another: read once
+                words = [] if within else ocr.read_words(crop, page.turn)
             except ocr.OcrUnavailable:
-                return _Seen(failed=True, areas=seen.areas)
-            marks = []
+                seen.failed = True
+                return seen
+            words, marks = picture_checks.words_and_codes(crop, words)
             if is_picture and picture_checks.available():
                 try:
-                    marks = picture_checks.find_marks(crop)
+                    marks = marks + picture_checks.find_marks(crop)
                 except Exception:              # fail closed: the picture is painted over in any case
-                    marks = []
-            seen.areas.append((words, (int(left * scale) / scale, int(top * scale) / scale), is_picture, marks))
+                    pass
+            offset = (int(left * scale) / scale, int(top * scale) / scale)
+            here = [w for w in own if _overlap(w.box, (left, top, right, bottom))]
+            same, places, other = _compared(words, 1 / scale, offset, here)
+            unseen = {w for w in here if is_picture and _middle_in(w.box, unseen_text)}
+            seen.own_text.update(places)
+            seen.own_text.update({w: None for w in unseen if w not in seen.own_text and _has_ink(picture, w.box, scale)})
+            doubtful = {i for ours, _ in other for i in ours if words[i].confidence < CERTAIN}
+            seen.contradicted |= {w for ours, theirs in other if any(i not in doubtful and _is_read(words[i]) for i in ours) for w in theirs & unseen}
+            seen.areas.append((words, same, doubtful, offset, is_picture and not within, marks))
         return seen
+
+    def drawn(self, page: _PageRead, dpi: float):
+        """The page as a PDF download has it under its text: without its typed text, which would be read a second time and
+        can stand over other words. With the boxes of its invisible text. A page on which no text was found is drawn whole."""
+        if not page.blocks:
+            return pages.render_pdf_page(self.data, page.number, dpi), []
+        from .pdf_layout import textless
+
+        picture, _, _, unseen_text = textless(self.data, page.number, dpi, strict=False)
+        return picture, unseen_text
 
     def read_pictures(self, page: _PageRead, seen: _Seen) -> list:
         """The words read in the pictures of a page, and what is said when they could not be. Only an
         empty picture is reported, not an empty drawing. Returns (top, left, text, char boxes, bbox)
         for each block of words read."""
         number, has_text = page.number, bool(page.blocks)
+        if seen.not_searched:
+            self.inv.block(codes_not_searched(number))
+        self.keep_marks(number, seen.codes, (0.0, 0.0), seen.dpi)
         readable = page.readable()
         if not readable:
             return []
@@ -447,13 +518,13 @@ class _Reader:
         if seen.too_large:
             self.inv.block(TOO_LARGE)
             return []
-        layer = _layer_words(page.blocks)
         found, dropped, empty = [], 0, False
-        for words, offset, is_picture, marks in seen.areas:
-            words = [w for w in words if not _typed_already(w, 72.0 / OCR_DPI, offset, layer)]
-            readings, left_out = ocr.blocks(words, 72.0 / OCR_DPI, offset)
+        wrong = len(seen.contradicted) > WRONG_TEXT * len(seen.own_text)
+        for words, same, doubtful, offset, is_picture, marks in seen.areas:
+            words = [replace(w, confidence=0.0) if i in doubtful and not wrong else w for i, w in enumerate(words)]
+            readings, left_out = ocr.blocks(_to_check(words, same), 72.0 / OCR_DPI, offset)
             dropped += left_out
-            empty = empty or (is_picture and not readings)
+            empty = empty or (is_picture and not readings and not same)
             found += [(r.box[1], r.box[0], r.text, r.char_boxes, r.box) for r in readings]
             self.keep_marks(number, marks, offset)
         if seen.failed:
@@ -462,16 +533,24 @@ class _Reader:
             else:
                 self.unread_pictures = True
             return []
+        not_read = list(seen.own_text.values()).count(None)
+        blocks = [(number, tuple(block[3])) for block in page.blocks]
+        for word in _own_words(page.blocks) if seen.own_text else ():
+            if word in seen.own_text or wrong:
+                answer = seen.own_text.get(word) or (OFF if wrong else None)
+                self.seen.setdefault(blocks[word.block], []).append((word.start, word.end, answer))
+        if not_read > MANY_DIFFERENCES * len(seen.own_text):
+            self.inv.warn(text_unlike_the_scan(number))
         if dropped:
             self.unclear_pages.append(number)
         if empty:
             self.textless_pages.append(number)
         return found
 
-    def keep_marks(self, number: int, marks: list, offset: tuple[float, float]) -> None:
-        """Faces and codes in a picture of the page (contract 0.9.0, D-47): marks of the page, a
+    def keep_marks(self, number: int, marks: list, offset: tuple[float, float], dpi: float = OCR_DPI) -> None:
+        """Faces and codes in a picture of the page, or drawn on it (contract 0.9.0, D-47): marks of the page, a
         code's content a hidden unit."""
-        scale = OCR_DPI / 72.0
+        scale = dpi / 72.0
         for mark in marks:
             box = tuple(round(v, 2) for v in (mark.box[0] / scale + offset[0], mark.box[1] / scale + offset[1],
                                               mark.box[2] / scale + offset[0], mark.box[3] / scale + offset[1]))
@@ -761,20 +840,21 @@ class PdfAdapter:
         if b"%PDF-" not in data[:1024]:
             inv.block(UNREADABLE_FILE)
             return inv.document()
-        styles = None
+        drawn = None
         try:
-            styles = self._read(data, inv)
+            drawn = self._read(data, inv)
         except Exception:                       # fail closed: the parser can raise anything on a damaged file
             inv.units.clear()
             inv.warnings.clear()
             inv.unsupported.clear()
             inv.block(UNREADABLE_FILE)
         doc = inv.document()
-        page_work(doc).styles = styles              # a PDF download does not read the file a second time (D-58)
+        page_work(doc).styles, page_work(doc).seen = drawn or (None, {})    # a PDF download does not read the file a second time (D-58)
         return doc
 
-    def _read(self, data: bytes, inv: Inventory) -> dict | None:
-        """Reads the file into `inv`. Returns how its characters are drawn (`char_styles`)."""
+    def _read(self, data: bytes, inv: Inventory) -> tuple[dict, dict] | None:
+        """Reads the file into `inv`. Returns how its characters are drawn (`char_styles`), and which words of its text
+        stand in its pictures too (`PageWork.seen`)."""
         document = PDFDocument(PDFParser(io.BytesIO(data)))          # password-protected files raise here
         reader = _Reader(inv, document, data)
         resources = PDFResourceManager()
@@ -816,7 +896,7 @@ class PdfAdapter:
         if reader.unclear_pages:
             inv.warn(pictures_not_read_clearly(reader.unclear_pages))
         inv.pages = reader.page_list
-        return reader.styles
+        return reader.styles, reader.seen
 
 
 def _field_category(field: dict) -> tuple[str | None, bool]:
@@ -920,6 +1000,15 @@ def _is_turned(ch) -> bool:
     """A character not written left to right on a level line: on a page shown turned, in a block
     turned by its own matrix, or upside down."""
     return _direction(ch)[0] < TURNED
+
+
+def _turn(turned: list, others: int) -> int:
+    """The way the text of a page runs, in quarters, when more of its characters are turned than not: a scan that lies on its
+    side has its own text turned like it, and is read the same way."""
+    if len(turned) <= others:
+        return 0
+    quarters = Counter(round(_degrees(_direction(ch)) / 90) * 90 % 360 for ch in turned)
+    return quarters.most_common(1)[0][0]
 
 
 def _turned_blocks(chars: list, position) -> list[tuple[str, list, tuple]]:
@@ -1030,33 +1119,124 @@ def _clusters(boxes: list) -> list:
     return [tuple(round(v, 2) for v in a) for a in areas]
 
 
-def _norm_word(word: str) -> str:
-    return word.strip(".,;:!?()[]{}\"'").casefold()
+@dataclass(frozen=True)
+class _OwnWord:
+    """A word of the page's own text: characters `start` to `end` of a block."""
+    block: int
+    start: int
+    end: int
+    text: str
+    box: tuple[float, float, float, float]
 
 
-def _layer_words(blocks: list) -> list:
-    """Words of the text layer with their boxes, to tell a word OCR reads again from a new one."""
+def _own_words(blocks: list) -> list[_OwnWord]:
     out = []
-    for _, _, text, char_boxes, _ in blocks:
+    for n, (_, _, text, char_boxes, _) in enumerate(blocks):
         for m in re.finditer(r"\S+", text):
             drawn = [b for b in char_boxes[m.start():m.end()] if b]
             if drawn:
-                out.append((_norm_word(m.group()), (min(b[0] for b in drawn), min(b[1] for b in drawn),
-                                                    max(b[2] for b in drawn), max(b[3] for b in drawn))))
+                out.append(_OwnWord(n, m.start(), m.end(), m.group(), _around(drawn)))
     return out
 
 
-def _typed_already(word: ocr.Word, scale: float, offset: tuple[float, float], layer: list) -> bool:
-    """True when the text layer has the same word at the same place: a scan with a recognised-text
-    layer, or typed text under a transparent picture. A different word there is read on its own."""
-    text = _norm_word(word.text)
-    cx = offset[0] + (word.box[0] + word.box[2]) / 2 * scale
-    cy = offset[1] + (word.box[1] + word.box[3]) / 2 * scale
-    for other, (left, top, right, bottom) in layer:
-        pad = (bottom - top) / 2
-        if other == text and left - pad <= cx <= right + pad and top - pad <= cy <= bottom + pad:
-            return True
-    return False
+def _around(boxes: list) -> tuple[float, float, float, float]:
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def _overlap(a, b, share: float = 0.0) -> bool:
+    """Whether two boxes lie on one another, in both directions by more than `share` of the smaller."""
+    return all(min(a[i + 2], b[i + 2]) - max(a[i], b[i]) > share * min(a[i + 2] - a[i], b[i + 2] - b[i]) for i in (0, 1))
+
+
+def _holds(area, box) -> bool:
+    return area[0] <= box[0] + 1 and area[1] <= box[1] + 1 and area[2] >= box[2] - 1 and area[3] >= box[3] - 1
+
+
+def _middle_in(box, areas) -> bool:
+    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return any(a[0] <= x <= a[2] and a[1] <= y <= a[3] for a in areas)
+
+
+def _has_ink(picture, box, scale: float) -> bool:
+    low, high = picture.crop(tuple(int(v * scale) for v in box[:2]) + tuple(int(v * scale) + 1 for v in box[2:])).convert("L").getextrema()
+    return high - low >= MIN_INK
+
+
+def _same_word(a: str, b: str) -> bool:
+    """The same letters and digits, whatever the marks and accents around them. Capitals count, because the checks take "Will"
+    for a name and "will" for none, and so does an O for a 0: a number read wrongly is no number to them."""
+    a, b = (unicodedata.normalize("NFKD", text) for text in (a, b))
+    return "".join(filter(str.isalnum, a)) == "".join(filter(str.isalnum, b)) and any(map(str.isalnum, a)) or a == b
+
+
+def _on_page(box, scale: float, offset: tuple[float, float]) -> tuple[float, float, float, float]:
+    """A box in the pixels of a picture that begins at `offset`, in points of the page."""
+    return (offset[0] + box[0] * scale, offset[1] + box[1] * scale, offset[0] + box[2] * scale, offset[1] + box[3] * scale)
+
+
+def _is_read(word: ocr.Word) -> bool:
+    return word.confidence >= ocr.MIN_CONFIDENCE and any(map(str.isalnum, word.text))
+
+
+def _compared(words: list[ocr.Word], scale: float, offset: tuple[float, float],
+              own: list[_OwnWord]) -> tuple[set[int], dict, list[tuple[set, set]]]:
+    """
+    What the page's own text and our reading of a picture under it have in common.
+
+    Two programs cut a line into words at different places ("Phone:(419)", "Phone: (419)"), so words that lie on one
+    another are compared together. The same letters at the same place are the same words; the text can stand a little beside
+    them, so the place noted is the one they were read in.
+
+    Args:
+        words (list): The words read in the picture, in its pixels.
+        scale (float): Points for a pixel.
+        offset (tuple): Where the picture begins on the page, in points.
+        own (list): The words of the page's own text over the picture.
+
+    Returns:
+        tuple: (the numbers of the words read that the text has too, {word of the text: where it was read, in points}, and for
+        each place where the two differ the numbers of the words read and the words of the text).
+    """
+    read = [_on_page(w.box, scale, offset) for w in words]
+    near: dict[int, set[int]] = {}                       # a strip of the page, a line high -> the text's words in it
+    for j, word in enumerate(own):
+        for strip in range(int(word.box[1] // 12), int(word.box[3] // 12) + 1):
+            near.setdefault(strip, set()).add(j)
+    groups: list[tuple[set, set]] = []
+    for i, box in enumerate(read):
+        close = set().union(*(near.get(strip, ()) for strip in range(int(box[1] // 12), int(box[3] // 12) + 1)))
+        ours, theirs = {i}, {j for j in close if _overlap(box, own[j].box, 0.4)}
+        for group in [g for g in groups if g[1] & theirs]:
+            groups.remove(group)
+            ours, theirs = ours | group[0], theirs | group[1]
+        if theirs:
+            groups.append((ours, theirs))
+    same, places, other = set(), {}, []
+    for ours, theirs in groups:
+        a, b = _around([read[i] for i in ours]), _around([own[j].box for j in theirs])
+        if _same_word("".join(words[i].text for i in sorted(ours)), "".join(own[j].text for j in sorted(theirs))):
+            same |= ours
+            places.update({own[j]: moved_to(own[j].box, b, a) for j in theirs})
+        else:
+            other.append((ours, {own[j] for j in theirs}))
+    return same, places, other
+
+
+def _to_check(words: list[ocr.Word], same: set[int]) -> list[ocr.Word]:
+    """The words of a picture that the page's own text does not have. A word is given with what says what it is ("Patient:"):
+    its whole line, and the line before where it is at the beginning; a word both have is certain, however faint it is."""
+    lines: dict[tuple[int, int, int], list[int]] = {}
+    for i, word in enumerate(words):
+        lines.setdefault((word.block, word.paragraph, word.line), []).append(i)
+    given, before = set(range(len(words))) - same, None
+    for line, own in lines.items():
+        new = [n for n, i in enumerate(own) if i not in same and _is_read(words[i])]
+        if new:
+            given |= set(own)
+            if new[0] < 2 and before is not None and before[0] == line[0]:
+                given |= set(lines[before])
+        before = line
+    return [replace(word, confidence=100.0) if i in same else word for i, word in enumerate(words) if i in given]
 
 
 ROW_SLACK = 2.5                         # points: blocks this close in height are on one row
