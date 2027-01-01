@@ -16,7 +16,8 @@ from ._text import same_breaks
 
 # Descriptions never quote file content or part names taken from the file.
 UNREADABLE_FILE = "This file could not be opened. It may be damaged or password-protected."
-UNREADABLE_ENCODING = "The text in this file could not be read (unknown character encoding)."
+UNREADABLE_ENCODING = ("The letters of this file could not be read for certain. Open it in the program it comes from, save it as UTF-8 "
+                       "(in Excel: \"CSV UTF-8\"), and add it again.")
 BINARY_CONTENT = "This file contains data that is not text."
 TOO_LARGE = "This file is too large to check."
 

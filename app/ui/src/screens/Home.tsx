@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
 
 import { api, ApiError } from "../api.ts";
-import { noAnswer, useClinic } from "../clinic.ts";
+import { noAnswer, screensFor, useClinic } from "../clinic.ts";
 import { FileIcon } from "../components/Icon.tsx";
 import { LastFiles } from "../components/LastFiles.tsx";
 import { Found } from "../components/Spectrum.tsx";
@@ -60,6 +60,7 @@ export function Home({ files, onOpened, onSelect, onDismiss, onRestore, onHistor
   const [left, setLeft] = useState(0);          // files over the limit that were not added
   const [checking, setChecking] = useState<"file" | "paste">("file");   // what is on its way to the engine
   const clinic = useClinic();
+  const screens = screensFor(clinic?.user.roles ?? null);       // nothing is offered here that this person's sign-in does not have
   const history = useHistory(files);
   const before = history.filter((r) => !files.some((f) => f.job.task_id === r.task_id)).slice(0, LAST);
 
@@ -161,11 +162,11 @@ export function Home({ files, onOpened, onSelect, onDismiss, onRestore, onHistor
             <button className={text.trim() ? "primary" : ""} disabled={busy || !text.trim()} onClick={checkText}>
               {busy && checking === "paste" ? <><Spinner />{t("new.checking")}</> : t("new.paste.check")}
             </button>
-            <button className="quiet" disabled={busy} onClick={() => void sample()}>{t("new.paste.sample")}</button>
+            {screens.includes("testlab") && <button className="quiet" disabled={busy} onClick={() => void sample()}>{t("new.paste.sample")}</button>}
           </div>
         </section>
       </div>
-      <Steps onRestore={onRestore} />
+      <Steps onRestore={screens.includes("restore") ? onRestore : undefined} />
       {files.length > 0 && (
         <section className="panel open-now" aria-labelledby="open-title">
           <h2 id="open-title">{t("new.open.title")}</h2>

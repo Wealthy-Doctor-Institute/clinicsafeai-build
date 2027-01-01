@@ -23,7 +23,8 @@ Everything happens in memory; the result holds patient data and is only returned
 
 How a code is written does not matter (`contracts.codes`): escaped, in small letters, with another
 dash or without its brackets it is that code. A code that is not on this computer, or that can stand
-for more than one detail, is left as it is and reported by the caller.
+for more than one detail, is left as it is and reported by the caller. So is a code inside an address, and a file that fetches
+something from elsewhere when it is opened gets no details at all: either could send a name out (D-77).
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from xml.sax.saxutils import escape
 from PIL import Image, ImageDraw
 
 from contracts import TOKEN_PATTERN, TOKENIZED_CATEGORIES
-from contracts.codes import WrittenCode, code_swaps, read_codes, swapped, tokens_in
+from contracts.codes import WrittenCode, code_swaps, has_address, read_codes, swapped, tokens_in
 
 from . import ocr, pages
 from ._text import decode
@@ -72,6 +73,14 @@ _BREAK_TAG = re.compile(r"<(?:\w+:)?(?:br|cr|tab)(?:\s[^<>]*)?/>")
 _XML_PIECE = re.compile(r"<[^<>]*>|&#?\w{1,10};|.", re.DOTALL)
 _ATTRIBUTE = re.compile(r"=\s*(?:\"([^\"<>]*)\"|'([^'<>]*)')(?=[^<>]*>)")
 _FORMULA_TEXT = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'")    # a text, or the name of a sheet
+# What reaches out of a file by itself when it is opened: functions of Excel, fields of Word, data connections, DDE. With the value
+# of a cell or a bookmark in its address it would send that value out, so the details are not put into such a file.
+_FETCHING_FORMULA = re.compile(r"(?<![A-Z0-9_])(?:WEBSERVICE|IMAGE|RTD|CALL|REGISTER(?:\.ID)?|EXEC|INITIATE|SQL\.REQUEST)\s*\(|\|(?:'[^']*'|\w+)!", re.IGNORECASE)
+_FETCHING_FIELD = re.compile(r"INCLUDE(?:PICTURE|TEXT)|DDEAUTO|\bDDE\s|\bLINK\s+\w+\.\w|\bIMPORT\s+[\"\w]", re.IGNORECASE)
+_FETCHING_PART = re.compile(r"<(?:\w+:)?(?:ddeLink|webPr|parameters)[\s/>]|\srefreshOnLoad\s*=\s*[\"'](?:1|true)")
+_FORMULA_BODY = re.compile(rf"<(?:\w+:)?{_FORMULA}(?:\s[^<>]*)?(?<!/)>([^<]*)<")
+_FIELD_PIECE = re.compile(r"<(?:\w+:)?(?:del)?instrText(?:\s[^<>]*)?>([^<]*)<|\s(?:\w+:)?instr\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
+_MAIL_OR_PHONE = re.compile(r"\s*(?:mailto|tel|sms):", re.IGNORECASE)
 _JSON_TEXT = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
 _PAGE_CODE = re.compile(r"[\[(|{]?\s*([A-Za-z_]{2,24})\s*[-\u2010-\u2015~]\s*([0-9A-Za-z\u00e9]{6,7})\s*[\])|}\\]?[A-Za-z]?[.,;:)]*")
 # An item a page download shows by its type only, its code having no room ("[PHONE]" on a sideways line): there is
@@ -104,6 +113,10 @@ _READS_AS = {
 }
 # Codes tried for one word. A word that can be read in more ways says too little: it is reported.
 MAX_CODE_VARIANTS = 150
+
+
+class FetchesContent(ValueError):
+    """The file fetches something from elsewhere when it is opened: no details are put into it."""
 
 
 class _Lookup:
@@ -177,9 +190,12 @@ def _restore_csv(data: bytes, found: _Lookup) -> bytes:
     ending = "\r\n" if "\r\n" in text else "\n"
     delimiter = _delimiter(text)
     out = io.StringIO(newline="")
-    writer = csv.writer(out, delimiter=delimiter, lineterminator=ending)
+    writer, fetches = csv.writer(out, delimiter=delimiter, lineterminator=ending), False
     for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter):
+        fetches = fetches or any(cell.lstrip()[:1] in ("=", "+", "-", "@") and _fetching_formula(cell) for cell in row)
         writer.writerow([spreadsheet_literal(found.text(cell)) if read_codes(cell) else cell for cell in row])
+    if fetches and found.restored:                           # Excel takes such a cell for a formula
+        raise FetchesContent("the file fetches something when it is opened")
     return _encoded(out.getvalue(), encoding)
 
 
@@ -206,7 +222,26 @@ def _xml_value(value: str) -> str:
     return escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", value), {'"': "&quot;", "'": "&apos;"})
 
 
-def _restore_xml(xml: str, found: _Lookup, formulas: bool = False) -> str:
+def _fetching_formula(formula: str) -> bool:
+    """Whether a formula reaches out of its file; what it only says in quotation marks does not count."""
+    return _FETCHING_FORMULA.search(re.sub(r'"[^"]*"', '""', formula)) is not None
+
+
+def _fetches(name: str, xml: str) -> bool:
+    """Whether a part of a package makes Word or Excel fetch something when the file is opened."""
+    if name.startswith("xl/"):
+        return _FETCHING_PART.search(xml) is not None or any(_fetching_formula(html.unescape(m[1])) for m in _FORMULA_BODY.finditer(xml))
+    fields = [html.unescape(m[1] or m[2] or m[3] or "") for m in _FIELD_PIECE.finditer(xml)]        # Word splits a field over runs
+    return any(_FETCHING_FIELD.search(joint.join(fields)) for joint in ("", " "))
+
+
+def _takes_details(value: str, link: bool) -> bool:
+    """Whether a detail may go into this attribute: never into an address, except that of an e-mail or a phone. In a part that
+    lists links any other value is an address, also one that is complete only with the base address of the document."""
+    return _MAIL_OR_PHONE.match(value) is not None or not (link or has_address(value))
+
+
+def _restore_xml(xml: str, found: _Lookup, formulas: bool = False, links: bool = False) -> str:
     """One part of a package. Only text changes: a detail goes where its code starts, the other characters of the code go, and
     every tag stays, so the XML stays well formed."""
     codes = read_codes(_plain(_BOUNDARY_TAG.sub("\n", xml)))
@@ -216,7 +251,7 @@ def _restore_xml(xml: str, found: _Lookup, formulas: bool = False) -> str:
         for match in _ATTRIBUTE.finditer(xml):
             start, value = match.start(match.lastindex), html.unescape(match.group(match.lastindex))
             # A name of a sheet or a bookmark cannot take any detail, and never has brackets.
-            if swaps := found.swaps(value, lambda code: code.bracketed):
+            if swaps := found.swaps(value, lambda code: code.bracketed and _takes_details(value, links)):
                 edits.append((start, match.end(match.lastindex), _xml_value(swapped(value, swaps)).replace("\n", "&#10;")))
     if codes:
         start, formula = 0, False
@@ -284,7 +319,7 @@ def _restore_package(data: bytes, found: _Lookup, main: str) -> bytes:
     if (len(infos) > MAX_PARTS or sum(i.file_size for i in infos) > MAX_TOTAL_BYTES
             or any(i.file_size > MAX_PART_BYTES for i in infos)):
         raise ValueError("this file is too large")
-    out = io.BytesIO()
+    out, fetches = io.BytesIO(), False
     with source, zipfile.ZipFile(out, "w") as target:
         for info in infos:
             with source.open(info) as stream:
@@ -293,11 +328,14 @@ def _restore_package(data: bytes, found: _Lookup, main: str) -> bytes:
                 raise ValueError("this file is too large")
             if info.filename.lower().endswith((".xml", ".rels")):
                 text = _part_text(raw)
-                restored = _restore_xml(text, found, formulas=main.startswith("xl/"))
+                fetches = fetches or _fetches(info.filename, text)
+                restored = _restore_xml(text, found, formulas=main.startswith("xl/"), links=info.filename.lower().endswith(".rels"))
                 if restored != text:
                     parse(restored.encode("utf-8"))              # well formed, or UnreadableXml (a ValueError)
                     raw = restored.encode("utf-8")
             target.writestr(info, raw, compress_type=info.compress_type)
+    if fetches and found.restored:
+        raise FetchesContent("the file fetches something when it is opened")
     return out.getvalue()
 
 

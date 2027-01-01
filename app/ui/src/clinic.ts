@@ -83,7 +83,7 @@ export interface ClinicStatus {
   signed_in: number;
   last_backup: string | null;
   models_failed: boolean;
-  /** Windows calls every network of the server public: no other computer reaches it. */
+  /** Windows calls the network public whose address the server gives to others: no other computer reaches it. */
   public_network: boolean;
 }
 
@@ -141,6 +141,12 @@ export function screensFor(roles: Role[] | null): string[] {
   ];
 }
 
+/** The file that is picked once the list was read again. It is never another one than the person picked or was shown: a
+ * colleague's new file comes first in the list, and one that was taken away leaves nothing picked. Only a search that was
+ * just typed goes to its first match. */
+export const pickedAfter = (items: SharedFile[], picked: string | null, typed: boolean): string | null =>
+  (items.some((f) => f.file_id === picked) ? picked : typed ? items[0]?.file_id ?? null : null);
+
 /** One line for the patients of a file: the first two names, and how many more. */
 export function patientsLine(patients: string[]): { shown: string; more: number } {
   return { shown: patients.slice(0, 2).join(", "), more: Math.max(0, patients.length - 2) };
@@ -161,7 +167,8 @@ const ACTIVITY: Record<string, Key> = {
   shared_original: "act.shared_original", shared_removed: "act.shared_removed", deidentify: "act.deidentify", job_deleted: "act.job_deleted",
   decision: "act.decision", finding_added: "act.decision", wording_edited: "act.decision", area_added: "act.decision", area_removed: "act.decision",
   approve: "act.approve", approval_withdrawn: "act.approval_withdrawn", download: "act.download", restore: "act.restore",
-  word_lists_changed: "act.word_lists_changed",
+  word_lists_changed: "act.word_lists_changed", names_brought: "act.names_brought", history_cleared: "act.history_cleared",
+  preferences_changed: "act.preferences_changed", audit_report: "act.audit_report",
 };
 
 /** What an entry of the activity log says was done. */

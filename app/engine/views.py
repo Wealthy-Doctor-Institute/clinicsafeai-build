@@ -28,7 +28,7 @@ def view_json(job: Job, page_boxes: list[tuple]) -> dict:
         by_unit.setdefault(finding.unit_id, []).append(finding)
     units = []
     for unit in job.doc.units:
-        findings = sorted(by_unit.get(unit.unit_id, []), key=lambda f: (f.start, f.end))
+        findings = sorted(by_unit.get(unit.unit_id, []), key=_order)
         redacted = job.result.redacted_units.get(unit.unit_id, "")
         units.append({
             "unit_id": unit.unit_id, "locator": asdict(unit.locator), "hidden": unit.hidden,
@@ -41,6 +41,11 @@ def view_json(job: Job, page_boxes: list[tuple]) -> dict:
                        "marks": [{"kind": k, "box": list(b)} for k, b in p.marks]} for p in job.doc.pages],
             "page_boxes": [{"finding_id": f, "page": n, "box": list(b)} for f, n, b in page_boxes],
             "areas": [area_json(a) for a in job.areas]}
+
+
+def _order(f) -> tuple:
+    """Of two items that start together the longer one is shown, as the engine writes it (`ClinicPrivacyEngine._first`)."""
+    return f.start, -f.end, f.category != "WORDING", f.status == "kept_by_user"
 
 
 def highlight(finding, start: int, end: int, original: str) -> dict:
@@ -71,12 +76,14 @@ def redacted_highlights(original: str, redacted: str, findings: list) -> list[di
     out = []
     cursor_original = cursor_redacted = 0
     for f in findings:
+        if f.start < cursor_original:
+            continue                            # inside an earlier item
         shown = original[f.start:f.end] if f.status == "kept_by_user" else f.replacement
         if not shown:
-            if f.category == "WORDING" and f.start >= cursor_original:   # wording that deletes text (D-46)
+            if f.category == "WORDING":         # wording that deletes text (D-46)
                 cursor_redacted += f.start - cursor_original
                 cursor_original = f.end
-            continue                            # inside an earlier item
+            continue
         expected = cursor_redacted + max(f.start - cursor_original, 0)
         position = expected if redacted.startswith(shown, expected) else redacted.find(shown, cursor_redacted)
         if position < 0:

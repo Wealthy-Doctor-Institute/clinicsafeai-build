@@ -120,10 +120,10 @@ class ClinicServer:
         certificate comes from the same authority: nobody has to connect again.
 
         Args:
-            quick (bool): Only when the computer's address is one it did not have before: asking for its names can
+            quick (bool): Only when the computer uses another address than the one given to others: asking for its names can
                 take a slow name server half a minute.
         """
-        if quick and (self.find_hosts is None or own_address() in (None, *self.hosts)):
+        if quick and (self.find_hosts is None or own_address() in (None, self.number())):
             return
         hosts = self.find_hosts() if self.find_hosts is not None else self.hosts
         known = hosts == self.hosts
@@ -134,6 +134,10 @@ class ClinicServer:
         elif known:
             return
         self._write_connect()
+
+    def number(self) -> str | None:
+        """The address an invitation carries beside the name: the first number (app/ui/src/invitation.ts `addressLine`)."""
+        return next((h for h in self.hosts if re.fullmatch(r"[\d.]+", h) and h != "127.0.0.1"), None)
 
     # -- set-up ---------------------------------------------------------------------------------------
     @property

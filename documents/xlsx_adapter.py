@@ -148,6 +148,19 @@ def _serial_text(value: str, date1904: bool, code: str = "") -> str:
         else moment.strftime("%Y-%m-%d ") + clock
 
 
+def _fifteen_digits(value: str) -> str:
+    """A decimal as Excel shows it, to 15 digits. The file holds more of them for most: 82.07 is saved as
+    "82.069999999999993", which no sheet shows and which reads as a telephone number. A whole number stays as it is, however
+    long: it can be a record number."""
+    if "." not in value or len(re.sub(r"[eE].*|\D", "", value).lstrip("0")) <= 15:
+        return value
+    try:
+        short = format(float(value), ".15g")
+    except ValueError:
+        return value
+    return value if "e" in short else short
+
+
 def _filled_in(value: str, code: str) -> str:
     """A whole number whose format fills in zeros, dashes or brackets, as the sheet shows it: the record number
     "00482913", the ZIP code "02139", "(419) 555-0182". Any other number as it is stored."""
@@ -395,7 +408,7 @@ class _Workbook:
                 return _serial_text(v, date1904, self.codes.get(style, "")), formula
             except (ValueError, OverflowError):
                 return v, formula
-        return _filled_in(v, self.codes.get(style, "")), formula
+        return _filled_in(_fifteen_digits(v), self.codes.get(style, "")), formula
 
     def drawn_boxes(self, info: zipfile.ZipInfo) -> None:
         """The words of the boxes of notes and form controls. Every workbook with a note has such a part; Excel writes

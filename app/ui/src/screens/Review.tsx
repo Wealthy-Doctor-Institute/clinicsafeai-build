@@ -1,7 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 
 import { api, ApiError, saveFile } from "../api.ts";
-import { noAnswer } from "../clinic.ts";
+import { noAnswer, useClinic } from "../clinic.ts";
 import { copyText } from "../clipboard.ts";
 import { DocBlocks } from "../components/DocPanes.tsx";
 import { FindBar } from "../components/FindBar.tsx";
@@ -36,6 +36,10 @@ import { TopBar } from "./review/TopBar.tsx";
 const SHEET_SHOWS: SheetShow[] = ["together", "both", "orig", "red"];
 const NOTHING = new Set<number>();
 const NOT_SAVED = "Not saved: the save window was closed. Press the button again to save the file.";
+/** On the clinic's server a download is shared as it is made, before the window asks where to save it. */
+const SHARED_NOT_SAVED = "Not saved on this computer: the save window was closed. The file is in Shared files. Press the button again to save it here too.";
+/** The file is open no longer: a manager deleted its patient meanwhile. Nothing of it stays on screen, and it leaves the list (R7.4). */
+const isGone = (e: unknown) => e instanceof ApiError && e.code === "job_not_found";
 const MAX_STEPS = 50;
 
 interface Props {
@@ -87,6 +91,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const [zoom, setZoom] = useState(() => remembered<Zoom>("zoom", "auto", (v) => v === "auto" || v === "fit" || (typeof v === "number" && v >= ZOOMS[0] && v <= 2)));
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [tab, setTab] = useState(0);
+  const clinic = useClinic();
   const [goal, setGoal] = useState<Goal | null>(null);
   const [finding, setFinding] = useState(false);
   const [words, setWords] = useState("");
@@ -153,6 +158,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     asking.current = true;
     load().catch((e: unknown) => {
       if (e instanceof ApiError && noAnswer(e.code)) setSilent(e.message);
+      else if (isGone(e)) setStopped((e as ApiError).message);
       else fail(e instanceof ApiError ? e.message : String(e));
     }).finally(() => { asking.current = false; });
     api.health().then((h) => setCanReadPictures(h.text_recognition !== false)).catch(() => undefined);
@@ -344,7 +350,8 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
     try {
       await work();
     } catch (e) {
-      fail(e instanceof ApiError ? e.message : "Something went wrong. Please try again.");
+      if (isGone(e)) setStopped((e as ApiError).message);
+      else fail(e instanceof ApiError ? e.message : "Something went wrong. Please try again.");
       if (e instanceof ApiError && e.status === 409) {
         const updated = await load().catch(() => null);
         if (e.code === "export_blocked" || e.code === "download_check") {
@@ -646,7 +653,7 @@ export function Review({ jobId, fileName, session, preferredFormat, clipboardWar
   const download = () => runAs("Preparing the file to share…", async () => {
     const { name, blob } = await api.export(jobId, format, header && TEXT_ONLY.includes(format));
     const saved = await saveFile(name, blob);
-    saved ? note(`Saved as ${name}.`) : fail(NOT_SAVED);
+    saved ? note(`Saved as ${name}.`) : fail(clinic ? SHARED_NOT_SAVED : NOT_SAVED);
     apply(await api.job(jobId));
   });
 

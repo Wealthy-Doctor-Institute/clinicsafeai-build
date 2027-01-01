@@ -47,11 +47,11 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import SimpleNamespace
 
-from pdfminer.ascii85 import ascii85decode, asciihexdecode
+from pdfminer.ascii85 import asciihexdecode
 from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import LAParams, LTAnno, LTChar, LTCurve, LTFigure, LTImage, LTLine, LTPage, LTRect, LTTextBox
 from pdfminer.pdfdocument import PDFDocument, PDFNoOutlines
-from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+from pdfminer.pdfinterp import PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdfparser import PDFParser
 from pdfminer.pdftypes import PDFStream, dict_value, resolve1
@@ -63,6 +63,7 @@ from contracts.tables import field_category, name_shaped
 
 from . import _ink, _xml, ocr, pages, picture_checks
 from ._page_work import OFF, moved_to, page_work
+from ._pdf_streams import PageDrawing, TooMuch, ascii85decode
 from ._side_by_side import side_by_side
 from ._text import plain_breaks
 from .form_values import TYPED, font_size, lay_out, too_long
@@ -636,7 +637,7 @@ class _Reader:
                 if self.looks_left >= 0:
                     device = PDFPageAggregator(self.fonts, laparams=LAParams(all_texts=True))
                     device.begin_page(SimpleNamespace(mediabox=(0, 0, 1, 1)), MATRIX_IDENTITY)
-                    PDFPageInterpreter(self.fonts, device).render_contents(
+                    PageDrawing(self.fonts, device).render_contents(
                         dict_value(look.get("Resources")) or self.form_resources, [look])
                     device.end_page(None)
                     self.looks[id(look)] = _text(_CID.sub("", _text_in(device.get_result()))) or ""
@@ -854,7 +855,7 @@ class PdfAdapter:
         reader = _Reader(inv, document, data)
         resources = PDFResourceManager()
         device = PDFPageAggregator(resources, laparams=LAParams(all_texts=True))
-        interpreter = PDFPageInterpreter(resources, device)
+        interpreter = PageDrawing(resources, device)
 
         def layouts() -> Iterator[_PageRead]:
             total_drawing = scans = 0
@@ -865,7 +866,10 @@ class PdfAdapter:
                 total_drawing += drawing
                 if drawing > MAX_PAGE_DRAWING or total_drawing > MAX_FILE_DRAWING:
                     raise _Refused(TOO_COMPLEX)
-                interpreter.process_page(page)
+                try:
+                    interpreter.process_page(page)
+                except TooMuch:
+                    raise _Refused(TOO_COMPLEX) from None
                 read = reader.begin(number, device.get_result(), page.annots, _patterns(page.resources))
                 read.scans_before, read.matrix = scans, _shown_matrix(page)
                 scans += bool(read.readable())
@@ -1323,7 +1327,7 @@ def char_styles(data: bytes) -> dict[tuple[int, tuple], list]:
     reader = _Reader(inv, document, data)
     resources = PDFResourceManager()
     device = PDFPageAggregator(resources, laparams=LAParams(all_texts=True))
-    interpreter = PDFPageInterpreter(resources, device)
+    interpreter = PageDrawing(resources, device)
     for number, page in enumerate(_pages(document), start=1):
         if number > MAX_PAGES:
             break

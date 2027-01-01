@@ -203,6 +203,9 @@ try {
 
   // ---- Ann may check files and find coded ones, and sees no name anywhere.
   const { on: ann, secret: annSecret } = await visitor("ann.wu", annCode);
+  await ann.getByRole("button", { name: "Check this text" }).waitFor();                            // New file offers only what the server answers her
+  assert.equal(await ann.getByRole("button", { name: "Use an example" }).count(), 0);
+  assert.equal(await ann.getByRole("button", { name: "Restore names" }).count(), 0);
   await ann.locator("aside.sidebar nav").getByRole("button", { name: "Shared files" }).click();
   await ann.getByRole("cell", { name: coded.name }).waitFor();
   assert.ok(!/Gonzalez/.test(await ann.locator("body").innerText()));
@@ -307,13 +310,53 @@ try {
   // She stops sharing, signs out and in again, and goes back to the names of her own computer.
   await omarNav.getByRole("button", { name: "Shared files" }).click();
   await omar.getByRole("cell", { name: "Maria Gonzalez" }).waitFor();
+  // A newer file of hers comes first in his list. The one he was shown stays picked: its name on the disk names no patient.
+  await nav.getByRole("button", { name: "New file" }).click();
+  const NOVAK = NOTE.replace("Maria Gonzalez", "Peter Novak").replace("4482913", "7719024");
+  await page.locator('input[type="file"]').first().setInputFiles({ name: "novak.txt", mimeType: "text/plain", buffer: Buffer.from(NOVAK) });
+  await page.locator(".review").waitFor();
+  await removeAllReviewItems(page);
+  await approve(page);
+  await page.getByRole("button", { name: "I understand" }).click();
+  // She closes the save window of the app: the file is not on her computer, and it is shared.
+  await page.evaluate(() => { window.pywebview = { api: { save_file: async () => ({ saved: false }) } }; });
+  await page.getByRole("button", { name: "Download for AI" }).click();
+  await page.getByText("Not saved on this computer: the save window was closed. The file is in Shared files.").waitFor({ timeout: 10_000 });
+  await page.evaluate(() => { delete window.pywebview; });
+  const novak = await save(page, () => page.getByRole("button", { name: "Download for AI" }).click());
+  await omar.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await omar.getByRole("cell", { name: "Peter Novak" }).waitFor();
+  assert.equal((await save(omar, () => omar.getByRole("button", { name: "Download the original" }).click())).text, NOTE);
   await nav.getByRole("button", { name: "Shared files" }).click();
+  await page.getByRole("cell", { name: "Maria Gonzalez" }).click();
   await page.getByRole("button", { name: "Stop sharing" }).click();
   await page.getByRole("button", { name: "Remove it" }).click();
   await page.getByText("The file is no longer shared.").waitFor();
   await omar.getByRole("button", { name: "Download for AI" }).click();               // Omar still had it on his screen
   await omar.getByText("That file is no longer shared.").waitFor();
   await omar.getByRole("cell", { name: "Maria Gonzalez" }).waitFor({ state: "detached" });
+  assert.equal(await omar.getByRole("button", { name: "Download the original" }).count(), 0);        // not the next one's
+  await omar.getByRole("cell", { name: "Peter Novak" }).click();
+  await omar.getByRole("button", { name: "Download the original" }).waitFor();
+
+  // He has a file of a patient open whose records she deletes. It says so at his next step, shows nothing of it any more, and
+  // can be closed (R7.4).
+  await omarNav.getByRole("button", { name: "New file" }).click();
+  await omar.locator('input[type="file"]').first().setInputFiles({ name: "novak again.txt", mimeType: "text/plain", buffer: Buffer.from(NOVAK) });
+  await omar.locator(".review").waitFor();
+  await removeAllReviewItems(omar);
+  await nav.getByRole("button", { name: "Settings" }).click();
+  await page.locator(".delete-patient input").first().fill(novak.text.match(/\[PATIENT-\w{6}\]/)[0]);
+  await page.locator(".delete-patient input[type=password]").fill(PASSWORD);
+  await page.locator(".delete-patient input[type=checkbox]").check();
+  await page.locator(".delete-patient button.danger").click();
+  await page.getByText("Deleted: 1 shared files").waitFor();
+  await omar.getByLabel("I know of no remaining information that could identify the patient.").check();
+  await omar.getByRole("button", { name: "Approve", exact: true }).click();
+  await omar.getByText("This file is no longer open.").waitFor();
+  await omar.getByRole("button", { name: "Back to files" }).click({ timeout: 10_000 });
+  assert.ok(!/Novak/i.test(await omar.locator("body").innerText()));
+  await omarNav.getByRole("button", { name: "Shared files" }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.getByLabel("Login").fill("sarah.lee");
   await page.getByLabel("Password").fill("not my password");

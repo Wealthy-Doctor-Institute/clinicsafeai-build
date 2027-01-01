@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import html
 import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -40,9 +42,11 @@ def prepare(rules_only: bool = False, status=lambda message: None) -> EngineProc
     this process shows the window and never loads the detectors."""
     return EngineProcess(rules_only=rules_only, status=status)
 
-# The only names the engine gives a download, a report, an audit report or a restored file (invariant 9).
-NEUTRAL_NAME = re.compile(r"(?:deidentified|report|audit|restored)_\d{4}-\d{2}-\d{2}_\d{4}"
+# The only names the engine or the clinic's server gives a file to be saved: a download, a report, an audit report, a restored file
+# or a shared file's original (invariant 9).
+NEUTRAL_NAME = re.compile(r"(?:deidentified|report|audit|restored|original)_\d{4}-\d{2}-\d{2}_\d{4}"
                           r"\.(?:txt|md|csv|docx|pdf|xlsx|json|png|jpg|tiff)")
+HAS_TYPE = re.compile(r"\.(?:txt|md|csv|docx|pdf|xlsx|json|png|jpe?g|tiff?)", re.IGNORECASE)
 MAX_SAVE_BYTES = 256 * 1024 * 1024
 SAVED_EVENT = "clinicsafeai-saved"                       # the page listens for it (app/ui/src/desktop.ts)
 TICKET = re.compile(r"[A-Za-z0-9-]{1,64}")               # the page's code for one save; goes into a script
@@ -60,7 +64,12 @@ RUN_JS_SECONDS = 10.0                                    # one script in the pag
 CAN_COPY = ("(navigator.clipboard && typeof navigator.clipboard.writeText === 'function') ? 'clipboard' : "
             "((document.queryCommandSupported && document.queryCommandSupported('copy')) ? 'command' : '')")
 
-BRIDGE_SCRIPT = """(function () {
+# With it goes this: the side button of a mouse goes back in a web view as in a browser, here to the start-up page,
+# which then says "Starting..." for ever in place of the open files. A browser keeps its own way back.
+STAY_SCRIPT = """window.addEventListener('mouseup', function (e) { if (e.button > 2) { e.preventDefault(); } });
+"""
+
+BRIDGE_SCRIPT = STAY_SCRIPT + """(function () {
   var p = window.pywebview;
   if (!p || !p.api || typeof p._jsApiCallback !== 'function') { return ''; }
   if (p.platform === 'qtwebengine' && !p._QWebChannel && typeof QWebChannel === 'function' && window.qt) {
@@ -176,7 +185,7 @@ class Bridge:
         if not target:
             return {"saved": False}                      # the physician closed the dialog
         try:
-            Path(target).write_bytes(payload)
+            _write(_with_type(Path(target), name), payload)
         except OSError:
             return {"saved": False, "error": "write_failed"}
         self._saved.append(name)
@@ -192,6 +201,35 @@ class Bridge:
         if isinstance(answer, (list, tuple)):
             answer = answer[0] if answer else None
         return str(answer) if answer else None
+
+
+def _with_type(chosen: Path, name: str) -> Path:
+    """The chosen file, with the type of `name` when the person typed a name of their own without one: Windows could not open it."""
+    whole = chosen.with_name(chosen.name + Path(name).suffix)
+    return chosen if HAS_TYPE.fullmatch(chosen.suffix) or whole.exists() else whole      # nobody was asked about replacing that one
+
+
+def _has_room(path: Path, size: int) -> bool:
+    """Whether `size` bytes fit where `path` is, in place of the file that is there. True when the drive does not tell."""
+    try:
+        return shutil.disk_usage(path.parent).free + (path.stat().st_size if path.exists() else 0) >= size
+    except OSError:
+        return True
+
+
+def _write(path: Path, payload: bytes) -> None:
+    """Writes the chosen file, or raises OSError and leaves no part of it. Straight into it: the dialog gave the app this one file,
+    and macOS may refuse another one beside it."""
+    there = path.exists()
+    if not _has_room(path, len(payload)):                # before the older file is emptied
+        raise OSError("no room")
+    try:
+        path.write_bytes(payload)
+    except OSError:
+        if not there:
+            with contextlib.suppress(OSError):
+                path.unlink()
+        raise
 
 
 def _run(window, script: str):
@@ -239,7 +277,7 @@ def _stop_page(message: str) -> str:
 
 
 def run_native(rules_only: bool = False, close_after: float | None = None, self_test: bool = False,
-               report=None, flow: bool = False) -> int:
+               report=None, flow: bool = False, invitation: str | None = None) -> int:
     """Open the window, start the engine, show the screen. Returns the exit code; raises
     RuntimeError if the web view cannot start, so the caller can fall back to the browser."""
     import webview
@@ -276,7 +314,7 @@ def run_native(rules_only: bool = False, close_after: float | None = None, self_
             window.load_url(desk.url())
             desk.wait_ready()
             if self_test:
-                _self_test(window, bridge, state, report, flow)
+                _self_test(window, bridge, state, report, flow, invitation)
                 window.destroy()
             elif close_after is not None:
                 threading.Timer(close_after, window.destroy).start()
@@ -312,11 +350,12 @@ def run_native(rules_only: bool = False, close_after: float | None = None, self_
     return state["code"]
 
 
-def _self_test(window, bridge: Bridge, state: dict, report, flow: bool = False) -> None:
+def _self_test(window, bridge: Bridge, state: dict, report, flow: bool = False, invitation: str | None = None) -> None:
     """Build workflow: the window shows the real screen (set-up or unlock page) from the engine, and
     the page can reach the save bridge and hear its answer, under the screen's real security policy.
     With `flow` (the build workflow only: it sets up records), a synthetic note is then taken through
-    the screen in the window, from set-up to a saved download (app/launcher/window_check.py)."""
+    the screen in the window, from set-up to a saved download (app/launcher/window_check.py); with an `invitation`, at the
+    clinic's server it was made for."""
     out = report or sys.stderr
     heading = ""
     for _ in range(120):
@@ -332,7 +371,7 @@ def _self_test(window, bridge: Bridge, state: dict, report, flow: bool = False) 
     if flow and heading == "Set up ClinicSafeAI" and all(ok for _, ok in checks):
         from app.launcher import window_check
 
-        checks += window_check.run_flow(window, bridge, _page_text)
+        checks += window_check.run_clinic(window, bridge, _page_text, invitation) if invitation else window_check.run_flow(window, bridge, _page_text)
     state["checks"] = checks
     for name, ok in checks:
         print(f"{'ok  ' if ok else 'FAIL'} {name}" + ("" if ok else f" ({html.escape(heading)[:60]})"), file=out)

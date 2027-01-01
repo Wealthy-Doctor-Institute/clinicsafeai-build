@@ -175,11 +175,11 @@ def test_d65_the_apps_routes(tmp_path):
 
 @pytest.mark.parametrize("answer,public", [("0\r\n", True), ("0\n0\n", True), ("0\n1\n", False), ("2\n", False), ("", False)])
 def test_d65_a_network_windows_calls_public_keeps_the_others_out(answer, public):
-    assert this_computer.all_public(answer) is public
+    assert this_computer.is_public(answer, None) is public
 
 
 def test_d65_a_manager_is_told_about_a_public_network(clinic, monkeypatch):
-    monkeypatch.setattr(this_computer, "on_a_public_network", lambda: True)
+    monkeypatch.setattr(this_computer, "on_a_public_network", lambda address: True)
     assert clinic.set_up().call("GET", "/clinic").json()["public_network"] is True
 
 

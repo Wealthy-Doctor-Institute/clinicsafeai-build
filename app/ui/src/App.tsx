@@ -6,7 +6,6 @@ import { Gate } from "./components/Gate.tsx";
 import { type ScreenName, Sidebar } from "./components/Sidebar.tsx";
 import { Spinner } from "./components/Spinner.tsx";
 import { WordLists } from "./components/WordLists.tsx";
-import { useNoStrayDrops } from "./hooks.ts";
 import { I18n, translator } from "./i18n.ts";
 import { IDLE_LOCK_MINUTES, scrollMemory } from "./interaction.ts";
 import { remember, remembered } from "./remember.ts";
@@ -71,7 +70,6 @@ export function App({ connected, installed = connected, first: landing, clinic =
     setNarrow(next);
     remember("narrow", next);
   }, []);
-  useNoStrayDrops();
 
   // Locking, here or by the engine, closes every open file: the engine discards them (SEC-6), and the
   // list here, which holds the original file names, is cleared too. The lock screen says how many.

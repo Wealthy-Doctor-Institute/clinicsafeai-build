@@ -8,7 +8,8 @@
 2. The same with the disk check answered for: the task or launch agent runs the installed app, its models load, the
    vault's key is in the system's key store and its folder is closed to others. The app can ask for the set-up code again.
 3. Two people in joined apps, over the machine's own network address: one checks a Word file and shares it, the other has
-   the names back and the original.
+   the names back and the original. A third one does it all in the installed app's own window: joins with an invitation, signs in
+   for the first time and presses every button that gives a file (app/launcher/window_check.py `run_clinic`, D-76).
 4. The server ends and is started by the system again, and is set up once more as for an update: same names, same check code.
 5. It keeps the machine awake; it is removed and stops, and the names stay.
 """
@@ -27,6 +28,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests" / "production")]
 
+from app.engine.clinic import this_computer  # noqa: E402
 from app.engine.clinic.start import server_home  # noqa: E402
 from app.launcher import clinic_server, server_setup  # noqa: E402
 from tests.fixtures.synthetic import generate  # noqa: E402
@@ -130,6 +132,21 @@ def restart() -> clinic_server.About:
     return running(since)
 
 
+def in_the_window(program: str, invitation: str) -> None:
+    """A person at another computer: the installed app in its real window, with records of its own, joined to the server. Nothing
+    is checked on that computer, so its own models stay unloaded: this machine has the server's in memory already."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        given, report = Path(folder) / "invitation.txt", Path(folder) / "report.txt"
+        given.write_text(invitation, encoding="utf-8")
+        env = {**os.environ, SWITCH: "1", "DEID_DEV_MEMORY_KEYSTORE": "1", "DEID_DEV_UNVERIFIED_MODELS": "1", "CLINICSAFEAI_HOME": str(Path(folder) / "home")}
+        done = subprocess.run([program, "--self-test-window", "--rules-only", "--invitation", str(given), "--report", str(report)], env=env,
+                              timeout=900, check=False)
+        said = report.read_text(encoding="utf-8") if report.exists() else "no report"
+        print(said, flush=True)
+    assert done.returncode == 0 and "window: Shared files: the original, to the byte" in said, done.returncode
+    say("in the app's own window a new person joins, and saves every kind of file the server gives")
+
+
 def tell_everything() -> None:
     """What a person would look at after a failure, so that one run is enough to know why. All of it is invented data."""
     home = server_home()
@@ -180,7 +197,7 @@ def main() -> int:
     say("an app that was closed before the first set-up gets the set-up code again")
 
     # 3 -- two people, over the network address
-    from lab import add_person, joined
+    from lab import add_person, invite, joined
 
     host = next(a for a in about.addresses if a[0].isdigit())
     boss = joined(host, about.check_code, "sarah.lee")
@@ -202,8 +219,13 @@ def main() -> int:
     assert status == 200 and int(headers["x-restored-count"]) > 0 and int(headers["x-unknown-count"]) == 0, headers
     assert omar.call("POST", f"/shared/{found[0]['file_id']}/original")[2] == fixture.data
     say("a second person finds the file by its patient and has it with the names, and as it was")
+    in_the_window(program, invite(boss, host, about.check_code, "rosa.kim"))
     told = boss.json("GET", "/clinic")
     print(f"     addresses {len(told['addresses'])}, public network {told['public_network']}, last copy {told['last_backup']}", flush=True)
+    if WINDOWS:
+        networks = this_computer._look()
+        assert any(host in line.split()[1:] for line in networks.splitlines()), f"Windows does not name the network of {host}: {networks!r}"
+        say("Windows says of the network the others come by whether it is public")
     awake = output("powercfg", "/requests") if WINDOWS else output("pmset", "-g", "assertions")
     assert ("ClinicSafeAI" if WINDOWS else "caffeinate") in awake, awake
     say("the computer does not fall asleep under its server")

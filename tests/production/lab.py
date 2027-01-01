@@ -239,6 +239,13 @@ def add_person(boss: Person, address: str, check_code: str, login: str, roles=("
     return who
 
 
+def invite(boss: Person, address: str, check_code: str, login: str, roles=("check", "restore")) -> str:
+    """What the screen of `boss` gives a new person, as it writes it (app/ui/src/invitation.ts)."""
+    start = boss.json("POST", "/accounts", {"login": login, "name": f"Person {login}", "roles": list(roles)})["start_code"]
+    return (f"Invitation for Person {login}\nServer address: {address}\nCheck code: {check_code}\nLogin: {login}\n"
+            f"First sign-in code: {start}\n")
+
+
 def note(draw: random.Random) -> tuple[bytes, tuple[str, ...]]:
     """An invented note and the details in it that no download may hold."""
     first, last, other = draw.choice(FIRST), draw.choice(LAST), draw.choice(LAST)
@@ -282,7 +289,7 @@ def main() -> int:
     return 0
 
 
-__all__ = ["CODE", "Person", "Problem", "Refused", "Server", "add_person", "joined", "note", "open_clinic", "summary"]
+__all__ = ["CODE", "Person", "Problem", "Refused", "Server", "add_person", "invite", "joined", "note", "open_clinic", "summary"]
 
 if __name__ == "__main__":
     sys.exit(main())

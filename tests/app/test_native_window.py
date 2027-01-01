@@ -229,7 +229,8 @@ def test_d40_the_window_never_uses_the_eval_based_call():
 
 
 @pytest.mark.parametrize("name", ["deidentified_2026-11-25_0001.docx", "report_2026-11-25_0002.pdf",
-                                  "audit_2026-11-25_0003.json", "deidentified_2026-11-25_0004.xlsx"])
+                                  "audit_2026-11-25_0003.json", "deidentified_2026-11-25_0004.xlsx",
+                                  "restored_2027-01-01_0001.docx", "original_2027-01-01_0001.xlsx"])
 def test_invariant_9_the_bridge_saves_neutral_names_where_the_physician_chooses(tmp_path, name):
     bridge = native.Bridge()
     bridge._window = FakeWindow()
@@ -255,6 +256,55 @@ def test_the_bridge_refuses_bad_data_and_respects_a_cancelled_dialog(tmp_path):
     assert bridge.save_file("report_2026-11-25_0001.pdf", "not base64!")["error"] == "refused"
     bridge._window.dialog_answer = None                                   # the physician pressed Cancel
     assert bridge.save_file("report_2026-11-25_0001.pdf", base64.b64encode(b"x").decode()) == {"saved": False}
+
+
+def test_r5_3_a_disk_without_room_keeps_the_file_that_was_there(tmp_path, monkeypatch):
+    """A save over an older file emptied it before the disk turned out to be full: both were lost."""
+    name, old = "restored_2026-11-25_0001.docx", tmp_path / "letter.docx"
+    old.write_bytes(b"of yesterday")
+    bridge = native.Bridge()
+    bridge._window = FakeWindow()
+    bridge._window.dialog_answer = str(old)
+    monkeypatch.setattr(native.shutil, "disk_usage", lambda folder: types.SimpleNamespace(free=10))
+    assert bridge.save_file(name, base64.b64encode(b"x" * 1000).decode()) == {"saved": False, "error": "write_failed"}
+    assert old.read_bytes() == b"of yesterday"
+    assert bridge.save_file(name, base64.b64encode(b"x" * 20).decode()) == {"saved": True}        # the old one makes room
+
+
+def test_sec_4_a_save_that_was_cut_off_leaves_no_half_file(tmp_path):
+    """The screen says that the file could not be saved; a part of a patient's letter stayed on the disk or stick all the same."""
+    resource = pytest.importorskip("resource")                            # a limit of the system in place of a full disk
+    bridge = native.Bridge()
+    bridge._window = FakeWindow()
+    bridge._window.dialog_answer = str(tmp_path / "letter.docx")
+    before = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1000, before[1]))
+    try:
+        answer = bridge.save_file("original_2026-11-25_0001.docx", base64.b64encode(b"x" * 5000).decode())
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, before)
+    assert answer == {"saved": False, "error": "write_failed"} and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("typed, written", [
+    ("Gonzalez letter", "Gonzalez letter.docx"), ("Letter to Dr. Lee", "Letter to Dr. Lee.docx"), ("J.Smith", "J.Smith.docx"),
+    ("letter.docx", "letter.docx"), ("letter.DOCX", "letter.DOCX"), ("letter.txt", "letter.txt")])
+def test_r5_3_a_name_typed_without_its_type_gets_it(tmp_path, typed, written):
+    """Typed over the proposed name in the "Save as" dialog, as people do: Windows cannot open a file called "Gonzalez letter"."""
+    bridge = native.Bridge()
+    bridge._window = FakeWindow()
+    bridge._window.dialog_answer = str(tmp_path / typed)
+    assert bridge.save_file("original_2026-11-25_0001.docx", "eA==") == {"saved": True}
+    assert [p.name for p in tmp_path.iterdir()] == [written]
+
+
+def test_r5_3_a_name_typed_without_its_type_never_replaces_a_file_nobody_was_asked_about(tmp_path):
+    (tmp_path / "letter.docx").write_bytes(b"of yesterday")
+    bridge = native.Bridge()
+    bridge._window = FakeWindow()
+    bridge._window.dialog_answer = str(tmp_path / "letter")
+    assert bridge.save_file("original_2026-11-25_0001.docx", "eA==") == {"saved": True}
+    assert (tmp_path / "letter.docx").read_bytes() == b"of yesterday" and (tmp_path / "letter").read_bytes() == b"x"
 
 
 def test_d40_the_app_opens_its_own_window_and_never_sends_the_doctor_to_a_browser(monkeypatch):
@@ -298,6 +348,9 @@ class FlowPage:
                 with open(target, "w", encoding="utf-8") as out:
                     out.write(self.content)
             return "ok"
+        if '"Export audit report"' in script:
+            with open(self.bridge._ask("audit_2026-11-27_0001.json"), "w", encoding="utf-8") as out:
+                out.write("{}")
         if "__csa.badge()" in script:
             return "Approved" if any('"Approve"' in s for s in self.scripts) else "Ready to share"
         if '"Not saved"' in script:
@@ -319,7 +372,7 @@ def _flow(content, saves=True):
 
 def test_d40_the_window_check_takes_a_synthetic_note_from_set_up_to_a_saved_download():
     results, page = _flow("Patient: [PATIENT-ABC123]  MRN: [MRN-DEF456]\nSeen for gout.\n")
-    assert [ok for _, ok in results] == [True] * 6, results
+    assert [ok for _, ok in results] == [True] * 7, results
     assert results[3][0] == "window: Download asks where to save and the screen says it was saved"
     typed = [s for s in page.scripts if "__csa.type(" in s]
     assert any("Rosa Delgado" in s for s in typed)                # the synthetic note, nothing else

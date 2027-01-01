@@ -33,6 +33,7 @@ from deid.report import build_report, load_benchmark
 from deid.vault.tokens import list_key
 from documents import pages as page_pictures
 from documents.ocr import OcrUnavailable
+from documents.restore import FetchesContent
 
 from . import report_pdf
 from .jobs import Job, JobStore
@@ -1289,6 +1290,8 @@ class EngineService:
                 out, restored, unknown = self.registry.restorer.restore(data, kind, lookup)
         except OcrUnavailable:
             raise Problem("needs_ocr") from None
+        except FetchesContent:
+            raise Problem("restore_fetches") from None
         except VaultError as exc:
             raise Problem.from_vault(exc) from None
         except Exception as exc:                    # a file that cannot be read is not guessed at

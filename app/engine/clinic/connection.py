@@ -27,6 +27,7 @@ from .network import ADDRESSES, Address, Answer, Link, NotBelieved, Unreachable,
 from .sessions import COOKIE
 
 CHECK = "x-clinicsafeai-check"
+WAYS_IN = ("/v1/session", "/v1/session/start")                            # where a password is sent
 PASSED_ON = ("content-type", CHECK)                                       # of a call: nothing else leaves
 BYTES_A_CALL = 4 * 1024 * 1024
 CODES_A_CALL = 2000                                                       # of the names of this computer (D-65)
@@ -230,6 +231,8 @@ class Connection:
         if target == "/v1/session" and method == "DELETE":
             self._cookie = None                  # signed out on this computer, whether the server hears it or not
         looks = target == "/v1/session" and method == "GET"
+        if method == "POST" and target in WAYS_IN:
+            self._ask_version(link)
         try:
             answer = link.call(method, target, sent, body if body or method != "GET" else None,
                                network.QUICK_SECONDS if looks else network.ANSWER_SECONDS)
@@ -275,6 +278,16 @@ class Connection:
                 continue
             if COOKIE in jar:
                 self._cookie = jar[COOKIE].value or None
+
+    def _ask_version(self, link: Link) -> None:
+        """Before a password goes out: the server may have been brought to another version while this app stayed open. Its new
+        start signed everyone out, and only whoever opens the app would hear of it (R1.1)."""
+        try:
+            answer = link.call("GET", "/v1/session", seconds=network.QUICK_SECONDS)
+        except Unreachable as exc:
+            raise _no_answer(exc) from None
+        if answer.status == 200:
+            self._checked(answer)
 
     def _checked(self, answer: Answer) -> dict:
         """The server's session, once its version is this app's."""

@@ -193,7 +193,7 @@ def is_closed(sddl: str) -> bool:
 
 def _sddl(folder: Path) -> str:
     command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:CLINICSAFEAI_LOOK_AT).Sddl"]
-    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=60,
+    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", check=False, timeout=60,
                           env={**powershell_environment(), "CLINICSAFEAI_LOOK_AT": str(folder)},
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
 

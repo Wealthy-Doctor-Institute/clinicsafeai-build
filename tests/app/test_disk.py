@@ -28,7 +28,7 @@ def runner(stdout: str = "", returncode: int = 0, raises: Exception | None = Non
 
 @pytest.mark.parametrize("value, state", [
     ("1", "on"), ("6", "on"),                        # BitLocker on; on and locked (a data drive)
-    ("2", "off"), ("0", "off"), ("3", "off"),        # off; not encryptable; still encrypting
+    ("2", "off"), ("0", "unknown"), ("3", "off"),    # off; says nothing (the system account gets it for every drive); still encrypting
     ("4", "off"), ("5", "off"), ("8", "off"),        # decrypting; suspended; waiting for activation
     ("", "unknown"), ("not a number", "unknown"),
 ])
@@ -53,6 +53,37 @@ def test_d65_the_system_account_asks_bitlocker_itself(answer, state):
 
     assert disk.check(PureWindowsPath(r"C:\ProgramData\ClinicSafeAI Server\vault.db"), platform="win32", run=run).state == state
     assert "Win32_EncryptableVolume" in asked[1] and "DriveLetter='C:'" in asked[1] and asked[1].count('"') == 4
+
+
+def answering(explorer: dict, itself: dict | None):
+    """Windows PowerShell as an account sees it: Explorer's value for each drive, and BitLocker's own answer (None: refused)."""
+    def run(command, timeout):
+        drive = next(d for d in ("C:", "D:") if f"'{d}'" in command[-1])
+        if "Win32_EncryptableVolume" in command[-1]:
+            return subprocess.CompletedProcess(command, 0 if itself else 1, stdout=(itself or {}).get(drive, ""), stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout=explorer[drive], stderr="")
+    return run
+
+
+SERVER = PureWindowsPath(r"C:\ProgramData\ClinicSafeAI Server\vault.db")
+
+
+@pytest.mark.parametrize("explorer", ["0", "2", ""])
+@pytest.mark.parametrize("itself, state", [("1 1", "on"), ("0 1", "off"), ("1 2", "off"), ("0 0", "off")])
+def test_sec4_bitlocker_itself_decides_when_explorer_does_not_say_on(explorer, itself, state):
+    """For the system account Explorer says 0 about a drive that is encrypted: no server started on a PC with BitLocker
+    (found on a real one, 2027-01-01)."""
+    assert disk.check(SERVER, platform="win32", run=answering({"C:": explorer}, {"C:": itself}), environment={}).state == state
+
+
+@pytest.mark.parametrize("explorer, state", [("2", "off"), ("3", "off"), ("5", "off"), ("8", "off"), ("0", "unknown"), ("", "unknown"), ("1", "on")])
+def test_r1_6_a_person_who_may_not_ask_bitlocker_gets_the_answer_of_explorer(explorer, state):
+    assert disk.check(SERVER, platform="win32", run=answering({"C:": explorer}, None), environment={}).state == state
+
+
+def test_r1_6_the_message_names_the_drive():
+    result = disk.check(SERVER, platform="win32", run=answering({"C:": "1", "D:": "2"}, None), environment={"TEMP": r"D:\Temp"})
+    assert result.state == "off" and "drive D: of this computer" in disk.message(result) and "C:" not in disk.message(result)
 
 
 def test_r1_6_windows_checks_the_drive_that_holds_the_vault():

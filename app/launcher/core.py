@@ -262,6 +262,8 @@ def _arguments(argv=None) -> argparse.Namespace:
     parser.add_argument("--browser", action="store_true", help="open in the web browser instead of the app window")
     parser.add_argument("--self-test-window", action="store_true",
                         help="open the app window, check that it shows the review screen, then close")
+    # Build workflow only (CI=true): with --self-test-window, work at the clinic's server the invitation in FILE is for.
+    parser.add_argument("--invitation", metavar="FILE", help=argparse.SUPPRESS)
     parser.add_argument("--self-test", action="store_true", help="start, check the engine and the screen, then stop")
     parser.add_argument("--self-test-vault", action="store_true",
                         help="build workflow only (CI=true): also set up a vault and de-identify a synthetic note")
@@ -302,7 +304,8 @@ def main(argv=None) -> int:
             # In the build workflow the check also takes a synthetic note through the screen in
             # the window, which sets up records: never on a physician's computer.
             return native.run_native(rules_only=args.rules_only, self_test=True, report=report,
-                                     flow=os.environ.get("CI") == "true")
+                                     flow=os.environ.get("CI") == "true",
+                                     invitation=Path(args.invitation).read_text(encoding="utf-8") if args.invitation else None)
         except RuntimeError as exc:
             print(f"FAIL native window: the web view did not start ({exc})", file=report)
             return 1

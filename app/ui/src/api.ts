@@ -123,13 +123,19 @@ async function toBase64(blob: Blob): Promise<string> {
   return btoa(binary);
 }
 
+/** Why the window did not save a file. Only for the first reason does another folder help: saying so for all of them hid a
+ * fault of the app (D-76). */
+export const notSaved = (error: string) => error === "write_failed"
+  ? "The file could not be saved there. Choose another folder, or make room on that drive."
+  : error === "too_large" ? "This file is too large to be saved." : "ClinicSafeAI could not save this file. This is a fault in the app: please tell whoever gave it to you.";
+
 /** Save bytes from the engine under the engine's neutral name. Resolves false if the physician
  * closed the save dialog without saving. */
 export async function saveFile(name: string, blob: Blob): Promise<boolean> {
   const bridge = nativeBridge();
   if (bridge) {
     const answer = await saveThroughWindow(bridge, name, await toBase64(blob));
-    if (answer.error) throw new ApiError("The file could not be saved there. Please choose another folder.", "save_failed", 0);
+    if (answer.error) throw new ApiError(notSaved(answer.error), "save_failed", 0);
     return answer.saved;
   }
   // In the desktop window a link download is dropped without a word, so it is never tried there:

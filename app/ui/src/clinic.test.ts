@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { activityKey, digitsOf, gathered, grouped, noAnswer, patientsLine, rolesAfter, rolesChanged, screensFor, stillMe, type Activity, type Person, type Session } from "./clinic.ts";
+import { activityKey, digitsOf, gathered, grouped, noAnswer, patientsLine, pickedAfter, rolesAfter, rolesChanged, screensFor, stillMe, type Activity, type Person, type Session, type SharedFile } from "./clinic.ts";
 import { KEYS, translator } from "./i18n.ts";
 
 test("each role has the screens it can use, and no other", () => {
@@ -18,6 +18,15 @@ test("a long list of patients is told by two names and a number", () => {
   assert.deepEqual(patientsLine([]), { shown: "", more: 0 });
   assert.deepEqual(patientsLine(["Maria Gonzalez"]), { shown: "Maria Gonzalez", more: 0 });
   assert.deepEqual(patientsLine(["A", "B", "C", "D"]), { shown: "A, B", more: 2 });
+});
+
+test("the picked file never becomes another patient's by itself", () => {
+  const files = (...ids: string[]) => ids.map((file_id) => ({ file_id }) as SharedFile);
+  assert.equal(pickedAfter(files("maria"), null, true), "maria");                       // the list opens, or a search was typed
+  assert.equal(pickedAfter(files("novak", "maria"), "maria", false), "maria");         // a colleague shared a newer one
+  assert.equal(pickedAfter(files("novak"), "maria", false), null);                     // a colleague took it away
+  assert.equal(pickedAfter(files("novak"), "maria", true), "novak");
+  assert.equal(pickedAfter(files(), "maria", true), null);
 });
 
 test("a pasted code keeps its six digits; a secret is read in fours", () => {

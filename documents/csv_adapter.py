@@ -31,8 +31,9 @@ def header_category(header: str) -> str | None:
 
 def _delimiter(text: str) -> str:
     """The separator used most often in the first line, outside quotation marks; comma by default. When the first line
-    has none but commas, it can be a title: another separator that every line below it has equally often is the one."""
-    lines = [line for line in re.split(r"[\r\n]+", re.sub(r'"[^"]*"', "", text[:65536])) if line.strip()][:21] or [""]
+    has none but commas, it can be a title: another separator that every line below it has equally often is the one.
+    A line of tabs alone counts: it is what stays of a line whose fields are all in quotation marks."""
+    lines = [line for line in re.split(r"[\r\n]+", re.sub(r'"[^"]*"', "", text[:65536])) if line.strip(" ")][:21] or [""]
     if len(text) > 65536 and len(lines) > 2:
         lines = lines[:-1]                              # perhaps cut short
     best = max(_DELIMITERS, key=lines[0].count)

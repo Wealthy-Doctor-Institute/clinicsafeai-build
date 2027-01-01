@@ -9,8 +9,10 @@ one is either replaced or listed for the user. Nothing is passed over, and nothi
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import accumulate
 
 from .findings import TOKEN_PATTERN, TOKENIZED_CATEGORIES
 
@@ -29,6 +31,13 @@ _FIRST = "".join(sorted({kind[0] for kind in TOKENIZED_CATEGORIES}))       # loo
 _LOOSE = re.compile(rf"(?=[{_FIRST}\\\[\uff3b\u3010])(?<![0-9A-Z])({_OPEN}[{_MARK}]{{0,8}})?(?P<type>{_TYPE})({_BETWEEN})(?P<code>[0-9A-Z]{{3,9}})"
                     rf"(?:([{_MARK}]{{0,8}}{_CLOSE})|(?![0-9A-Z]|[{_MARK}]{{0,8}}{_CLOSE}))", re.IGNORECASE)
 _HAS_DASH = re.compile(f"[{_DASH}]")
+# An address of the internet or of another computer, however it is written: a browser takes "\\\\" for "//" and "https:x" for "https://x".
+# Two backslashes right before a code are an escaped bracket, unless more of a path follows the code.
+_BRACKETS = r"[\[\uff3b\u3010]", r"[\]\uff3d\u3011]"
+_ADDRESS = re.compile(rf"(?:[\\/]{{2}}(?<!\\\\)|\\\\(?!{_BRACKETS[0]}))[^\s\\/]|\\\\(?={_BRACKETS[0]}[^\s\"'<>]{{1,60}}{_BRACKETS[1]}[^\s\"'<>\\/]*[\\/])"
+                      r"|\b(?:https?|ftps?|file|wss?)[:&%]|\bwww\.", re.IGNORECASE)
+_ADDRESS_ENDS = re.compile(r"[\s\"'<>]")
+_IN_TAG = re.compile(r"<[^<>]*")
 
 
 @dataclass(frozen=True)
@@ -142,10 +151,34 @@ def tokens_in(text: str) -> list[str]:
     return list(dict.fromkeys(code.token for code in read_codes(text) if code.token))
 
 
+def has_address(text: str) -> bool:
+    """Whether a text names a place on the internet or on another computer."""
+    return _ADDRESS.search(text) is not None
+
+
+def _addresses(text: str) -> list[tuple[int, int]]:
+    """Where a text holds addresses: each up to its first space, and the whole of a tag or "<...>" with one in it."""
+    spans: list[tuple[int, int]] = []
+    for mark in _ADDRESS.finditer(text):
+        if not spans or mark.start() >= spans[-1][1]:
+            end = _ADDRESS_ENDS.search(text, mark.end())
+            spans.append((mark.start(), end.start() if end else len(text)))
+    if spans and "<" in text:
+        spans += [tag.span() for tag in _IN_TAG.finditer(text) if has_address(tag.group(0))]
+    return sorted(spans)
+
+
+def _outside(spans: list[tuple[int, int]]) -> Callable[[WrittenCode], bool]:
+    """Whether a code stands in none of the spans, asked in the order of the text."""
+    starts, ends = [a for a, _ in spans], list(accumulate((b for _, b in spans), max))
+    return lambda code: not (at := bisect_right(starts, code.start)) or ends[at - 1] <= code.start
+
+
 def code_swaps(text: str, value_of: Callable[[str], str | None],
                allowed: Callable[[WrittenCode], bool] = lambda code: True) -> tuple[list[tuple[int, int, str]], list[str]]:
     """
-    What to replace in a text, and what stays.
+    What to replace in a text, and what stays. A code inside an address stays: whoever wrote the text could have a name
+    sent out with it, by a picture that is fetched when the text is shown (invariant 1, D-77).
 
     Args:
         text (str): The text with codes.
@@ -157,9 +190,11 @@ def code_swaps(text: str, value_of: Callable[[str], str | None],
     """
     swaps: list[tuple[int, int, str]] = []
     left: dict[str, None] = {}
-    for code in read_codes(text):
+    codes = read_codes(text)
+    outside = _outside(_addresses(text)) if codes else None
+    for code in codes:
         value = value_of(code.token) if code.token else None
-        if value is not None and code.sure and allowed(code):
+        if value is not None and code.sure and outside(code) and allowed(code):
             swaps.append((code.start, code.end, value))
         elif code.listed or value is not None:
             left[code.written] = None

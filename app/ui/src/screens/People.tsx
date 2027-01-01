@@ -132,7 +132,8 @@ export function People({ onMyself }: { onMyself: () => void }) {
     await load();                                       // also after a refusal: another manager may have changed the list
     setBusy(false);
   };
-  const current = people?.find((p) => p.account_id === selected) ?? people?.[0] ?? null;
+  // Nobody takes the place of a person who was picked and is gone: the next press would stop somebody else's sign-in.
+  const current = people?.find((p) => p.account_id === selected) ?? (selected === null ? people?.[0] : null) ?? null;
   const pick = (id: string) => { setSelected(id); setAdding(false); setCode(null); setConfirm(false); setError(null); };
   const day = useMemo(() => new Intl.DateTimeFormat(language, { year: "numeric", month: "short", day: "numeric" }), [language]);
   const having = (role: Role) => (people ?? []).filter((p) => p.active && p.roles.includes(role)).length;

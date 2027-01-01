@@ -23,6 +23,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import wraps
 
 from contracts import CATEGORIES, TOKENIZED_CATEGORIES, CanonicalDocument, Cancelled, ContentUnit, DocumentResult, Finding, WordingRefused
 from contracts.tables import (
@@ -355,6 +356,27 @@ class CacheArgs:
 
 class EditCutsItem(ValueError):
     """Typed wording that would cut through an item (contract 0.8.0, D-46)."""
+
+
+# What a change to a review writes into its job. The rest is fixed by the check, or only kept to save time.
+_REVIEW_STATE = ("spans", "canonical", "counter", "first", "wording", "steps", "group_last", "hits", "by_list")
+
+
+def _all_or_nothing(change):
+    """A change to a review that cannot be finished (the vault's disk is full, another program holds its file) leaves the
+    job as it was: the result the reviewer sees is still the one from before, and the next change starts from it."""
+    @wraps(change)
+    def whole(self, *args, **kw):
+        result = next(a for a in (*args, *kw.values()) if isinstance(a, DocumentResult))
+        job = self._job(result.job_id)
+        before = {name: copy.copy(getattr(job, name)) for name in _REVIEW_STATE}
+        try:
+            return change(self, *args, **kw)
+        except BaseException:
+            for name, value in before.items():
+                setattr(job, name, value)
+            raise
+    return whole
 
 
 class ClinicPrivacyEngine:
@@ -764,6 +786,7 @@ class ClinicPrivacyEngine:
             out.append({"sheet": table, **row} if len(job.header) > 1 or table else row)
         return out
 
+    @_all_or_nothing
     def apply_decision(self, result: DocumentResult, finding_id: str, action: str,
                        scope: str = "one") -> DocumentResult:
         """
@@ -865,6 +888,7 @@ class ClinicPrivacyEngine:
         self._refresh(job, result.job_id, findings, changed, redacted)
         return self._result(job, result.job_id, findings, redacted)
 
+    @_all_or_nothing
     def retype_finding(self, result: DocumentResult, finding_id: str, category: str) -> DocumentResult:
         """Give an item another type (contract 0.8.0, D-46): it gets the code of that type and is
         replaced; it counts as decided by the reviewer."""
@@ -888,6 +912,7 @@ class ClinicPrivacyEngine:
         wording. The typed text is checked first: WordingRefused names what it contains."""
         return self.reword_many(doc, result, [(unit_id, start, end, text)])
 
+    @_all_or_nothing
     def reword_many(self, doc: CanonicalDocument, result: DocumentResult, edits: list[tuple[str, int, int, str]],
                     checked: bool = True) -> DocumentResult:
         """Several wordings at once, each unit worked out again once. With `checked` False the texts
@@ -961,30 +986,38 @@ class ClinicPrivacyEngine:
         if not targets or any(f.status != "added_by_user" for f in targets):
             raise ValueError("only items the reviewer added can be taken back")
         gone = {f.finding_id for f in targets}
+        named = any(f.category in NAME_TYPES for f in targets)
+        before = self._known_names(job, findings) if named else None
         findings[:] = [f for f in findings if f.finding_id not in gone]
         for finding_id in gone:
             job.wording.pop(finding_id, None)
             job.steps.pop(finding_id, None)
-        if any(f.category in NAME_TYPES for f in targets):
-            names = self._named(job, findings)
-            index = self._names(job, [names[f.finding_id] for f in findings if f.status in _LINKABLE and f.category in NAME_TYPES
-                                      and self._of_its_own(f, names)])
+        if before is not None:
+            after = self._known_names(job, findings)
 
-            def still_known(f: Finding) -> bool:
-                start, end = job.spans[f.finding_id]
-                return bool(index) and index.owner(f.category, job.units[f.unit_id].text[start:end]) is not None
+            def found_by_them(f: Finding) -> bool:
+                """Known by the names taken back alone. One known by neither was found by a name the reviewer has decided since."""
+                value = self._value(job, f)
+                return before.owner(f.category, value) is not None and after.owner(f.category, value) is None
 
-            findings[:] = [f for f in findings if "propagation" not in f.detectors or still_known(f)]
+            findings[:] = [f for f in findings if "propagation" not in f.detectors or not found_by_them(f)]
             self._link_names(job, findings)
         redacted = dict(result.redacted_units)
         self._refresh(job, result.job_id, findings, list(job.units), redacted)
         return self._result(job, result.job_id, findings, redacted)
+
+    def _known_names(self, job: _Job, findings: list[Finding]) -> NameIndex:
+        """The names these findings replace, without those found only because the file names somebody so."""
+        names = self._named(job, findings)
+        return self._names(job, [names[f.finding_id] for f in findings if f.status in _LINKABLE and f.category in NAME_TYPES
+                                 and self._of_its_own(f, names)])
 
     def add_finding(self, doc: CanonicalDocument, result: DocumentResult, unit_id: str,
                     start: int, end: int, category: str) -> DocumentResult:
         """Mark text the check missed (R2.7), in one place."""
         return self.add_findings(doc, result, [(unit_id, start, end)], category)
 
+    @_all_or_nothing
     def add_findings(self, doc: CanonicalDocument, result: DocumentResult, places: list[tuple[str, int, int]],
                      category: str) -> DocumentResult:
         """
@@ -1009,8 +1042,9 @@ class ClinicPrivacyEngine:
             raise ValueError(f"unknown category {category!r}")
         if not places:
             raise ValueError("nothing to mark")
-        spans = [self._selection(job, *place) for place in places]
         findings = copy.deepcopy(result.findings)
+        by_unit = self._by_unit(findings)
+        spans = [self._whole_items(job, by_unit, *self._selection(job, *place)) for place in places]
         age_before = self._age_over_89(job, findings)
         added = [self._finding(job, unit_id, start, end, category, 1.0, ["reviewer"], "added_by_user")
                  for unit_id, start, end in spans]
@@ -1038,6 +1072,15 @@ class ClinicPrivacyEngine:
         if ne <= ns or not any(ch.isalnum() for ch in u.text[ns:ne]):
             raise ValueError("selection contains no text")
         return unit_id, ns, ne
+
+    @staticmethod
+    def _whole_items(job: _Job, by_unit: dict[str, list[Finding]], unit_id: str, start: int, end: int) -> tuple[str, int, int]:
+        """A mark that cuts through an item takes it whole, as a change of the wording does: two items that overlap would
+        each be written, and the screen shows one."""
+        for a, b in sorted(job.spans[f.finding_id] for f in by_unit.get(unit_id, ())):
+            if a < end and start < b:
+                start, end = min(start, a), max(end, b)
+        return unit_id, start, end
 
     @staticmethod
     def _one_step(job: _Job, added: list[Finding]) -> None:
@@ -1122,6 +1165,7 @@ class ClinicPrivacyEngine:
         approved = self._approved_text(self._jobs.get(result.job_id) if result else None, result)
         return bool(approved) and _in_approved(normalize_text(value)[0], approved)
 
+    @_all_or_nothing
     def review_export_hits(self, doc: CanonicalDocument, result: DocumentResult,
                            hits: list[tuple[str, Finding]]) -> DocumentResult:
         """Give a new R5.4 hit a normal review item when it matches unchanged source text.
@@ -1511,11 +1555,15 @@ class ClinicPrivacyEngine:
         taken: dict[str, Covered] = {}
         for f in findings:
             taken.setdefault(f.unit_id, Covered()).add(*job.spans[f.finding_id])
+        by_unit = self._by_unit(findings)
         for unit_id, u in job.units.items():
             if u.failed:
                 continue
             for start, end, review_only in self._mentions(job, index, u.text):
                 if unit_id in taken and taken[unit_id].overlaps(start, end):
+                    if not review_only and self._one_item(job, findings, by_unit.get(unit_id, ()), start, end):
+                        taken[unit_id].add(start, end)
+                        continue
                     rest = self._rest(u.text, start, end, taken[unit_id])      # "Robert" of "Robert Heart" was found
                     if rest is None:
                         continue
@@ -1537,6 +1585,51 @@ class ClinicPrivacyEngine:
                     job.canonical[f.finding_id] = canonical
                 findings.append(f)
                 taken.setdefault(unit_id, Covered()).add(start, end)
+        self._join_over_a_line(job, findings)
+
+    def _join_over_a_line(self, job: _Job, findings: list[Finding]) -> None:
+        """A name whose line ends inside it ("Seen with Fatima" and "Al-Sayed today"), as in any typed letter, is one item."""
+        for unit_id, mine in self._by_unit([f for f in findings if f.finding_id in job.canonical]).items():
+            text = job.units[unit_id].text
+            spans = sorted((*job.spans[f.finding_id], job.canonical[f.finding_id]) for f in mine)
+            for (start, a, one), (b, end, other) in zip(spans, spans[1:]):
+                if one == other and text[a:b].isspace() and text[a:b].count("\n") == 1:
+                    self._one_item(job, findings, mine, start, end)
+
+    @staticmethod
+    def _one_item(job: _Job, findings: list[Finding], mine: list[Finding], start: int, end: int) -> bool:
+        """
+        Makes one item of a name of which the check found a piece or two ("Tomasz Van" of "Tomasz Van der Berg"). Each
+        piece has the code of the whole name, so with an item for each, Restore names wrote the name twice.
+
+        Args:
+            job (_Job): The job.
+            findings (list[Finding]): Its findings, changed in place.
+            mine (list[Finding]): Those of the mention's unit.
+            start (int): First character of the mention.
+            end (int): The character after it.
+
+        Returns:
+            bool: False, with nothing changed, when a piece is no name, reaches out of the mention, was decided by the
+            reviewer or belongs to somebody else.
+        """
+        text = job.units[mine[0].unit_id].text[start:end]
+        pieces = [f for f in mine if f.finding_id in job.spans
+                  and job.spans[f.finding_id][0] < end and start < job.spans[f.finding_id][1]]
+        whose = {job.canonical.get(f.finding_id) for f in pieces} - {None}
+        if (len(whose) != 1 or name_key(text) != name_key(next(iter(whose)))
+                or any(f.status != "auto" or f.category not in NAME_TYPES for f in pieces)
+                or any(a < start or b > end or (a, b) == (start, end) for a, b in (job.spans[f.finding_id] for f in pieces))):
+            return False
+        first, *others = sorted(pieces, key=lambda f: job.spans[f.finding_id])
+        job.spans[first.finding_id] = (start, end)
+        first.start, first.end = job.units[first.unit_id].places.original(start, end)
+        job.canonical[first.finding_id] = next(iter(whose))
+        for f in others:
+            findings.remove(f)
+            job.spans.pop(f.finding_id)
+            job.canonical.pop(f.finding_id, None)
+        return True
 
     @staticmethod
     def _rest(text: str, start: int, end: int, taken: Covered) -> tuple[int, int] | None:
@@ -1659,6 +1752,12 @@ class ClinicPrivacyEngine:
             mine.extend(new)
         return shared
 
+    @staticmethod
+    def _first(f: Finding, start: int, end: int) -> tuple:
+        """Which of two items at one place is written, the other being inside it: the longer one, as on the screen (text.ts
+        `segment`) and in the downloads (documents/_styled.py); of two alike the reviewer's wording (D-46), a kept one last."""
+        return start, -end, f.category != "WORDING", f.status == "kept_by_user"
+
     def _render(self, job: _Job, job_id: str, unit_id: str, findings: list[Finding], age: bool):
         """Redacted text of one unit, in the plain form for the second check (with its segments and protected
         ranges), and as it is shared: what is not replaced as the file wrote it (F-03). Review items are shown as
@@ -1667,8 +1766,7 @@ class ClinicPrivacyEngine:
         u = job.units[unit_id]
         if u.failed:
             return "", [], [], ""
-        items = sorted((f for f in findings if f.unit_id == unit_id),      # the reviewer's wording first (D-46)
-                       key=lambda f: (job.spans[f.finding_id][0], f.category != "WORDING", job.spans[f.finding_id][1]))
+        items = sorted((f for f in findings if f.unit_id == unit_id), key=lambda f: self._first(f, *job.spans[f.finding_id]))
         out, segments, protected, pieces = [], [], [], []
         cursor = pos = 0
         for f in items:

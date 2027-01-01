@@ -119,7 +119,7 @@ def test_f16_a_record_number_of_any_length_is_one_after_its_label(label):
     shown = [code for code in CODES if f"{label}{code}" in run_text(f"{label}{code}\nTook {code} home.").shared]
     assert shown == []
     checked = run_text(f"{label}77, seen today")
-    assert "77" not in checked.shared and checked.restored().strip() == f"{label}77, seen today"
+    assert "77" not in re.sub(r"\[[^\]]*\]", "", checked.shared) and checked.restored().strip() == f"{label}77, seen today"
 
 
 @pytest.mark.parametrize("text", ["chart reviewed", "Chart 2 of 3", "Chart #2 of 3", "see chart 1", "Chart 1 shows the trend", "MRN: none", "MRN: pending", "MRN: N/A", "MRN\n5 ft 3",

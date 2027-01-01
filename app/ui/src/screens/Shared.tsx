@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import { api, ApiError, saveFile } from "../api.ts";
-import { patientsLine, useClinic, type SharedFile, type SharedFiles } from "../clinic.ts";
+import { patientsLine, pickedAfter, useClinic, type SharedFile, type SharedFiles } from "../clinic.ts";
 import { FileIcon } from "../components/Icon.tsx";
 import { Spinner } from "../components/Spinner.tsx";
 import { useFocusReturn } from "../hooks.ts";
@@ -29,13 +29,17 @@ export function Shared({ onBringNames }: { onBringNames?: () => void }) {
     if (onBringNames) api.connection.get().then((c) => setNamesHere(c.names_here === true), () => undefined);
   }, [onBringNames]);
   const asked = useRef(0);       // the newest search: an older answer that comes later is not shown
+  const shown = useRef<string | null>(null);             // the search the list answers
 
   const load = useCallback(async (q: string) => {
     const mine = ++asked.current;
     try {
       const answer = await api.shared.list(q.trim());
       if (mine !== asked.current) return;
+      const typed = shown.current !== q;
+      shown.current = q;
       setFound(answer);
+      setSelected((picked) => pickedAfter(answer.items, picked, typed));
       setSaid((s) => (s?.list ? null : s));                      // the list is here again: that it was not is over
     } catch (e) {
       if (mine === asked.current) setSaid({ ok: false, list: true, text: e instanceof ApiError ? e.message : String(e) });
@@ -54,7 +58,7 @@ export function Shared({ onBringNames }: { onBringNames?: () => void }) {
   }, [query, load]);
 
   const items = found?.items ?? [];
-  const current = items.find((f) => f.file_id === selected) ?? items[0] ?? null;
+  const current = items.find((f) => f.file_id === selected) ?? null;
   const when = useMemo(() => new Intl.DateTimeFormat(language, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }), [language]);
   const manages = clinic?.user.roles.includes("manage") ?? false;
 
@@ -115,7 +119,7 @@ export function Shared({ onBringNames }: { onBringNames?: () => void }) {
                 {items.map((f, i) => {
                   const line = patientsLine(f.patients);
                   return (
-                    <tr key={f.file_id} className={current?.file_id === f.file_id ? "on" : ""} tabIndex={current?.file_id === f.file_id ? 0 : -1}
+                    <tr key={f.file_id} className={current?.file_id === f.file_id ? "on" : ""} tabIndex={(current ? current === f : i === 0) ? 0 : -1}
                       onClick={() => { setSelected(f.file_id); setConfirm(false); }} onKeyDown={(e) => rowKeys(e, i)}>
                       <td><span className="with-icon"><FileIcon source={f.source_type} /><span>{line.shown ? <strong>{line.shown}</strong> : <span className={found?.names ? "muted" : ""}>{found?.names ? t("shared.nopatient") : f.name}</span>}
                         {line.more > 0 && <span className="muted"> {t("shared.more", { n: line.more })}</span>}</span></span></td>

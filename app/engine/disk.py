@@ -10,7 +10,9 @@ volume of the vault when that is another one (D-71).
   System.Volume.BitLockerProtection through PowerShell. This needs no administrator rights
   (manage-bde and Get-BitLockerVolume do). Windows "Device encryption" is BitLocker and reports the
   same way. Only 1 (on) and 6 (on, locked) count as on; 8 (waiting for activation) keeps the key
-  in the clear, and a drive still encrypting is not yet covered.
+  in the clear, and a drive still encrypting is not yet covered. A program that Windows runs as the
+  system, such as the clinic's server, gets 0 there for every drive. So whenever Explorer does not
+  say "on", BitLocker itself is asked, which answers the system and administrators, and decides.
 - macOS: `fdesetup status` (no sudo needed): "FileVault is On." with no encryption or decryption
   in progress. For another volume `diskutil info` says whether it is encrypted.
 - Anything else, a probe that fails or times out, or an answer that cannot be read: "unknown",
@@ -41,8 +43,9 @@ Run = Callable[[list, int], subprocess.CompletedProcess]
 
 
 class DiskCheck(NamedTuple):
-    state: str          # "on", "off" or "unknown"
+    state: str                        # "on", "off" or "unknown"
     platform: str
+    drives: tuple[str, ...] = ()      # on Windows the drives that are not "on"
 
 
 def powershell_environment() -> dict[str, str]:
@@ -53,7 +56,9 @@ def powershell_environment() -> dict[str, str]:
 
 def _run(command: list, timeout: int) -> subprocess.CompletedProcess:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)       # no console window from the launcher
-    return subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False,
+    # errors: Windows PowerShell writes its messages in the letters of the console, Python reads those of the system. An umlaut
+    # (0x81 in cp850) is none in cp1252, and a message nobody reads would have ended the app.
+    return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=timeout, check=False,
                           creationflags=flags, stdin=subprocess.DEVNULL, env=powershell_environment())
 
 
@@ -68,16 +73,15 @@ def _windows_drive(drive: str, run: Run) -> str:
     script = (f"(New-Object -ComObject Shell.Application).NameSpace('{drive}')"
               ".Self.ExtendedProperty('System.Volume.BitLockerProtection')")
     done = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], _TIMEOUT)
-    value = (done.stdout or "").strip()
-    if done.returncode == 0 and value.isdigit():
-        return "on" if value in _BITLOCKER_ON else "off"
-    # The clinic's server runs as the system, for which Explorer's property may be empty (D-65). BitLocker itself
-    # answers there: (protection, conversion), 1 and 1 when the whole drive is encrypted and protected.
+    value = (done.stdout or "").strip() if done.returncode == 0 else ""
+    if value in _BITLOCKER_ON:
+        return "on"
+    # (protection, conversion): 1 and 1 when the whole drive is encrypted and protected.
     done = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _BITLOCKER_ITSELF.format(drive=drive)], _TIMEOUT)
-    states = (done.stdout or "").split()
-    if done.returncode != 0 or len(states) != 2 or not all(s.isdigit() for s in states):
-        return "unknown"
-    return "on" if states == ["1", "1"] else "off"
+    states = (done.stdout or "").split() if done.returncode == 0 else []
+    if len(states) == 2 and all(s.isdigit() for s in states):
+        return "on" if states == ["1", "1"] else "off"
+    return "off" if value.isdigit() and value != "0" else "unknown"
 
 
 def _mac_startup_disk(run: Run) -> str:
@@ -123,7 +127,9 @@ def check(path: PurePath, *, platform: str = sys.platform, run: Run = _run, envi
     """
     try:
         if platform == "win32":
-            return DiskCheck(_together([_windows_drive(drive, run) for drive in _windows_drives(path, environment)]), platform)
+            states = {drive: _windows_drive(drive, run) for drive in _windows_drives(path, environment)}
+            together = _together(list(states.values()))
+            return DiskCheck(together, platform, tuple(d for d, state in states.items() if state == together != "on"))
         if platform == "darwin":
             return DiskCheck(_together([_mac_startup_disk(run), _mac_volume(path, run)]), platform)
     except (OSError, subprocess.SubprocessError):
@@ -144,7 +150,10 @@ def allowed(result: DiskCheck) -> bool:
 def message(result: DiskCheck) -> str:
     """Plain words for the physician (spec 7.3): what is wrong and what to do."""
     if result.platform == "win32":
-        what = ("a drive of this computer that ClinicSafeAI uses is not encrypted" if result.state == "off"
+        which = " and ".join(result.drives)
+        what = (f"drive {which} of this computer, which ClinicSafeAI uses, is not encrypted" if result.state == "off" and which
+                else "a drive of this computer that ClinicSafeAI uses is not encrypted" if result.state == "off"
+                else f"it could not confirm that drive {which} of this computer is encrypted" if which
                 else "it could not confirm that this computer's drive is encrypted")
         todo = ("Turn on BitLocker or Device encryption (in Windows Settings, search for \"encryption\"), "
                 "or ask your IT support, then open ClinicSafeAI again.")

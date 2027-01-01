@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
 
+from app.engine.clinic import accounts
 from app.engine.clinic.accounts import authenticator_code
 from app.engine.clinic.app import CHECK_HEADER, create_clinic_app
 from app.engine.clinic.server import ClinicServer, ServerFiles
 from app.engine.main import default_registry
+from app.launcher.native import NEUTRAL_NAME
 from deid import __version__
 from deid.engine import ClinicPrivacyEngine
 from deid.vault.clinic import open_clinic_vault
@@ -38,12 +42,16 @@ class Person:
 
     def code(self) -> str:
         """The next code of the authenticator: a code works once, so each sign-in takes a later step."""
-        self.step = max(self.step + 1, int(time.time() // 30) - 1)
+        self.step = max(self.step + 1, int(accounts.time.time() // 30) - 1)
         return authenticator_code(self.secret, self.step)
 
     def call(self, method: str, path: str, **kw):
         headers = {CHECK_HEADER: self.check, **kw.pop("headers", {})}
-        return self.client.request(method, f"/v1{path}", headers=headers, **kw)
+        answer = self.client.request(method, f"/v1{path}", headers=headers, **kw)
+        # Whatever the server gives to be saved, the app's window has to save: it takes no name it does not know (native.py).
+        name = re.search(r'filename="([^"]*)"', answer.headers.get("content-disposition", ""))
+        assert name is None or NEUTRAL_NAME.fullmatch(name[1]), f"the app's window refuses to save {name[1]}"
+        return answer
 
     def begin(self, start_code: str, password: str = PASSWORD):
         return self.call("POST", "/session/start", json={"login": self.login, "start_code": start_code, "password": password})
@@ -114,7 +122,9 @@ class Clinic:
 
 
 @pytest.fixture()
-def clinic(tmp_path) -> Clinic:
+def clinic(tmp_path, monkeypatch) -> Clinic:
+    moment = time.time()                     # for the six digits the clock stands still: a code never runs out on a busy computer
+    monkeypatch.setattr(accounts, "time", SimpleNamespace(time=lambda: moment))
     files = ServerFiles(tmp_path / "server", tmp_path / "server" / "vault.db")
     store = MemoryKeyStore()
     vault = open_clinic_vault(files.vault, store)

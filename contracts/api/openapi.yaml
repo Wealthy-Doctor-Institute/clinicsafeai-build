@@ -846,7 +846,7 @@ paths:
         "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "413": {description: File too large (file_too_large), content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "415": {description: Not a type that can be restored (restore_type), content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
-        "422": {description: "File could not be read (restore_unreadable), or a PDF or picture without text recognition (needs_ocr)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "422": {description: "File could not be read (restore_unreadable), fetches something when it is opened (restore_fetches), or a PDF or picture without text recognition (needs_ocr)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "423": {description: "Vault not unlocked, or closed after five wrong PINs (vault_locked, password_needed)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /vault:
     get:
@@ -1306,7 +1306,7 @@ paths:
             X-Unknown-Count: {schema: {type: integer}}
           content: {application/octet-stream: {schema: {type: string, format: binary}}}
         "404": {$ref: "#/components/responses/Problem"}   # shared_not_found
-        "422": {$ref: "#/components/responses/Problem"}   # needs_ocr,restore_unreadable
+        "422": {$ref: "#/components/responses/Problem"}   # needs_ocr,restore_unreadable,restore_fetches
   /shared/{file_id}/original:
     parameters: [{name: file_id, in: path, required: true, schema: {type: string}}]
     post:

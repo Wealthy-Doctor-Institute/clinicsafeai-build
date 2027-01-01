@@ -12,8 +12,10 @@ import time
 from ..disk import powershell_environment
 
 LOOK_AGAIN_SECONDS = 20
-_NETWORKS = "Get-NetConnectionProfile | ForEach-Object { [int]$_.NetworkCategory }"      # 0 public, 1 private, 2 of a company
-_looked: tuple[float, bool] = (0.0, False)
+# A line for each network: 0 public, 1 private, 2 of a company, and the addresses this computer has on it.
+_NETWORKS = ("$all = Get-NetIPAddress -AddressFamily IPv4; Get-NetConnectionProfile | ForEach-Object { $n = $_.InterfaceIndex; "
+             "\"$([int]$_.NetworkCategory) $(($all | Where-Object { $_.InterfaceIndex -eq $n }).IPAddress -join ' ')\" }")
+_looked: tuple[float, str] = (0.0, "")
 
 
 def stay_awake() -> None:
@@ -34,31 +36,34 @@ def awake_command(pid: int) -> list[str]:
     return ["/usr/bin/caffeinate", "-i", "-w", str(pid)]
 
 
-def all_public(answer: str) -> bool:
+def is_public(answer: str, address: str | None) -> bool:
     """
-    Whether every network this computer is on is one Windows calls public, where it keeps the server's port shut.
+    Whether Windows calls the network public by which the others reach this computer: there it keeps the server's port shut. A
+    virtual adapter or a VPN beside it is a network too, often a private one, and says nothing about that.
 
     Args:
-        answer (str): One number a line, as _NETWORKS writes them.
+        answer (str): As _NETWORKS writes it.
+        address (str | None): The address the server gives to others. When no network has it, all of them have to be public.
     """
-    kinds = [line.strip() for line in answer.splitlines() if line.strip()]
-    return bool(kinds) and all(kind == "0" for kind in kinds)
+    networks = [line.split() for line in answer.splitlines() if line.strip()]
+    theirs = [n for n in networks if address in n[1:]] or networks
+    return bool(theirs) and all(n[0] == "0" for n in theirs)
 
 
-def on_a_public_network() -> bool:
-    """As `all_public`, of this computer now, looked at again after LOOK_AGAIN_SECONDS. False where nobody can tell."""
+def on_a_public_network(address: str | None) -> bool:
+    """As `is_public`, of this computer now, looked at again after LOOK_AGAIN_SECONDS. False where nobody can tell."""
     global _looked
     if sys.platform != "win32":
         return False
     if time.monotonic() - _looked[0] > LOOK_AGAIN_SECONDS or not _looked[0]:
-        _looked = (time.monotonic(), all_public(_look()))
-    return _looked[1]
+        _looked = (time.monotonic(), _look())
+    return is_public(_looked[1], address)
 
 
 def _look() -> str:
     try:
         return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _NETWORKS], capture_output=True,
-                              text=True, check=False, timeout=20, stdin=subprocess.DEVNULL, env=powershell_environment(),
+                              text=True, errors="replace", check=False, timeout=20, stdin=subprocess.DEVNULL, env=powershell_environment(),
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     except (OSError, subprocess.SubprocessError):
         return ""

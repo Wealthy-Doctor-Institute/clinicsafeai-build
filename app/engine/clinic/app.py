@@ -340,7 +340,7 @@ async def unshare(request: Request) -> Response:
 # -- the server and its people ----------------------------------------------------------------------------------
 async def _status(request: Request) -> Response:
     server = _server(request)
-    return JSONResponse({**await _run(server.status), "public_network": await _run(this_computer.on_a_public_network)})
+    return JSONResponse({**await _run(server.status), "public_network": await _run(this_computer.on_a_public_network, server.number())})
 
 
 async def clinic_status(request: Request) -> Response:

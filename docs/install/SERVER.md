@@ -163,7 +163,8 @@ chooses **Work on this computer only** once too, and connects with the new invit
 
 - **"The clinic's server does not answer":** is it on? Is this computer on the clinic's own network, not on a guest
   network or a VPN? On the server, Windows has to treat the network as *Private*: the server is not reachable on
-  networks Windows calls *Public*. **People** and **Settings** show a manager when that is so, and how to change it. On a Mac, look
+  networks Windows calls *Public*, and a new Wi-Fi often is. On the server, open Settings, Network & internet, choose the network,
+  and select **Private network**. **People** and **Settings** show a manager when that is needed. On a Mac, look
   under System Settings, Privacy & Security, Local Network: ClinicSafeAI has to be allowed. If the server is a Mac with its
   firewall on, ClinicSafeAI has to be allowed there too (System Settings, Network, Firewall), again after an update. After a
   restart, the server of a Mac answers once the person who set it up has logged in.
@@ -171,6 +172,9 @@ chooses **Work on this computer only** once too, and connects with the new invit
   work goes on without a restart.
 - **"The check code does not match":** compare it with the one a manager sees under **Settings**. If it is typed right, stop:
   another machine answers in the server's place.
+- **"The server is installed and does not start", and a drive is not encrypted:** the message names the drive. Turn on BitLocker
+  for that drive, let it finish, then **Make this computer the clinic's server** again. Versions 1.7.0 to 1.8.0 said this on
+  Windows computers that were encrypted too: install 1.8.1 there and choose the button again.
 - **The server does not start, or checks no file:** the reason is the last line of `server.log`, in the folder that
   holds `backup`.
 - **Someone keeps being told to wait:** five wrong tries for a login stop that login for five minutes, whoever made them. The

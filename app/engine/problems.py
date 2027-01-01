@@ -55,6 +55,8 @@ PROBLEMS: dict[str, tuple[int, str]] = {
                           "CSV, PDF and pictures (PNG, JPEG, TIFF). Please choose one of those."),
     "restore_unreadable": (422, "This file could not be read to restore names. Please check that it opens "
                                 "normally, or paste the text instead."),
+    "restore_fetches": (422, "This file gets something from the internet or from another file when it is opened, and could send a "
+                             "name out with it. No names were put back. Copy its text and paste it into Restore names instead."),
     "unknown_category": (422, "Please choose a type for the selected text from the list."),
     # editing (contract 0.8.0, D-46)
     "wording_has_identifier": (422, "Your wording contains a detail that identifies a person (a name, number, date "
@@ -122,12 +124,14 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     # clinic server (contract 0.16.0, D-62)
     "signed_out": (401, "You are signed out. Please sign in again."),
     "sign_in_refused": (403, "That did not match. Check your login, your password and the six digits that show in your "
-                             "authenticator app now. Each code works once: after using one, wait for the next."),
+                             "authenticator app now. Each code works once: after using one, wait for the next. If new digits are "
+                             "refused too, check the date, time and time zone of your phone and of the clinic's server."),
     "sign_in_wait": (423, "Too many wrong tries. Please wait a few minutes, then try again."),
     "wrong_password": (403, "That password was not accepted. Please try again."),
     "start_refused": (403, "That first sign-in code did not work for this login. It can be used once, within three days. "
                            "Ask whoever manages ClinicSafeAI for a new one."),
-    "code_refused": (403, "Those six digits did not match. Type the ones that show in your authenticator app now."),
+    "code_refused": (403, "Those six digits did not match. Type the ones that show in your authenticator app now. If new digits are "
+                          "refused too, check the date, time and time zone of your phone and of the clinic's server."),
     "enrolment_over": (409, "This took too long. Please start your first sign-in again."),
     "invalid_password": (422, "Please choose a password of 10 to 128 characters that is harder to guess: not one character again and "
                               "again, and not a plain run such as 1234567890."),
@@ -141,8 +145,10 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "clinic_set_up": (409, "This server is already set up. Please sign in."),
     "setup_refused": (403, "That set-up code did not work. It is shown on the server when ClinicSafeAI is installed there."),
     "shared_not_found": (404, "That file is no longer shared."),
-    "clinic_unreachable": (503, "The clinic's server does not answer. Check that it is on and that this computer is on the "
-                                "clinic's network." + _MAC_NETWORK),
+    "clinic_unreachable": (503, "The clinic's server does not answer. Check that it is on, and that both computers are on the clinic's "
+                                "own network, not on a guest network or a VPN. If they are, Windows may call that network public on "
+                                "the server and keep other computers out. On the server, open Settings, Network & internet, choose "
+                                "the network, and select Private network." + _MAC_NETWORK),
     "invalid_address": (422, "Please type the server's address as it shows on the server, for example clinic-pc."),
     "wrong_server": (403, "The check code does not match this server. Compare it with the one on the server's screen. If it "
                           "is typed right, do not connect, and ask whoever manages ClinicSafeAI."),

@@ -7,6 +7,7 @@ import { Gate } from "./components/Gate.tsx";
 import { ServerHere } from "./components/ServerHere.tsx";
 import type { ScreenName } from "./components/Sidebar.tsx";
 import { Spinner } from "./components/Spinner.tsx";
+import { useNoStrayDrops } from "./hooks.ts";
 import { useT } from "./i18n.ts";
 import type { Invitation } from "./invitation.ts";
 import { isThisComputer, mayBeRefusedByTheMac } from "./serverSetup.ts";
@@ -35,6 +36,8 @@ function NoServer({ problem, working, leaving, onWorking, onJoined, onLeave }: {
           : "Check that it is on and that this computer is on the clinic’s network. ClinicSafeAI goes on as soon as it answers."}</p>}
       {here && <ServerHere again go={t(silent || other ? "join.restart" : "join.update")} onWorking={onWorking} onJoined={onJoined} />}
       <div className="gate-links"><button className="link" disabled={leaving} onClick={onLeave}>Work on this computer only</button></div>
+      {!working && silent && here === false && <p className="hint">If the server is on and runs Windows: there, open Settings, Network
+        &amp; internet, choose the network, and select Private network. On a public network Windows keeps other computers out.</p>}
       {!working && silent && mayBeRefusedByTheMac(problem.code, here, onMac(navigator)) && <p className="hint">If the server is on: in System
         Settings, Privacy &amp; Security, Local Network, this Mac has to allow ClinicSafeAI. It can ask again after an update.</p>}
     </Gate>
@@ -44,6 +47,7 @@ function NoServer({ problem, working, leaving, onWorking, onJoined, onLeave }: {
 /** Where the app works (contract 0.16.0, D-62): on this computer, with a PIN, or on the clinic's server, with a
  * sign-in. `connected`: the screen is in the app's own window; a browser on the clinic's network has no launch token. */
 export function Place({ connected }: { connected: boolean }) {
+  useNoStrayDrops();                                                   // before the app too: the sign-in, the invitation
   const [session, setSession] = useState<Session | null>(null);
   const [problem, setProblem] = useState<ApiError | null>(null);
   const [working, setWorking] = useState(false);                       // the server on this computer is being set up again

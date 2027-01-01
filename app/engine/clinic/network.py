@@ -28,6 +28,7 @@ PORT = 8443
 CONNECT_SECONDS = 6                      # to find an address, reach it and see who answers there
 NEXT_SECONDS = 3                         # for each further address of the same server
 ADDRESSES = 5                            # of one server, tried in turn
+PORT_SECONDS = 90                        # for the connections of a server that just ended
 ANSWER_SECONDS = 900                     # a long file is checked in one call only by old clients; downloads can be slow
 QUICK_SECONDS = 30                       # for what a server answers at once: who it is, who is signed in
 AUTHORITY_PATH = "/clinic-server.pem"
@@ -135,21 +136,39 @@ def own_hosts() -> list[str]:
     return list(dict.fromkeys(hosts + others + ["localhost", "127.0.0.1"]))
 
 
-def take_port(host: str, port: int) -> socket.socket:
+def take_port(host: str, port: int, seconds: float = PORT_SECONDS) -> socket.socket:
     """
     Takes the server's port before anything else is done, so that a second copy of the server ends before it touches
     the first one's files.
 
+    Args:
+        host (str): On which address.
+        port (int): The port.
+        seconds (float): How long to wait for a port that is not free though nobody answers there. Windows keeps one that was
+            taken for one program alone until the last connection to it has ended, after an update a while longer than the
+            program itself.
+
     Returns:
         socket.socket: Listening. Raises OSError when another program has the port.
     """
-    taken = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
+    until = time.monotonic() + seconds
+    while True:
         # A Mac gives a port out twice when one program has it for this computer only and the other for every address.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as asking:
             asking.settimeout(1)
             if asking.connect_ex(("127.0.0.1", port)) == 0:
                 raise OSError("somebody answers there")
+        try:
+            return _listening(host, port)
+        except OSError:
+            if time.monotonic() >= until:
+                raise
+        time.sleep(0.5)
+
+
+def _listening(host: str, port: int) -> socket.socket:
+    taken = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
         # Windows: nobody may share the port. Elsewhere: a port just let go of can be had again at once.
         taken.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
         taken.bind((host, port))
