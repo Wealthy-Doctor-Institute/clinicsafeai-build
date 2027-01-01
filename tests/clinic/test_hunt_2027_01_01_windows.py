@@ -2,6 +2,7 @@
 language, a port that an update lets go of slowly."""
 
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -57,10 +58,9 @@ def test_d65_a_computer_that_does_not_reach_the_server_is_told_where_to_look():
 def test_r1_6_words_python_cannot_read_do_not_stop_the_app(tmp_path, monkeypatch, ask):
     """Windows PowerShell writes its errors in the letters of the console (an umlaut is 0x81 in cp850) and Python reads them in
     those of the system (cp1252, which has no 0x81): the app ended with "unexpected problem" in place of the reason."""
-    told = tmp_path / "powershell"
-    told.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write('1')\nsys.stderr.buffer.write(b'\\x81\\xff')\n")
-    told.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path))
+    told = "import sys; sys.stdout.write('1'); sys.stderr.buffer.write(bytes([0x81, 0xff]))"
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda command, **how: run([sys.executable, "-c", told], **how))      # in place of PowerShell
     assert ask(tmp_path) == "1"
 
 
