@@ -30,8 +30,8 @@ from ..names import NAME_TYPES
 from .keys import (
     KEY_BYTES, KeyStore, RecoveryFailed, VaultKeys, VaultLocked, new_recovery_passphrase, unwrap_key, wrap_key,
 )
-from .store import SqlCipherVault, VaultOutOfReach, _stamp, write_recovery
-from .tokens import TOKEN_RE, normalize_value, person_key, stored_keys
+from .store import SqlCipherVault, _stamp, not_opened, open_with_passphrase, write_recovery
+from .tokens import TOKEN_RE, earlier_key, normalize_value, person_key, stored_keys
 
 _TABLES = (
     "CREATE TABLE IF NOT EXISTS accounts (account_id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE, name TEXT NOT NULL, "
@@ -113,9 +113,9 @@ class SavedCode:
 
 def _same_or(value: str, category: str, written: str) -> str:
     """How a file is said to write a value, when that says no more and nothing else than the value: the same person in another
-    order or with a title or an initial, the same number with other signs. Otherwise the value itself: what stands here is put
-    into every file that is restored."""
-    same = normalize_value(category, written) == normalize_value(category, value)
+    order or with a title or an initial, the same number with other signs or leading zeros, as the version before gave one code
+    (F-19). Otherwise the value itself: what stands here is put into every file that is restored."""
+    same = earlier_key(category, written) == earlier_key(category, value)
     if category in NAME_TYPES:
         keys = person_key(written), person_key(value)
         # Compared as 1.7.0 did: it gave "John A. Smith" and "John B. Smith" one code, and what each file wrote is the right name (D-70).
@@ -167,9 +167,9 @@ class ClinicVault(SqlCipherVault):
             with self.batch() as db:
                 for statement in _TABLES:
                     db.execute(statement)
-        except sqlcipher.OperationalError as exc:
+        except sqlcipher.DatabaseError as exc:
             self.close()
-            raise VaultOutOfReach("the vault cannot be read or written now") from exc
+            raise not_opened(self._path, key, exc) from exc
 
     def __repr__(self) -> str:
         return "ClinicVault()"
@@ -422,11 +422,12 @@ class ClinicVault(SqlCipherVault):
         row = db.execute("SELECT value FROM tokens WHERE token = ?", (new.code,)).fetchone()
         if not norm:
             return "left"
-        if row and normalize_value(category, row[0]) != norm:
+        if row and earlier_key(category, row[0]) != earlier_key(category, new.value):
             return "clash"
         if row is None and db.execute("SELECT 1 FROM deleted_codes WHERE token = ?", (new.code,)).fetchone():
             return "deleted"
         if row is None:
+            self._rekey(category, earlier_key(category, new.value))
             known = db.execute("SELECT 1 FROM tokens WHERE category = ? AND norm_key = ?", (category, norm)).fetchone()
             # A second code for a value the clinic has: under a key that no lookup makes, so the clinic's stays the one
             # given to later files. Dated today, so that of a person's codes the clinic's is the older one.
@@ -472,17 +473,6 @@ class ClinicVault(SqlCipherVault):
             removed = super().purge(now=now)
             removed["documents"] += shared
             return removed
-
-    # -- backup -----------------------------------------------------------------------------------
-    def copy_to(self, path) -> None:
-        """
-        Writes a copy of the whole vault, encrypted with the same key.
-
-        Args:
-            path (Path): Where; must not exist yet.
-        """
-        with self._lock:
-            self._db.execute("VACUUM INTO ?", (str(path),))
 
 
 # -- the key: held by the server's own account, so the server opens its vault after a restart ---------
@@ -614,14 +604,8 @@ def recover_clinic_vault(path, key_store: KeyStore, passphrase: str) -> ClinicVa
 
     Raises:
         RecoveryFailed: The passphrase does not open it; nothing is changed.
-        VaultKeyError: The copy of the key is another vault's.
+        VaultDamaged: The passphrase is right and the file is damaged, or there is no usable copy of the key beside it.
     """
-    path = Path(path)
-    try:
-        record = json.loads(_record(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        record = {}
-    key = unwrap_key(record, passphrase)
-    vault = ClinicVault.open(path, key)
+    vault, key = open_with_passphrase(ClinicVault, path, passphrase)
     VaultKeys(_ServerEntries(key_store)).install_vault_key(key)
     return vault

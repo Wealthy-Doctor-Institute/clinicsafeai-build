@@ -31,3 +31,13 @@ test("D-63 a code that stayed a code is told from a name", () => {
   assert.equal(isCode("Rosa Delgado"), false);
   assert.equal(isCode(""), false);
 });
+
+test("F-21 a code an assistant wrote another way is shown as one, ordinary words are not", () => {
+  const codes = (text: string) => pieces(text).filter((p) => p.family).map((p) => [p.text, p.family]);
+  for (const code of ["\\[PATIENT-7K3Q9F\\]", "[PATIENT\u20117K3Q9F]", "[**PATIENT-7K3Q9F**]", "PATIENT-7K3Q9F", "[PATIENT\\-7K3Q9F]"]) {
+    assert.deepEqual(codes(`Plan for ${code}, stable.`), [[code, "name"]], code);
+    assert.equal(isCode(code), true);
+  }
+  assert.deepEqual(codes("[HEALTH\\_PLAN-7K3Q9F] and **[MRN-Z957CC]**").map((c) => c[1]), ["id", "id"]);
+  assert.deepEqual(codes("PATIENT-CENTERED, patient-focused, PATIENT-DRIVEN, ID-123456, [PATIENT-7K3Q9F or PATIENT-7K3Q9F]"), []);
+});

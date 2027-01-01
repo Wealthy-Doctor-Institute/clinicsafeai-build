@@ -354,7 +354,7 @@ try {
   await shot(page, "another-server");
   await page.unroute("**/v1/session");
   await page.getByRole("button", { name: "Work on this computer only" }).click();
-  await page.getByRole("heading", { name: "ClinicSafeAI is locked" }).waitFor();
+  await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();                  // this computer's own (F-08)
 
   assert.ok(omarSecret !== sarahSecret);
   assert.deepEqual(errors.flat(), []);

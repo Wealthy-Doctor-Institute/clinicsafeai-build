@@ -6,7 +6,7 @@
 import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { openBrowser, PIN, removeAllReviewItems, startEngine } from "./harness.mjs";
+import { openBrowser, PASSWORD, PIN, removeAllReviewItems, startEngine } from "./harness.mjs";
 
 const demo = process.env.DEMO;
 const out = process.env.SHOTS;
@@ -74,9 +74,11 @@ try {
   await page.goto(`http://127.0.0.1:${hello.port}/#token=${hello.token}`);
   await page.getByRole("heading", { name: "Set up ClinicSafeAI" }).waitFor();
   await shot(1, "set-up");
-  const pins = page.locator("form input[type=password]");
-  await pins.nth(0).fill(PIN);
-  await pins.nth(1).fill(PIN);
+  const typed = page.locator("form input[type=password]");
+  await typed.nth(0).fill(PASSWORD);
+  await typed.nth(1).fill(PASSWORD);
+  await page.locator("form button[type=submit]").click();
+  await page.getByLabel(/^Choose a PIN/).fill(PIN);
   await page.locator("form button[type=submit]").click();
   await page.locator("p.passphrase").waitFor();
   await shot(2, "passphrase");
@@ -236,7 +238,8 @@ try {
   await page.getByRole("button", { name: "Unlock" }).click();
   await page.locator(".gate .banner.stop").waitFor();
   await shot(36, "wrong-pin");
-  await page.getByRole("button", { name: /^Forgot your PIN/ }).click();
+  await page.getByRole("button", { name: "Use the password instead" }).click();
+  await page.getByRole("button", { name: /^Forgot the password/ }).click();
   await page.getByLabel("Recovery passphrase").waitFor();
   await shot(37, "recovery");
   console.log(`${Object.keys(words).length} pictures in ${out}`);

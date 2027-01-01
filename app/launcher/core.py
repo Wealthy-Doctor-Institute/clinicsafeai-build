@@ -37,7 +37,7 @@ from app.launcher.single import SingleInstance
 APP_NAME = "ClinicSafeAI"
 SELF_TEST_NOTE = ("Patient: Maria Gonzalez  MRN: 4482913  DOB: 03/14/1961\n"
                   "Seen today for follow-up of seropositive RA. Phone (419) 555-0182.\n").encode("utf-8")
-SELF_TEST_PIN = "602914"
+SELF_TEST_PIN, SELF_TEST_PASSWORD = "602914", "self test of this build"
 # In the user's own temporary folder: nothing is created next to the saved names before the disk check (R1.6).
 INSTANCE_FILE = Path(tempfile.gettempdir()) / "clinicsafeai.lock"
 INSTANCE_WAIT_SECONDS = 8.0           # a window just closed is still locking the saved names
@@ -66,11 +66,20 @@ def model_candidates() -> list[Path]:
 
 
 def find_models() -> Path | None:
-    """DEID_MODELS_DIR when set; otherwise the first "models" folder with a MANIFEST.json."""
-    explicit = os.environ.get("DEID_MODELS_DIR")
+    """The first "models" folder with a MANIFEST.json; from source, DEID_MODELS_DIR when set."""
+    explicit = None if frozen() else os.environ.get("DEID_MODELS_DIR")
     if explicit:
         return Path(explicit)
     return next((p for p in model_candidates() if (p / "MANIFEST.json").is_file()), None)
+
+
+def use_models() -> None:
+    """Tells the engine which model folder to load. A packaged app forgets a folder a user named."""
+    models = find_models()
+    if models is not None:
+        os.environ["DEID_MODELS_DIR"] = str(models)
+    elif frozen():
+        os.environ.pop("DEID_MODELS_DIR", None)
 
 
 def quiet_streams() -> None:
@@ -115,9 +124,7 @@ def _window_pipes():
 def prepare(rules_only: bool = False, status=lambda message: None, wait: bool = True) -> Desktop:
     """Everything up to a built engine; raises StartError with a plain message. With `wait` False the
     models are still being loaded when it returns (app/engine/late.py)."""
-    models = find_models()
-    if models is not None:
-        os.environ["DEID_MODELS_DIR"] = str(models)
+    use_models()
     return build(ui=True, rules_only=rules_only, status=status, wait=wait, server_setup=ServerSetup())
 
 
@@ -218,10 +225,15 @@ def self_test(desk: Desktop, vault: bool, out, require_text_recognition: bool = 
 
 def _vault_round_trip(desk: Desktop) -> list[tuple[str, bool]]:
     app, token = desk.app, desk.token
-    status, answer = _json(app, "POST", "/v1/vault/setup", token, {"pin": SELF_TEST_PIN, "retention_days": 30})
+    status, answer = _json(app, "POST", "/v1/vault/setup", token,
+                           {"password": SELF_TEST_PASSWORD, "pin": SELF_TEST_PIN, "retention_days": 30})
     out = [("vault set up (key store, SQLCipher)", status in (200, 201) and bool(answer.get("recovery_passphrase")))]
     out.append(("vault lock", _json(app, "POST", "/v1/vault/lock", token, {})[0] in (200, 204)))
-    out.append(("vault unlock", _json(app, "POST", "/v1/vault/unlock", token, {"pin": SELF_TEST_PIN})[0] == 200))
+    out.append(("vault unlock with the PIN", _json(app, "POST", "/v1/vault/unlock", token, {"pin": SELF_TEST_PIN})[0] == 200))
+    desk.access.close()                                   # the key leaves the memory, as when the app is closed
+    out.append(("the PIN alone does not open it", _json(app, "POST", "/v1/vault/unlock", token, {"pin": SELF_TEST_PIN})[0] == 423))
+    out.append(("vault sign-in with the password",
+                _json(app, "POST", "/v1/vault/sign-in", token, {"password": SELF_TEST_PASSWORD})[0] == 200))
     boundary = "clinicsafeai-self-test"
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\n"
             f"Content-Type: text/plain\r\n\r\n").encode() + SELF_TEST_NOTE + f"\r\n--{boundary}--\r\n".encode()
@@ -327,9 +339,7 @@ def run_clinic_server(args) -> int:
     from app.launcher.server_setup import Answer
 
     if args.clinic_server == "run":
-        models = find_models()
-        if models is not None:
-            os.environ["DEID_MODELS_DIR"] = str(models)
+        use_models()
         return clinic_server.serve(args.rules_only)
     report = _Both(args.report or args.answer and os.devnull) if args.report or args.answer else None
     answer = Answer(Path(args.answer) if args.answer else None)

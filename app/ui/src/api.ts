@@ -19,7 +19,7 @@ let onLocked: (() => void) | null = null;
 // secret of a patient and no sign-in by itself: that is a cookie this code cannot read. In memory only.
 let check = "none";
 
-/** Called when the engine reports that the vault is locked, so the app can ask for the PIN. */
+/** Called when the engine reports that the vault is locked, so the app can ask for the way in. */
 export function whenLocked(handler: () => void) {
   onLocked = handler;
 }
@@ -63,6 +63,8 @@ async function readable(file: File): Promise<void> {
   }
 }
 
+/** The saved names are closed: by the engine after a while without use, or after five wrong PINs (F-08). */
+const LOCKED = new Set(["vault_locked", "password_needed", "signed_out"]);
 const FALLBACK = "Something went wrong. Please try again, or restart ClinicSafeAI.";
 
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
@@ -82,7 +84,7 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     } catch {
       /* not JSON */
     }
-    if ((problem.code === "vault_locked" || problem.code === "signed_out") && onLocked) onLocked();
+    if (LOCKED.has(problem.code ?? "") && !path.startsWith("/vault/unlock") && onLocked) onLocked();
     throw new ApiError(problem.message ?? FALLBACK, problem.code ?? "error", res.status, problem.reasons,
       problem.retry_after_seconds);
   }
@@ -168,9 +170,9 @@ export const api = {
     join: (address: string, checkCode: string) => send<Connection>("PUT", "/connection", { address, check_code: checkCode }),
     leave: () => send<Connection>("DELETE", "/connection"),
     get: () => json<Connection>("/connection"),
-    /** The names saved on this computer, into the clinic's (contract 0.18.0). The PIN is this computer's. `deleted`: codes of
+    /** The names saved on this computer, into the clinic's (contract 0.18.0). The password is this computer's (its PIN, where no password was chosen yet). `deleted`: codes of
      * patients who were deleted at the clinic, left out. */
-    names: (pin: string) => post<{ added: number; already: number; left: number; deleted?: number; clashes: string[] }>("/connection/names", { pin }),
+    names: (password: string) => post<{ added: number; already: number; left: number; deleted?: number; clashes: string[] }>("/connection/names", { password }),
     server: () => json<ServerSetup>("/connection/server"),
     /** Makes this computer the server, or only asks the one that is here for its set-up code. */
     startServer: (what: "install" | "code") => post<ServerSetup>("/connection/server", { what }),
@@ -289,14 +291,18 @@ export const api = {
   },
   vault: {
     status: () => json<VaultStatus>("/vault"),
-    setup: (pin: string, retentionDays: number) =>
-      post<{ recovery_passphrase: string; vault: VaultStatus }>("/vault/setup", { pin, retention_days: retentionDays }),
+    setup: (password: string, pin: string, retentionDays: number) =>
+      post<{ recovery_passphrase: string; vault: VaultStatus }>("/vault/setup", { password, pin, retention_days: retentionDays }),
+    signIn: (password: string) => post<VaultStatus>("/vault/sign-in", { password }),
     unlock: (pin: string) => post<VaultStatus>("/vault/unlock", { pin }),
     lock: () => post<VaultStatus>("/vault/lock"),
-    changePin: (currentPin: string, newPin: string) =>
-      post<VaultStatus>("/vault/pin", { current_pin: currentPin, new_pin: newPin }),
-    recover: (passphrase: string, newPin: string) =>
-      post<VaultStatus>("/vault/recover", { recovery_passphrase: passphrase, new_pin: newPin }),
+    changePin: (password: string, newPin: string) => post<VaultStatus>("/vault/pin", { password, new_pin: newPin }),
+    changePassword: (password: string, newPassword: string) =>
+      post<VaultStatus>("/vault/password", { password, new_password: newPassword }),
+    /** The first password, after the PIN of 1.7.1 or earlier was accepted. */
+    choosePassword: (newPassword: string) => post<VaultStatus>("/vault/password", { new_password: newPassword }),
+    recover: (passphrase: string, newPassword: string, newPin: string) =>
+      post<VaultStatus>("/vault/recover", { recovery_passphrase: passphrase, new_password: newPassword, new_pin: newPin }),
     retention: (days: number) => send<VaultStatus>("PUT", "/vault/retention", { retention_days: days }),
     deletePatient: (patientToken: string, pin: string) =>
       post<DeletedCounts>("/vault/patients/delete", { token: patientToken, pin }),

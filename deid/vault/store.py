@@ -9,11 +9,14 @@ Timestamps are UTC. The retention period has no default: the clinic sets it at s
 
 from __future__ import annotations
 
+import errno
+import hashlib
+import hmac
 import json
 import os
 import secrets
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import get_args
@@ -21,12 +24,13 @@ from typing import get_args
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from contracts import TOKENIZED_CATEGORIES, FindingStatus, SourceType
+from contracts.codes import restore_codes, tokens_in
 
 from ..names import NAME_TYPES
 from .keys import (
-    KEY_BYTES, KeyStore, VaultKeys, VaultLocked, check_pin_format, new_recovery_passphrase, unwrap_key, wrap_key,
+    KEY_BYTES, KeyStore, KeyStoreUnavailable, VaultKeys, check_password_format, hash_pin, new_recovery_passphrase, unwrap_key, wrap_key,
 )
-from .tokens import TOKEN_RE, list_key, new_token, normalize_value, person_key, restore_codes, stored_keys, tokens_in
+from .tokens import TOKEN_RE, earlier_key, list_key, new_token, normalize_value, person_key, stored_keys, values_meant
 
 SCHEMA_VERSION = 4
 # Version 2 (QA-021): `token_documents` also holds the value as each document writes it and when,
@@ -89,13 +93,71 @@ class VaultVersionError(VaultKeyError):
     the recovery passphrase is wrong, and the newest version of the app is what opens it."""
 
 
+class VaultDamaged(VaultKeyError):
+    """The file, or its recovery record, is damaged or cut off: neither the PIN nor the recovery passphrase is wrong (F-36).
+    A copy put back is what opens it."""
+
+
 class VaultOutOfReach(Exception):
     """The file cannot be read or written at this moment: the disk is full, or another program holds the file. That says
     nothing about the key (D-52). The database's own error is the cause."""
 
     @property
     def disk_full(self) -> bool:
-        return "disk is full" in str(self.__cause__)
+        cause = self.__cause__
+        return "disk is full" in str(cause) or (isinstance(cause, OSError) and cause.errno == errno.ENOSPC)
+
+
+_PAGE, _SEAL = 4096, 64                    # SQLCipher 4: a page of the file, and the seal (HMAC-SHA512) each one ends with
+_PAGES_LOOKED_AT = 256
+
+
+def _key_fits(path: Path, key: bytes) -> bool:
+    """
+    Whether a page of the file carries the seal of this key. Each page has its own, so the key can be told apart from a wrong
+    one when the first page, which SQLCipher asks for, is the damaged one.
+
+    Args:
+        path (Path): The vault file.
+        key (bytes): The vault key.
+    """
+    with open(path, "rb") as stream:
+        data = stream.read(_PAGE * _PAGES_LOOKED_AT)
+    salt = data[:16]
+    seal_key = hashlib.pbkdf2_hmac("sha512", key, bytes(b ^ 0x3A for b in salt), 2, KEY_BYTES)
+    for number in range(1, len(data) // _PAGE + 1):
+        page = data[(number - 1) * _PAGE:number * _PAGE]
+        sealed = page[len(salt) if number == 1 else 0:-_SEAL] + number.to_bytes(4, "little")
+        if hmac.compare_digest(hmac.new(seal_key, sealed, hashlib.sha512).digest(), page[-_SEAL:]):
+            return True
+    return False
+
+
+def not_opened(path: Path, key: bytes, error: Exception) -> Exception:
+    """
+    What a database error says of a vault file that did not open. Every opening asks here, so a damaged or a busy file is
+    never taken for a wrong key (D-52, F-36).
+
+    Args:
+        path (Path): The vault file.
+        key (bytes): The key it was opened with.
+        error (Exception): The database's error.
+
+    Returns:
+        Exception: VaultOutOfReach, VaultDamaged, or VaultKeyError when nothing shows that the key is this file's.
+    """
+    out_of_reach = VaultOutOfReach("the vault cannot be read or written now")
+    try:
+        size = path.stat().st_size
+        whole = size > 0 and size % _PAGE == 0
+        plain_error = getattr(error, "sqlite_errorcode", None) == 1       # such as "no such table", from a file cut to nothing
+        if isinstance(error, sqlcipher.OperationalError) and (whole or not plain_error):
+            return out_of_reach
+        if not whole or _key_fits(path, key):
+            return VaultDamaged("the vault file is damaged")
+    except OSError:
+        return out_of_reach
+    return VaultKeyError("this key does not open the vault")
 
 
 def _stamp(now: datetime | None) -> str:
@@ -123,6 +185,8 @@ class SqlCipherVault:
         self._lock = threading.RLock()
         self._depth = 0
         self._db = None
+        self._path = Path(path)
+        self._keeps_copy = False                 # this opening brought the file up to date: its copy outlives the first purge
         try:
             self._db = sqlcipher.connect(str(path), check_same_thread=False, isolation_level=None)
             self._db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")       # raw key: no passphrase derivation
@@ -135,18 +199,59 @@ class SqlCipherVault:
                 self._set_meta("schema_version", str(SCHEMA_VERSION))
             version = self._meta("schema_version")
             if not create and version is not None and version.isdigit() and int(version) < SCHEMA_VERSION:
+                self._copy_before_update()
                 with self.batch():
                     self._upgrade(int(version))
+                self._keeps_copy = True
                 version = self._meta("schema_version")
-        except sqlcipher.OperationalError as exc:
+        except BaseException as exc:
             self.close()
-            raise VaultOutOfReach("the vault cannot be read or written now") from exc
-        except sqlcipher.DatabaseError:
-            self.close()
-            raise VaultKeyError("this key does not open the vault") from None
+            if isinstance(exc, sqlcipher.OperationalError) or type(exc) is sqlcipher.DatabaseError:
+                raise not_opened(self._path, key, exc) from exc
+            raise
         if version != str(SCHEMA_VERSION):
             self.close()
             raise VaultVersionError("this vault was made by a different version of the app")
+        if not create and not self._keeps_copy:
+            self._drop_copy()                    # the file brought up to date has opened once more
+
+    # -- the copy kept while a file is brought up to date (F-36) --------------------------------
+    def copy_to(self, path) -> None:
+        """
+        Writes a copy of the whole vault, encrypted with the same key.
+
+        Args:
+            path (Path): Where; must not exist yet.
+        """
+        with self._lock:
+            self._db.execute("VACUUM INTO ?", (str(path),))
+
+    def _copy_path(self) -> Path:
+        return self._path.with_name(self._path.name + ".before-update")
+
+    def _copy_before_update(self) -> None:
+        """Keeps the file as the earlier version wrote it, whole or not at all: an older copy goes only once this one is
+        on the disk."""
+        copy = self._copy_path()
+        waiting = copy.with_name(copy.name + ".new")
+        try:
+            waiting.unlink(missing_ok=True)
+            self.copy_to(waiting)
+            with suppress(OSError):
+                os.chmod(waiting, 0o600)
+            with open(waiting, "rb+") as stream:
+                os.fsync(stream.fileno())
+            os.replace(waiting, copy)
+        except BaseException as exc:
+            with suppress(OSError):
+                waiting.unlink(missing_ok=True)
+            if isinstance(exc, OSError):
+                raise VaultOutOfReach("the vault cannot be copied now") from exc
+            raise
+
+    def _drop_copy(self) -> None:
+        with suppress(OSError):                  # held by another program: the next opening or purge takes it away
+            self._copy_path().unlink(missing_ok=True)
 
     def _upgrade(self, version: int) -> None:
         """
@@ -232,15 +337,14 @@ class SqlCipherVault:
             self._depth += 1
             try:
                 yield self._db
+                if self._depth == 1:
+                    self._db.execute("COMMIT")
             except BaseException:
-                self._depth -= 1
-                if self._depth == 0:
+                if self._depth == 1 and self._db.in_transaction:      # a full disk can have ended it already
                     self._db.execute("ROLLBACK")
                 raise
-            else:
+            finally:
                 self._depth -= 1
-                if self._depth == 0:
-                    self._db.execute("COMMIT")
 
     def _meta(self, name: str) -> str | None:
         row = self._db.execute("SELECT value FROM meta WHERE name = ?", (name,)).fetchone()
@@ -379,6 +483,28 @@ class SqlCipherVault:
                 db.execute("UPDATE remembered SET last_used_at = max(last_used_at, ?) WHERE norm_key = ? AND action = ?",
                            (stamp, list_key(key), action))
 
+    # -- the PIN (F-08) -----------------------------------------------------------------------
+    def pin_hash(self) -> str | None:
+        """The hash of the PIN that opens the app again after a lock; None in a vault an earlier version wrote."""
+        with self.batch():
+            return self._meta("pin_hash")
+
+    def set_pin_hash(self, pin_hash: str) -> None:
+        with self.batch():
+            self._set_meta("pin_hash", pin_hash)
+
+    def password_entry(self) -> str | None:
+        """Which entry of the key store holds the password that counts (`VaultKeys.keep`); None before the first change."""
+        with self.batch():
+            return self._meta("password_entry")
+
+    def name_password(self, entry: str, pin_hash: str | None = None) -> None:
+        """The moment a new password takes the place of the one before, and a new PIN with it: both, or neither."""
+        with self.batch():
+            self._set_meta("password_entry", entry)
+            if pin_hash is not None:
+                self._set_meta("pin_hash", pin_hash)
+
     # -- retention setting --------------------------------------------------------------------
     @property
     def retention_days(self) -> int:
@@ -471,6 +597,16 @@ class SqlCipherVault:
                 (doc_id,)).fetchone()[0]
 
     # -- TokenVault ---------------------------------------------------------------------------
+    def _rekey(self, category: str, key: str) -> None:
+        """Moves a code that an earlier version stored under `key` to the key of its own value (F-19): "0012345" was kept
+        under "12345". It goes on with its own value, and another value gets a code of its own."""
+        row = self._db.execute("SELECT token, value FROM tokens WHERE category = ? AND norm_key = ?", (category, key)).fetchone()
+        own = normalize_value(category, row[1]) if row else key
+        if own == key:
+            return
+        taken = self._db.execute("SELECT 1 FROM tokens WHERE category = ? AND norm_key = ?", (category, own)).fetchone()
+        self._db.execute("UPDATE tokens SET norm_key = ? WHERE token = ?", (f"{own}\n{row[0]}" if taken else own, row[0]))
+
     def token_for(self, category: str, value: str, doc_id: str, now: datetime | None = None) -> str:
         """
         The token of a value, the same in every file (spec 9.1, D-54).
@@ -498,6 +634,7 @@ class SqlCipherVault:
         name = category in NAME_TYPES
         with self.batch() as db:
             stamp = _stamp(self._when(now))
+            self._rekey(category, earlier_key(category, value))
             row = db.execute("SELECT token, person_id FROM tokens WHERE category = ? AND norm_key = ?",
                              (category, norm)).fetchone()
             # A person's oldest token for the role, whatever the spelling: a vault from before 1.5.0
@@ -523,38 +660,38 @@ class SqlCipherVault:
                        (token, doc_id, value.strip(), stamp))
             return token
 
+    def forget_document(self, doc_id: str) -> None:
+        """
+        Takes back what a file saved that was never opened (its check was cancelled): its uses of codes, and the
+        codes it was the first to get and no other file has.
+
+        Args:
+            doc_id (str): The document.
+        """
+        with self.batch() as db:
+            made = [row[0] for row in db.execute(
+                "SELECT d.token FROM token_documents d JOIN tokens t ON t.token = d.token "
+                "WHERE d.doc_id = ? AND d.used_at = t.created_at", (doc_id,))]
+            db.execute("DELETE FROM token_documents WHERE doc_id = ?", (doc_id,))
+            for token in made:
+                db.execute("DELETE FROM tokens WHERE token = ? AND NOT EXISTS "
+                           "(SELECT 1 FROM token_documents WHERE token = ?)", (token, token))
+            self._drop_orphan_persons(db)
+
     def restore(self, text: str, now: datetime | None = None) -> tuple[str, int, list[str]]:
         with self.batch() as db:
             stamp = _stamp(self._when(now))
-            # The document these codes come from: the one that holds most of them, the latest on a
-            # tie. Its spelling of each value is the one given back (QA-021).
             found = tokens_in(text)
-            rows: list[tuple] = []
+            issued: dict[str, str] = {}
+            files: list[tuple] = []
             for start in range(0, len(found), 500):
                 part = found[start:start + 500]
-                rows += db.execute("SELECT token, doc_id, value, used_at, rowid FROM token_documents WHERE token IN "
-                                   f"({','.join('?' * len(part))})", part).fetchall()
-            seen: dict[str, list] = {}
-            rows = [row for row in rows if row[2] is not None]          # a file that says nothing of its spelling gives none
-            for _, doc_id, _, used_at, rowid in rows:
-                entry = seen.setdefault(doc_id, [0, "", 0])
-                entry[0] += 1
-                entry[1], entry[2] = max(entry[1], used_at or ""), max(entry[2], rowid)
-            source = max(seen, key=lambda d: tuple(seen[d])) if seen else None
-            written: dict[str, tuple] = {}
-            for token, doc_id, value, used_at, rowid in rows:
-                rank = (doc_id == source, used_at or "", rowid)
-                if token not in written or rank > written[token][0]:
-                    written[token] = (rank, value)
-
-            def value_of(token: str) -> str | None:
-                row = db.execute("SELECT value FROM tokens WHERE token = ?", (token,)).fetchone()
-                if row is None:
-                    return None
-                db.execute("UPDATE tokens SET last_used_at = max(last_used_at, ?) WHERE token = ?", (stamp, token))
-                return written[token][1] if token in written else row[0]
-
-            return restore_codes(text, value_of)
+                these = f"({','.join('?' * len(part))})"
+                issued.update(db.execute(f"SELECT token, value FROM tokens WHERE token IN {these}", part))
+                files += [(token, doc_id, value, (used_at or "", rowid)) for token, doc_id, value, used_at, rowid in db.execute(
+                    f"SELECT token, doc_id, value, used_at, rowid FROM token_documents WHERE token IN {these}", part)]
+            db.executemany("UPDATE tokens SET last_used_at = max(last_used_at, ?) WHERE token = ?", [(stamp, t) for t in issued])
+            return restore_codes(text, values_meant(issued, files).get)
 
     def codes(self) -> list[dict]:
         """
@@ -629,7 +766,13 @@ class SqlCipherVault:
             db.execute("DELETE FROM token_documents WHERE token NOT IN (SELECT token FROM tokens)")
             self._set_meta("last_purge", _stamp(moment))
             db.execute("DELETE FROM meta WHERE name = 'clock_since'")
-            return removed
+        # Names past their time are in the copy made before an update too: in an app or a server that stays open, it goes
+        # with the second purge, a day after the update.
+        if self._keeps_copy:
+            self._keeps_copy = False
+        else:
+            self._drop_copy()
+        return removed
 
     def clock_holds(self, moment: datetime) -> bool:
         """
@@ -675,7 +818,8 @@ class SqlCipherVault:
             self._forget_values(db, going)
             removed["tokens"] = self._delete_codes(db, going)
             self._drop_orphan_persons(db)
-            return removed
+        self._drop_copy()                        # the patient is in the copy made before an update as well
+        return removed
 
     @staticmethod
     def _delete_codes(db, codes: set[str]) -> int:
@@ -731,6 +875,99 @@ def _recovery_path(path: Path) -> Path:
     return path.with_name(path.name + ".recovery")
 
 
+def _read_recovery(path: Path) -> dict:
+    """
+    The recovery record of a vault.
+
+    Raises:
+        VaultDamaged: It is missing or holds no record: no passphrase could open it, so none is called wrong.
+        VaultOutOfReach: It cannot be read now.
+    """
+    try:
+        record = json.loads(_recovery_path(path).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        record = None
+    except OSError as exc:
+        raise VaultOutOfReach("the recovery record cannot be read now") from exc
+    if not isinstance(record, dict) or not record.get("wrapped"):
+        raise VaultDamaged("the vault has no usable recovery record")
+    return record
+
+
+def open_with_passphrase(kind: type[SqlCipherVault], path, passphrase: str) -> tuple[SqlCipherVault, bytes]:
+    """
+    Opens a vault with its recovery passphrase. Changes nothing when it does not open.
+
+    Args:
+        kind (type[SqlCipherVault]): The kind of vault: a desktop's or the clinic's.
+        path (Path): The vault file.
+        passphrase (str): As the person typed it.
+
+    Returns:
+        tuple[SqlCipherVault, bytes]: The open vault and its key.
+
+    Raises:
+        RecoveryFailed: The passphrase is wrong.
+        VaultDamaged: The passphrase is right, and the key it gives does not open the file.
+        VaultVersionError, VaultOutOfReach: As `SqlCipherVault.open`.
+    """
+    path = Path(path)
+    key = unwrap_key(_read_recovery(path), passphrase)
+    try:
+        return kind.open(path, key), key
+    except VaultVersionError:
+        raise
+    except VaultKeyError as exc:
+        raise VaultDamaged("the vault file is damaged") from exc
+
+
+def never_used(path, key: bytes) -> bool:
+    """
+    Whether a vault file holds nothing and no PIN has opened it: what a set-up leaves that was cut off before the PIN was
+    kept (versions up to 1.7.1). The first time a PIN opens a vault, its first purge is noted in it.
+
+    Args:
+        path (Path): The vault file.
+        key (bytes): The key this computer holds.
+
+    Returns:
+        bool: False whenever it is not certain: another vault's key, a file that cannot be read.
+    """
+    db = None
+    try:
+        db = sqlcipher.connect(f"{Path(path).resolve().as_uri()}?mode=rw", uri=True)
+        db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        noted = {row[0] for row in db.execute("SELECT name FROM meta")} if "meta" in tables else set()
+        return noted <= {"schema_version", "retention_days"} and not any(
+            db.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone() for table in tables - {"meta"})
+    except (sqlcipher.Error, OSError):
+        return False
+    finally:
+        if db is not None:
+            db.close()
+
+
+def _begun_path(path: Path) -> Path:
+    return path.with_name(path.name + ".new")
+
+
+def clear_leftovers(path) -> None:
+    """
+    Removes what a set-up that was cut off, or a vault that was deleted, left beside the place of a vault. Only for a place
+    that holds no vault anybody used.
+
+    Args:
+        path (Path): Where the vault is to be.
+    """
+    path = Path(path)
+    for file in (path, _begun_path(path)):
+        file.unlink(missing_ok=True)
+        for suffix in ("-journal", "-wal", "-shm"):          # never played into a new file
+            file.with_name(file.name + suffix).unlink(missing_ok=True)
+    _recovery_path(path).unlink(missing_ok=True)
+
+
 def write_recovery(path: Path, record: dict) -> None:
     """
     Writes the recovery file of a vault, whole or not at all, and on the disk before it has its name: after a power cut an
@@ -753,56 +990,48 @@ def write_recovery(path: Path, record: dict) -> None:
         raise
 
 
-def create_vault(path, key_store: KeyStore, pin: str, retention_days: int) -> tuple[SqlCipherVault, str]:
-    """First-run setup. Returns the open vault and the recovery passphrase, which is shown once
-    and stored nowhere (R7.5)."""
+def create_vault(path, key_store: KeyStore, password: str, pin: str,
+                 retention_days: int) -> tuple[SqlCipherVault, bytes, str]:
+    """First-run setup. Returns the open vault, its key and the recovery passphrase, which is shown
+    once and stored nowhere (R7.5).
+
+    All or nothing (F-38): the file is made under another name with the PIN's hash in it, its recovery record and the way to
+    its key are put in place, and only then does it get its own name. Cut off anywhere before that, there is no vault, and
+    the next set-up starts afresh."""
     path = Path(path)
     _check_retention(retention_days)
-    check_pin_format(pin)
+    check_password_format(password)
+    pin_hash = hash_pin(pin)
     if path.exists() or _recovery_path(path).exists():
         raise FileExistsError("a vault already exists at this location")
-    keys = VaultKeys(key_store)
-    key = keys.create_vault_key()
-    vault = None
+    clear_leftovers(path)
+    keys, key = VaultKeys(key_store), secrets.token_bytes(KEY_BYTES)
     try:
-        vault = SqlCipherVault.create(path, key, retention_days)
+        with SqlCipherVault.create(_begun_path(path), key, retention_days) as begun:
+            begun.set_pin_hash(pin_hash)
         passphrase = new_recovery_passphrase()
         write_recovery(path, wrap_key(key, passphrase))
-        keys.set_pin(pin)
+        keys.keep(key, password)
+        os.replace(_begun_path(path), path)
+        return SqlCipherVault.open(path, key), key, passphrase
     except BaseException:                       # leave nothing half set up
-        if vault is not None:
-            vault.close()
-        for leftover in (path, _recovery_path(path)):
-            leftover.unlink(missing_ok=True)
-        keys.forget()
+        with suppress(OSError):
+            clear_leftovers(path)
+        with suppress(KeyStoreUnavailable):     # an entry without a vault opens nothing; the next set-up clears it
+            keys.forget()
         raise
-    return vault, passphrase
 
 
-def open_vault(path, key_store: KeyStore, pin: str, now: datetime | None = None) -> SqlCipherVault | None:
-    """Open the vault after checking the PIN (R7.3). Returns None for a wrong PIN; raises
-    PinLocked during a lock and VaultLocked when this computer holds no key or PIN."""
-    keys = VaultKeys(key_store)
-    key = keys.vault_key()
-    if key is None:
-        raise VaultLocked("no vault key is set up on this computer")
-    if not keys.check_pin(pin, now=now):
-        return None
-    return SqlCipherVault.open(path, key)
-
-
-def recover_vault(path, key_store: KeyStore, passphrase: str, new_pin: str) -> SqlCipherVault:
-    """Regain access with the recovery passphrase: puts the vault key back into the key store
-    and sets a new PIN. Nothing is changed unless the passphrase opens the vault."""
-    path = Path(path)
-    check_pin_format(new_pin)
+def recover_vault(path, key_store: KeyStore, passphrase: str, password: str, pin: str) -> tuple[SqlCipherVault, bytes]:
+    """Regain access with the recovery passphrase, and set a new password and PIN: both, or neither when
+    the passphrase does not open the vault or anything fails. Returns the open vault and its key."""
+    check_password_format(password)
+    pin_hash = hash_pin(pin)
+    vault, key = open_with_passphrase(SqlCipherVault, path, passphrase)
     try:
-        record = json.loads(_recovery_path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        record = {}
-    key = unwrap_key(record, passphrase)                  # raises RecoveryFailed
-    vault = SqlCipherVault.open(path, key)                # raises VaultKeyError if the copy is for another vault
-    keys = VaultKeys(key_store)
-    keys.install_vault_key(key)
-    keys.set_pin(new_pin)
-    return vault
+        keys = VaultKeys(key_store, lambda _: vault.password_entry())
+        keys.keep(key, password, lambda entry: vault.name_password(entry, pin_hash))
+    except BaseException:
+        vault.close()
+        raise
+    return vault, key

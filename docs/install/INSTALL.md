@@ -5,8 +5,8 @@ unchanged. After installation ClinicSafeAI works without an internet connection.
 
 | Your computer | The file you receive |
 |---|---|
-| Windows 10 or 11 | `ClinicSafeAI-Setup-1.7.1.exe` and every accompanying `.bin` file |
-| Mac with Apple silicon (M1 or later), macOS 14 (Sonoma) or later | `ClinicSafeAI-1.7.1.dmg` and any accompanying `.dmgpart` files |
+| Windows 10 or 11 | `ClinicSafeAI-Setup-1.8.0.exe` and every accompanying `.bin` file |
+| Mac with Apple silicon (M1 or later), macOS 14 (Sonoma) or later | `ClinicSafeAI-1.8.0.dmg` and any accompanying `.dmgpart` files |
 
 A Mac with an Intel processor, or with macOS 13 or earlier, cannot run ClinicSafeAI: the app does not
 open there. To see what a Mac has, open the Apple menu and choose **About This Mac** (Chip: Apple M1 or
@@ -33,7 +33,7 @@ and ClinicSafeAI will not start on it: see "If ClinicSafeAI does not start" belo
 
 ## Windows
 
-1. Double-click `ClinicSafeAI-Setup-1.7.1.exe`.
+1. Double-click `ClinicSafeAI-Setup-1.8.0.exe`.
 2. If a blue window says "Windows protected your PC", click **More info**, then **Run anyway**.
    This appears only the first time.
 3. Wait while it installs. ClinicSafeAI starts by itself when it is done.
@@ -43,8 +43,8 @@ Setup reads the numbered `.bin` files automatically. Only open the `.exe`.
 
 ## Mac
 
-1. Double-click `ClinicSafeAI-1.7.1.dmg`. If you received it with a second file
-   (`ClinicSafeAI-1.7.1.002.dmgpart`), keep both in the same folder first.
+1. Double-click `ClinicSafeAI-1.8.0.dmg`. If you received it with a second file
+   (`ClinicSafeAI-1.8.0.002.dmgpart`), keep both in the same folder first.
 2. In the window that opens, drag the **ClinicSafeAI** icon onto the **Applications** folder.
 3. Open your Applications folder and double-click **ClinicSafeAI**.
 4. The Mac says that Apple could not check ClinicSafeAI, because the app is not registered with Apple yet. Click **Done**,
@@ -105,24 +105,33 @@ Home or Pro; or the Mac's chip and macOS version) and the exact words on the scr
 
 ## If you cannot unlock ClinicSafeAI
 
-**"That PIN was not accepted."** The PIN is the one you chose when ClinicSafeAI was set up on this
-computer. It is not the password of the computer. After five wrong PINs ClinicSafeAI waits five
-minutes. If you no longer know the PIN, click **Forgot your PIN, or new computer?** and use your
-recovery passphrase.
+**ClinicSafeAI asks for a password and you only know a PIN.** The password opens ClinicSafeAI when it starts. The PIN opens it
+again after a lock, until ClinicSafeAI is closed, twelve hours have passed or a wrong PIN was typed five times.
+
+**"That password was not accepted."** The password is the one you chose for ClinicSafeAI on this computer. It is not the
+password of the computer, and not your sign-in at the clinic's server. After five wrong passwords ClinicSafeAI waits five
+minutes, and after each further wrong one longer: 15 minutes, then an hour each time. If you no longer know it, click
+**Forgot the password, or new computer?** and use your recovery passphrase.
+
+**You no longer know the PIN.** Sign in with the password, open **Settings** and choose a new PIN there.
+
+**After an update from version 1.7.1 or earlier** ClinicSafeAI asks for your PIN once more and then for a new password. Nothing
+that was saved is changed. On a Mac that once ran version 1.3.0 or earlier, the Mac may ask for its own password after that: an
+entry of the old version is removed. Click **Allow**. With **Deny**, ClinicSafeAI works all the same and tries again at a later start.
 
 **ClinicSafeAI shows "Use your recovery passphrase" and says that this computer does not have the key
 to your saved names.** Your saved names are on this computer, but the key that opens them is kept by
 the computer itself, and it is not there: this is a new computer, your computer account was changed,
-or the computer did not pass the key on. No PIN can open the saved names until the key is back.
+or the computer did not pass the key on. Neither password nor PIN can open the saved names until the key is back.
 
 - On a Mac that ran an earlier version of ClinicSafeAI: click **Back**, enter your PIN and click
   **Unlock**. When the Mac shows "ClinicSafeAI wants to use your confidential information", type
   the password you use to log in to this Mac and click **Allow**, each time it asks (up to three
-  times). ClinicSafeAI then opens with your PIN.
-- Otherwise: enter your recovery passphrase and choose a new PIN.
+  times). ClinicSafeAI then asks you to choose a password.
+- Otherwise: enter your recovery passphrase, and choose a new password and PIN.
 
 **"That recovery passphrase did not work."** The recovery passphrase is the code of eight groups of
-four characters that ClinicSafeAI showed once, when it was set up. It is not your PIN and not the
+four characters that ClinicSafeAI showed once, when it was set up. It is not your password or PIN, and not the
 password of the computer. If ClinicSafeAI was set up more than once on this computer, only the
 passphrase from the last time works. After five wrong passphrases ClinicSafeAI waits five minutes.
 If you copied the saved names here from another computer or a backup, the file `vault.db.recovery` has to
@@ -131,13 +140,21 @@ be beside `vault.db`: without it no passphrase works.
 **"The names saved on this computer were written by another version of ClinicSafeAI."** An older
 version cannot open what a newer one saved. Install the newest version, then try again.
 
+**"The file with the saved names is damaged."** A power cut, a full or failing disk or a broken copy did
+this. Your password and your recovery passphrase still work. Close ClinicSafeAI, move every file whose name starts
+with `vault.db` to another folder and keep them, then put back `vault.db` and `vault.db.recovery` from your
+copy (*A copy of your saved names*, below; on a Mac, Time Machine has one). Names saved after the copy was made
+are not in it. Is there a file `vault.db.before-update` among them? ClinicSafeAI makes that copy itself before an
+update changes the saved names: without a copy of your own, rename it to `vault.db` and put it back with
+`vault.db.recovery`.
+
 **"ClinicSafeAI could not get the key to your saved names from this computer."** The computer did not
 answer. Nothing was changed. Close ClinicSafeAI and open it again. On a Mac, if a window asks for a
 password, type the one you use to log in to this Mac.
 
 ### Starting again
 
-If you have neither the PIN nor the recovery passphrase, the names saved on this computer cannot be
+If you have neither the password nor the recovery passphrase, the names saved on this computer cannot be
 opened again, by anyone. ClinicSafeAI can be set up again from the start. Files you shared before
 keep their codes, and **Restore names** can no longer put names back into answers to those files.
 
@@ -148,7 +165,7 @@ keep their codes, and **Restore names** can no longer put names back into answer
      `~/Library/Application Support/ClinicSafeAI` and press Return.
 3. Delete every file whose name starts with `vault.db` (there are usually two: `vault.db` and
    `vault.db.recovery`). Leave the other files.
-4. Open ClinicSafeAI. It shows the set-up screen: choose a PIN and write down the new recovery
+4. Open ClinicSafeAI. It shows the set-up screen: choose a password and a PIN, and write down the new recovery
    passphrase. On a Mac that ran an earlier version, the Mac may ask for its password once more;
    either answer is fine.
 
@@ -171,8 +188,8 @@ copy. Names saved after the copy was made are not in it, and a patient you delet
 Time Machine on a Mac copies this folder with everything else. File History in Windows does not, unless you add the folder.
 
 To use the names on a new computer: install ClinicSafeAI there and open it once, close it **before you set it up**, put both
-files into its folder, and open it again. It says that this computer does not have the key: enter your recovery passphrase and
-choose a PIN. If ClinicSafeAI was already set up on the new computer, its own names would be lost: copy its two files somewhere
+files into its folder, and open it again. It says that this computer does not have the key: enter your recovery passphrase, and
+choose a password and a PIN. If ClinicSafeAI was already set up on the new computer, its own names would be lost: copy its two files somewhere
 else first. From then on work on one of the two computers only: names saved on one do not reach the other.
 
 ## First start
@@ -180,9 +197,10 @@ else first. From then on work on one of the two computers only: names saved on o
 The first start takes up to a minute. The ClinicSafeAI window opens and says what it is doing, then
 shows the app. Nothing is sent over the internet: everything runs on this computer.
 
-1. Choose a PIN (6 or more characters) and how long names are kept.
-2. Write down the recovery passphrase it shows and keep it somewhere safe. It is the only way back
-   in if you forget the PIN.
+1. Choose a password (10 or more characters; a few words are fine). It opens ClinicSafeAI each time it starts.
+2. Choose a PIN (6 or more characters), which opens it again after a lock, and how long names are kept.
+3. Write down the recovery passphrase it shows and keep it somewhere safe. It is the only way back
+   in if you forget the password.
 
 ## Using it
 
@@ -243,7 +261,7 @@ in ClinicSafeAI before you remove it.
 ## For clinic IT
 
 - Windows silent install, per user, no administrator rights:
-  `ClinicSafeAI-Setup-1.7.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
+  `ClinicSafeAI-Setup-1.8.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
 - Program folder: `%LOCALAPPDATA%\Programs\ClinicSafeAI` (Windows), `/Applications/ClinicSafeAI.app` (Mac).
 - Saved names (encrypted vault): `%LOCALAPPDATA%\ClinicSafeAI` (Windows),
   `~/Library/Application Support/ClinicSafeAI` (Mac). The key is in Windows Credential Manager or
@@ -254,7 +272,7 @@ in ClinicSafeAI before you remove it.
   vault-store) that the app reads without a confirmation window, as Windows Credential Manager does
   (decision D-42). The key never leaves the Keychain.
 - Every release lists the SHA-256 of each file in `SHA256SUMS.txt`. Check a download before
-  installing: `Get-FileHash ClinicSafeAI-Setup-1.7.1.exe -Algorithm SHA256` (Windows) or
-  `shasum -a 256 ClinicSafeAI-1.7.1.dmg` (Mac), and compare with the list.
+  installing: `Get-FileHash ClinicSafeAI-Setup-1.8.0.exe -Algorithm SHA256` (Windows) or
+  `shasum -a 256 ClinicSafeAI-1.8.0.dmg` (Mac), and compare with the list.
 - The app window uses Microsoft Edge WebView2 (part of Windows 10 and 11). Without it, ClinicSafeAI
   says so and does not start; it never opens in a web browser instead. Windows Update installs it.

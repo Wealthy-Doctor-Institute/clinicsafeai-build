@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 
+from .ages import OLD, OLD_DECADE, OLD_IN_ORDER, OLD_IN_WORDS, OLD_NOUN
 from .context import FUNCTION_WORDS, GIVEN_WORD_NAMES, PERSON_VERBS, caps_line
 from .names import COMMON_WORDS
 from .rule_runner import Rules
@@ -22,8 +23,8 @@ from .taxonomy import CLINICAL_TERMS, COUNTRIES, COUNTRY_CODES, PAYER_NAMES, US_
 from .vocabulary import ACRONYMS, BRANDS, CREDENTIAL, CREDENTIAL_ALONE, CREDENTIALS_ONLY, GENERIC_WORDS, MEDICINES
 
 # -- building blocks -----------------------------------------------------------------------------------------------
-_UP = "A-ZÀ-ÖØ-ÞĀ-ſΑ-ΩΆ-ΏА-ЯЁẠ-ỹ"
-_LO = "a-zß-öø-ÿĀ-ſα-ωά-ώа-яёẠ-ỹ"
+_UP = "A-ZÀ-ÖØ-ÞĀ-ɏΑ-ΩΆ-ΏА-ЯЁḀ-ỿ"
+_LO = "a-zß-öø-ÿĀ-ɏα-ωά-ώа-яёḀ-ỿ"
 TOK = rf"(?:St\.[{_UP}][{_LO}]{{2,20}}|[{_UP}][{_LO}][{_UP}{_LO}'’ʻ-]{{0,40}}|[{_UP}]['’][{_UP}][{_LO}][{_UP}{_LO}'’-]{{0,40}})"
 CAPS = rf"(?:[{_UP}][{_UP}'’-]{{1,40}})"
 PARTICLE = (r"(?:de la|de los|de las|van der|van den|van de|del|della|de|la|van|von|der|di|da|dos|das|do|bin|ibn|al|el|ter|ten|le|du|"
@@ -40,14 +41,14 @@ _ORDINAL = (r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tent
             r"sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty[- ](?:first|second|third|fourth|fifth|sixth|seventh|eighth|"
             r"ninth)|thirtieth|thirty[- ]first)")
 _UNITS_AFTER = r"(?![ \t]*(?:mg|mcg|ml|mL|units?|g|kg|times|x|tabs?|days?|weeks?|months?|hours?|%|/))"
-_OLD = r"(?:9\d|1[01]\d)"
-_SPELLED_OLD = r"(?:ninety|one hundred|a hundred)(?:[- ](?:and[- ])?(?:one|two|three|four|five|six|seven|eight|nine))?"
+_OLD_AGE = rf"(?:{OLD}|(?i:{OLD_IN_WORDS}))"
 KIN = (r"(?:(?:step|grand|god|foster |half[- ])?(?:mother|father|mom|dad|daughter|son|sister|brother|child|parent)(?:-in-law)?|"
        r"mum|mama|grandma|grandpa|wife|husband|spouse|partner|fianc[eé]e?|girlfriend|boyfriend|cousin|niece|nephew|aunt|uncle|"
        r"(?:ex-|late )(?:wife|husband)|sibling|twin|caregiver|carer|guardian|neighbou?r|friend|roommate|housemate|landlord|landlady|"
        r"sponsor|supervisor|boss|co-?worker|teacher|coach|pastor|chaplain|interpreter|translator|attorney|lawyer|"
        r"case ?worker|social worker|probation officer|parole officer|home health aide|aide|sitter|nanny|poa|hcp|proxy|"
        r"dtr(?:-in-law)?|dau|fob|mob|hubby|stepdad|stepmom|hcpoa|dpoa|mpoa)")
+_SOMEBODY = rf"(?:patient|pt|client|resident|man|woman|lady|gentleman|male|female|widow(?:er)?|{KIN})"
 _ROLE_IN_BRACKETS = (r"(?:patient|pt|client|resident|self|nurse|rn|pharmacist|doctor|therapist|social worker|case manager|research coordinator|"
                      r"coordinator|interpreter|manager|supervisor|teacher|witness|attending|pcp)")
 _KIN_MANY = (r"(?:sons|daughters|children|kids|brothers|sisters|siblings|grandchildren|grandsons|granddaughters|parents|nieces|nephews|friends|roommates|"
@@ -140,17 +141,26 @@ CHART_PATTERNS: list[tuple[str, str, float]] = [
     ("DATE", rf"\b{NAMED_DAYS}(?:,?[ ](?:19|20)\d{{2}})?\b(?![ ](?:tree|cactus|dinner|cards?|party|carol))|\b{PARTS_OF_A_YEAR}\b", 0.2),
     ("DATE", r"\b(?i:week of)[ ](?P<v>the[ ]\d{1,2}(?:st|nd|rd|th))\b", 0.8),
     ("DATE", r"\b[Bb]\.[ ]?(?P<v>1[89]\d{2})\b", 0.85),
-    # ages over 89 without "year-old": "turns 103", "93F", "died at 95", "she is 92", "93 years of age"
-    ("AGE", rf"\b(?i:turns|turned|turning)[ ](?P<v>{_OLD}|(?i:{_SPELLED_OLD}))\b(?!%)", 0.9),
+    # ages over 89, in figures and in words: "turns 103", "93F", "died at 95", "she is ninety-two", "Age of 95", "Patient (91)"
+    ("AGE", rf"\b(?i:turns|turned|turning)[ ](?P<v>{_OLD_AGE})(?!\w)", 0.9),
     ("AGE", rf"\b(?i:died|dead|dies|passed(?: away)?|passing|deceased|lived|living|expired|death)\b[^.;:\n\d]{{0,40}}?[ ](?i:at|to|age|aged|of)[ ]"
-            rf"(?P<v>{_OLD}|(?i:{_SPELLED_OLD}))\b(?![%/.:]\d)", 0.85),
-    ("AGE", rf"(?<![\w./-])(?P<v>{_OLD})(?:[ -]?(?i:years?|yrs?|y))?(?:[ -](?i:old|of age))?[ ]?(?:[MF]|(?i:male|female|man|woman|gentleman|lady))(?!\w)", 0.85),
-    ("AGE", rf"(?<![\w./-])(?P<v>{_OLD})[ -]?(?i:years?[ -]old|years? of age|yrs? of age|y[./]?[ ]?o\.?|yrs?)(?!\w)", 0.88),
-    ("AGE", rf"\b(?i:she|he|who|they|mother|father|mom|dad|grandmother|grandfather|wife|husband|aunt|uncle|patient|pt|resident)(?:'s|[ ](?i:is|was|just turned|will be))"
-            rf"[ ](?i:(?:now|almost|nearly|already|over)[ ])?(?P<v>{_OLD}|(?i:{_SPELLED_OLD}))(?=[ \t]*(?:[.,;)]|$|\n|(?i:and|but|when|years?|yrs?|now|next|in|on|this)\b))", 0.8),
-    ("AGE", rf"\b(?:Mr|Mrs|Ms)\.?[ ]{TOK}[ ](?:is|was)[ ](?P<v>{_OLD})(?=[ ]*(?:[.,;)]|$|\n|and\b|when\b))", 0.85),
-    ("AGE", rf"[A-Z][{_LO}'’-]+,[ ](?P<v>{_OLD})(?=,[ ][a-z])", 0.8),                                    # "Hester Vandeventer, 98, no pulse"
-    ("AGE", rf"(?<![\w./-])(?P<v>{_OLD})(?:st|nd|rd|th)[ ](?i:birthday|year)\b", 0.88),
+            rf"(?P<v>{_OLD_AGE})\b(?![%/.:]\d)", 0.85),
+    ("AGE", rf"\b(?i:age[ds]?)(?:[ \t]*[:=-]?[ \t]*|[ ](?i:of|is|was|about|approximately|nearly|almost|over|now)[ ])(?P<v>{_OLD_AGE})(?![\w%]|[/.]\d)", 0.85),
+    ("AGE", rf"(?<![\w./-])(?P<v>{OLD})(?:[ -]?(?i:years?|yrs?|y))?(?:[ -](?i:old|of age))?[ ]?(?:[MF]|(?i:male|female|man|woman|gentleman|lady))(?!\w)", 0.85),
+    ("AGE", rf"(?<![\w-])(?P<v>(?i:{OLD_IN_WORDS}|{OLD_DECADE}))[ -](?i:male|female|man|woman|gentleman|lady)(?!\w)", 0.85),
+    ("AGE", rf"(?<![\w./-])(?P<v>{OLD}|(?i:{OLD_IN_WORDS}))[ -]?(?i:years?[ -](?:old|young)|(?:years?|yrs?) of age|y[./]?[ ]?o\.?|yrs?)(?!\w)", 0.88),
+    ("AGE", rf"(?<![\w./-])(?P<v>{OLD})(?i:y)(?![\w/])", 0.8),
+    ("AGE", rf"\b(?i:she|he|who|they|{_SOMEBODY})(?:['’]s|[ ](?i:is|was|just turned|will be))"
+            rf"[ ](?i:(?:now|almost|nearly|already|over)[ ])?(?P<v>{_OLD_AGE})(?=[ \t]*(?:[.,;)]|$|\n|(?i:and|but|when|years?|yrs?|now|next|in|on|this)\b))", 0.8),
+    ("AGE", rf"\b(?:Mr|Mrs|Ms)\.?[ ]{TOK}[ ](?:is|was)[ ](?P<v>{_OLD_AGE})(?=[ ]*(?:[.,;)]|$|\n|and\b|when\b))", 0.85),
+    ("AGE", rf"[A-Z][{_LO}'’-]+,[ ](?P<v>{OLD})(?=,[ ][a-z])", 0.8),                                     # "Hester Vandeventer, 98, no pulse"
+    ("AGE", rf"(?:\b(?i:{_SOMEBODY})|\b(?:Mr|Mrs|Ms|Miss|Mx)\.?[ ]{TOK}(?:[ ]{TOK})?)[ ]\((?P<v>{_OLD_AGE})(?:[ ]?[,/]?[ ]?[MF])?\)", 0.85),
+    ("AGE", rf"(?<![\w./-])(?P<v>{OLD})(?:st|nd|rd|th)[ ](?i:birthday|year)\b", 0.88),
+    ("AGE", rf"\b(?P<v>(?i:{OLD_IN_ORDER}))[ ](?i:birthday|year of (?:life|age))\b", 0.88),
+    # "in her early nineties" is a person's age; "in the nineties" is a time, "sats in the 90s" a measurement
+    ("AGE", rf"\b(?i:his|her|their|my|your|our|whose)[ ](?i:(?:(?:mid|late)[- ])?(?:eighties|80['’]?s)[ ]?(?:-|or|to|and|/)[ ]?)?(?P<v>(?i:{OLD_DECADE}))", 0.85),
+    ("AGE", rf"\b(?i:man|woman|lady|gentleman|male|female)[ ]in[ ](?P<v>(?i:{OLD_DECADE}))", 0.85),
+    ("AGE", rf"\b(?P<v>(?i:{OLD_NOUN}|(?:tenth|eleventh|twelfth|1[0-2]th) decade))\b", 0.88),
     ("AGE", r"\b(?i:age[ ]?/[ ]?(?:sex|gender)|(?:sex|gender)[ ]?/[ ]?age)[ \t]*:?[ \t]*(?:[MF][ ]?/[ ]?)?(?P<v>\d{2,3})\b", 0.9),
 
     # people with a title, a role or a credential

@@ -18,5 +18,6 @@ test("a file in which no code was found says that no name was put back", () => {
 test("codes left in a file are counted, and nothing is said when all came back", () => {
   assert.equal(saved("restored_1.pdf", 3, 0), null);
   assert.match(saved("restored_1.pdf", 3, 1) ?? "", /^1 code was not restored and stays as it is: not made on this computer/);
+  assert.match(saved("restored_1.pdf", 3, 1) ?? "", /standing for different details in different files\.$/);       // F-19
   assert.match(restoredNote({ name: "a.docx", restored: 0, unknown: 2 }, true) ?? "", /^2 codes were not restored and stay as they are: not made at this clinic/);
 });

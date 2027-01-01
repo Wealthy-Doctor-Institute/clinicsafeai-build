@@ -1,8 +1,13 @@
 // Codes in an AI answer (D-63), found on the screen before the names are restored: which there are, and
 // afterwards where the real values stand. The engine alone turns a code into a name.
-import { type Family, family } from "./labels.ts";
+import { ADDABLE, type Family, family } from "./labels.ts";
 
-const CODE = /\[\s*([A-Za-z_]+)\s*-\s*[0-9A-Za-z]{6}\s*\]/g;
+// An assistant may escape or emphasise a code, write another dash or leave out both brackets (F-21).
+// `contracts/codes.py` reads it; this only shows it before that.
+const DASH = "[\\s\\\\*`]*[-\\u2010-\\u2015\\u2212][\\s\\\\*`]*";
+const BRACKETED = `\\\\?\\[[\\s\\\\*\`_]*([A-Za-z](?:[A-Za-z_]|\\\\_)*)${DASH}[0-9A-Za-z]{6}[\\s\\\\*\`_]*\\]`;
+const BARE = `(?<![0-9A-Za-z[])(${ADDABLE.join("|")})${DASH}(?=[A-Z]*[0-9])(?=[0-9]*[A-Z])[0-9A-Z]{6}(?![0-9A-Za-z\\]\\\\])`;
+const CODE = new RegExp(`${BRACKETED}|${BARE}`, "g");
 
 /** A stretch of text, or a code in it with the family of its type. */
 export type Piece = { text: string; family?: Family };
@@ -24,7 +29,7 @@ export function pieces(text: string): Piece[] {
   let from = 0;
   for (const m of text.matchAll(CODE)) {
     if (m.index > from) out.push({ text: text.slice(from, m.index) });
-    out.push({ text: m[0], family: family(m[1].toUpperCase()) });
+    out.push({ text: m[0], family: family((m[1] ?? m[2]).replace("\\", "").toUpperCase()) });
     from = m.index + m[0].length;
   }
   if (from < text.length) out.push({ text: text.slice(from) });

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ClinicSafeAI local engine API
-  version: 0.18.0
+  version: 0.19.0
   description: >
     Contract between the UI (app/ui, Dev 3) and the engine service (app/engine, Dev 3), which in
     turn calls documents/ (Dev 2) and deid/ (Dev 1). Spec section 10. Desktop mode binds to
@@ -12,7 +12,10 @@ info:
     paths are for desktop mode; server mode uses roles in place of the PIN (decision D-2). Each path says
     in x-mode where it is served: computer (the app of one computer), clinic (the clinic's server, D-62)
     or both; a path without it that is not under /vault or /testlab is served by both. On the server
-    x-role names the roles that may call it (contracts.ROLES).
+    x-role names the roles that may call it (contracts.ROLES). Besides what each operation lists, any of
+    them can answer 400 (bad_host: the Host header is not this server's), 401 (no token or session), 404,
+    405, 413 (text_too_long: a JSON body over 8 MiB), 422 (invalid_request), 500 or 507 (disk_full), each with a
+    Problem.
 servers:
   - url: http://127.0.0.1:{port}/v1
     variables:
@@ -223,13 +226,24 @@ components:
       properties:
         state: {$ref: "#/components/schemas/VaultState"}
         retention_days: {type: [integer, "null"], description: "Null unless the vault is unlocked"}
-        pin_wait_seconds:
+        unlock_with:
+          type: string
+          enum: [password, pin, earlier_pin]
+          description: "Contract 0.19.0 (F-08): present while the vault is locked: what opens it now. pin: after a lock, while the app runs. earlier_pin: a vault of 1.7.1 or earlier, whose PIN is asked for once; then a password is chosen"
+        choose_password:
+          type: boolean
+          description: "Contract 0.19.0: present, and true, once the PIN of a vault of 1.7.1 or earlier was accepted: it opens when a password is chosen (POST /vault/password)"
+        wait_seconds:
           type: integer
-          description: "Contract 0.6.0: present while the wait after five wrong PINs runs: how long until a PIN can be tried again"
+          description: "Contract 0.19.0 (0.6.0: pin_wait_seconds): present while the wait after wrong passwords, or after wrong PINs of a vault of 1.7.1 or earlier, runs: how long until the next try"
         recovery_needed:
           type: boolean
-          description: "Contract 0.11.0: present, and true, while the vault is locked and this computer holds no key or PIN that opens it; the lock screen then offers the recovery passphrase first"
-    Pin: {type: string, minLength: 6, maxLength: 64, description: "App PIN (desktop mode); never logged"}
+          description: "Contract 0.11.0: present, and true, while the vault is locked and this computer holds no way to its key; the lock screen then offers the recovery passphrase first"
+        old_key_left:
+          type: boolean
+          description: "Contract 0.19.0: present, and true, while the vault is open and the key an earlier version kept as it is could not be removed from this computer: on a Mac the person may have refused it. Tried again at the first sign-in after each start of the app"
+    Pin: {type: string, minLength: 6, maxLength: 64, description: "App PIN (desktop mode); never logged. A new one is not one character repeated and not a plain run"}
+    Password: {type: string, minLength: 10, maxLength: 128, description: "Password of this computer's vault (contract 0.19.0, F-08); never logged. A new one is not one character repeated and not a plain run"}
     RetentionDays: {type: integer, minimum: 1, maximum: 3650, description: "Chosen by the clinic at setup; there is no default (D-8). At most ten years (contract 0.6.0)"}
     ClinicRetentionDays: {type: integer, minimum: 0, maximum: 3650, default: 0, description: "On the clinic's server. 0: kept until somebody removes it (D-69)"}
     Role: {type: string, enum: [check, restore, manage], description: "check: files and their review; restore: real names; manage: accounts and the server, no file content"}
@@ -276,6 +290,7 @@ components:
         address: {type: string}
         here: {type: boolean, description: "The server it is joined to runs on this very computer, whatever name it was joined by (0.18.0). In every answer of GET /connection, and of PUT"}
         names_here: {type: boolean, description: "Names are saved on this computer, apart from the clinic's (GET /connection)"}
+        names_open_with: {type: string, enum: [password, earlier_pin], description: "With names_here: what opens them; the PIN for a vault of 1.7.1 or earlier (0.19.0)"}
         lost: {type: boolean, description: "It was joined to a server and what it kept of it cannot be read: connect again, or leave"}
     SharedFile:
       type: object
@@ -351,11 +366,12 @@ components:
           type: string
           description: "Stable error code, safe to log"
           x-vault-codes: [vault_not_set_up, vault_exists, vault_locked, wrong_pin, pin_locked,
+                          wrong_password, password_locked, password_needed, invalid_password, no_pin,
                           recovery_failed, recovery_locked, invalid_pin, invalid_retention, invalid_token,
-                          recovery_needed, vault_other_version, key_store_unavailable]
+                          recovery_needed, vault_other_version, vault_damaged, key_store_unavailable]
         message: {type: string, description: "Plain-language text for the physician; no PHI"}
         reasons: {type: object, additionalProperties: {type: integer}}
-        retry_after_seconds: {type: integer, description: "With pin_locked or recovery_locked: how long until the next try"}
+        retry_after_seconds: {type: integer, description: "With password_locked, pin_locked or recovery_locked: how long until the next try"}
     HistoryRecord:
       type: object
       description: >
@@ -433,8 +449,7 @@ components:
 paths:
   /health:
     get:
-      summary: Engine status (no PHI)
-      security: []
+      summary: Engine status (no PHI); needs the token like every other call
       responses:
         "200":
           description: OK
@@ -476,6 +491,8 @@ paths:
       responses:
         "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "202": {description: "Accepted: checked in the background (wait=false)", content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
+        "409": {$ref: "#/components/responses/Problem"}   # too_many_files: 200 or 500 MB are open, or 50 wait for their check
+        "413": {$ref: "#/components/responses/Problem"}   # file_too_large, text_too_long
         "415": {description: Unsupported file type, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "423": {description: "The vault is not set up or not unlocked, so no codes can be issued (vault_not_set_up, vault_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /jobs/{job_id}:
@@ -538,6 +555,7 @@ paths:
                 page: {type: integer, minimum: 1}
                 box: {$ref: "#/components/schemas/Box"}
       responses:
+        "409": {$ref: "#/components/responses/Problem"}   # wrong_state: not open for review, as after approval
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "422": {$ref: "#/components/responses/Problem"}   # invalid_area
@@ -548,6 +566,7 @@ paths:
     delete:
       summary: Uncover an area the reviewer covered
       responses:
+        "409": {$ref: "#/components/responses/Problem"}   # wrong_state: not open for review, as after approval
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "404": {$ref: "#/components/responses/Problem"}   # area_not_found
@@ -585,7 +604,7 @@ paths:
                     Contract 0.12.0 (D-53): with remove or keep, also remember the decision for later files (kept in
                     the vault); keep is refused with cannot_remember unless the item is an ordinary word
       responses:
-        "409": {$ref: "#/components/responses/Problem"}   # cannot_remember (0.12.0): nothing was decided
+        "409": {$ref: "#/components/responses/Problem"}   # cannot_remember (0.12.0), not_a_review_item, wrong_state: nothing was decided
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
   /jobs/{job_id}/findings:
@@ -613,6 +632,7 @@ paths:
                   default: false
                   description: "Also mark every other place in the file where the same words appear (contract 0.3.0)"
       responses:
+        "409": {$ref: "#/components/responses/Problem"}   # wrong_state: not open for review, as after approval
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
   /jobs/{job_id}/edits:
@@ -637,6 +657,7 @@ paths:
                 end: {type: integer, minimum: 1}
                 text: {type: string, maxLength: 2000}
       responses:
+        "409": {$ref: "#/components/responses/Problem"}   # wrong_state: not open for review, as after approval
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "422": {$ref: "#/components/responses/Problem"}   # wording_has_identifier (reasons: {category: 1}), edit_cuts_item, invalid_selection
@@ -664,6 +685,7 @@ paths:
                 column: {type: integer, minimum: 0}
                 action: {type: string, enum: [age_band, decade, drop]}
       responses:
+        "409": {$ref: "#/components/responses/Problem"}   # wrong_state: not open for review, as after approval
         "423": {$ref: "#/components/responses/Problem"}
         "200": {description: Updated job, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
         "422": {$ref: "#/components/responses/Problem"}   # invalid_request, column_not_found
@@ -683,7 +705,7 @@ paths:
       responses:
         "423": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, vault_locked: Lock closes every open file (SEC-6)
         "200": {description: Approved, content: {application/json: {schema: {$ref: "#/components/schemas/Job"}}}}
-        "409": {description: "Not approvable; changed_meanwhile (0.15.0): a decision was made while the download was checked, and nothing was approved", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "409": {description: "Not approvable (not_ready, attestation_required, download_check; wrong_state for a file that is approved already); changed_meanwhile (0.15.0): a decision was made while the download was checked, and nothing was approved", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
     delete:
       summary: Take the approval back (R4.5; contract 0.14.0, D-56)
       description: >
@@ -727,8 +749,9 @@ paths:
           description: >
             Re-scan found an identifier (code export_blocked). Text the reviewer kept is not a finding (D-25). No bytes are returned. The job, whether
             APPROVED or already EXPORTED, returns to NEEDS_REVIEW with gate REVIEW and gate_reasons
-            {export_rescan: n}; it can be approved again only after the reviewer removes, keeps or
-            adds an item and the gate is PASS. Or the review changed meanwhile (code changed_meanwhile, 0.15.0):
+            {export_rescan: n}, and its approval no longer stands. Where items are highlighted to check, they are
+            decided first; where nothing is left to decide, approving again with the attestation is enough, and the
+            next download is checked again as it is written. Or the review changed meanwhile (code changed_meanwhile, 0.15.0):
             no bytes, and the job stays as it is.
           content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}
         "422": {description: Format or header not available for this file, content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
@@ -780,7 +803,7 @@ paths:
                   restored: {type: integer}
                   unknown_tokens: {type: array, items: {type: string}}
         "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
-        "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "423": {description: "Vault not unlocked, or closed after five wrong PINs (vault_locked, password_needed)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "413": {description: "text_too_long (contract 0.10.0): more than 1,000,000 characters, or a JSON body over 8 MiB (any JSON route)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /restore/file:
     post:
@@ -810,12 +833,21 @@ paths:
             X-Restored-Count: {schema: {type: integer}, description: "Codes replaced"}
             X-Unknown-Count: {schema: {type: integer}, description: "Codes not on this computer, left as they are"}
           content:
-            application/octet-stream: {schema: {type: string, format: binary}}
+            text/plain: {schema: {type: string, format: binary}}
+            text/markdown: {schema: {type: string, format: binary}}
+            text/csv: {schema: {type: string, format: binary}}
+            application/json: {schema: {type: string, format: binary}}
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document: {schema: {type: string, format: binary}}
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {schema: {type: string, format: binary}}
+            application/pdf: {schema: {type: string, format: binary}}
+            image/png: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/tiff: {schema: {type: string, format: binary}}
         "403": {description: "Not permitted (wrong_pin, or no Re-identifier role)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "413": {description: File too large (file_too_large), content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "415": {description: Not a type that can be restored (restore_type), content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
         "422": {description: "File could not be read (restore_unreadable), or a PDF or picture without text recognition (needs_ocr)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
-        "423": {description: "Vault not unlocked, or PIN locked after five wrong attempts (vault_locked, pin_locked)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
+        "423": {description: "Vault not unlocked, or closed after five wrong PINs (vault_locked, password_needed)", content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}}
   /vault:
     get:
       summary: Vault status (R7.3); no PHI
@@ -831,8 +863,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [pin, retention_days]
+              required: [password, pin, retention_days]
               properties:
+                password: {$ref: "#/components/schemas/Password"}
                 pin: {$ref: "#/components/schemas/Pin"}
                 retention_days: {$ref: "#/components/schemas/RetentionDays"}
       responses:
@@ -847,11 +880,51 @@ paths:
                   recovery_passphrase: {type: string}
                   vault: {$ref: "#/components/schemas/VaultStatus"}
         "409": {$ref: "#/components/responses/Problem"}   # vault_exists
-        "422": {$ref: "#/components/responses/Problem"}   # invalid_pin, invalid_retention
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_password, invalid_pin, invalid_retention
         "503": {$ref: "#/components/responses/Problem"}   # key_store_unavailable (0.11.0)
+  /vault/sign-in:
+    post:
+      summary: "Contract 0.19.0 (F-08): enter the password to open the vault (R7.3); also runs the retention purge if one is due"
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_password
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up, recovery_needed, vault_other_version, vault_damaged
+        "423": {$ref: "#/components/responses/Problem"}   # password_locked, with retry_after_seconds
+        "503": {$ref: "#/components/responses/Problem"}   # key_store_unavailable
+  /vault/password:
+    post:
+      summary: "Contract 0.19.0: change the password; without the one from before, choose the first one of a vault of 1.7.1 or earlier"
+      x-contains-secret: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_password]
+              properties:
+                password: {type: string, description: "The one from before"}
+                new_password: {$ref: "#/components/schemas/Password"}
+      responses:
+        "200": {$ref: "#/components/responses/VaultStatus"}
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_password
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_password
+        "423": {$ref: "#/components/responses/Problem"}   # vault_locked; password_locked
+        "503": {$ref: "#/components/responses/Problem"}   # key_store_unavailable
   /vault/unlock:
     post:
-      summary: Enter the PIN to open the vault (R7.3); also runs the retention purge if one is due
+      summary: Open the vault again with the PIN after a lock (R7.3); with a vault of 1.7.1 or earlier, the step before a password is chosen
       x-contains-secret: true
       requestBody:
         required: true
@@ -865,8 +938,8 @@ paths:
       responses:
         "200": {$ref: "#/components/responses/VaultStatus"}
         "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
-        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up; recovery_needed, vault_other_version (0.11.0)
-        "423": {$ref: "#/components/responses/Problem"}   # pin_locked, with retry_after_seconds
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up; recovery_needed, vault_other_version (0.11.0); vault_damaged
+        "423": {$ref: "#/components/responses/Problem"}   # password_needed; pin_locked, with retry_after_seconds
         "503": {$ref: "#/components/responses/Problem"}   # key_store_unavailable (0.11.0)
   /vault/lock:
     post:
@@ -875,7 +948,7 @@ paths:
         "200": {$ref: "#/components/responses/VaultStatus"}
   /vault/pin:
     post:
-      summary: Change the PIN
+      summary: Change the PIN. The password is asked for, so that a forgotten PIN can be replaced (0.19.0)
       x-contains-secret: true
       requestBody:
         required: true
@@ -883,20 +956,20 @@ paths:
           application/json:
             schema:
               type: object
-              required: [current_pin, new_pin]
+              required: [password, new_pin]
               properties:
-                current_pin: {type: string}
+                password: {type: string}
                 new_pin: {$ref: "#/components/schemas/Pin"}
       responses:
         "200": {$ref: "#/components/responses/VaultStatus"}
-        "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
-        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up; recovery_needed (0.11.0)
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_password
+        "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up
         "422": {$ref: "#/components/responses/Problem"}   # invalid_pin
-        "423": {$ref: "#/components/responses/Problem"}   # pin_locked
+        "423": {$ref: "#/components/responses/Problem"}   # vault_locked; password_locked
         "503": {$ref: "#/components/responses/Problem"}   # key_store_unavailable (0.11.0)
   /vault/recover:
     post:
-      summary: Regain access with the recovery passphrase and set a new PIN (R7.5)
+      summary: Regain access with the recovery passphrase and set a new password and PIN (R7.5)
       x-contains-secret: true
       requestBody:
         required: true
@@ -904,15 +977,16 @@ paths:
           application/json:
             schema:
               type: object
-              required: [recovery_passphrase, new_pin]
+              required: [recovery_passphrase, new_password, new_pin]
               properties:
                 recovery_passphrase: {type: string}
+                new_password: {$ref: "#/components/schemas/Password"}
                 new_pin: {$ref: "#/components/schemas/Pin"}
       responses:
         "200": {$ref: "#/components/responses/VaultStatus"}
         "403": {$ref: "#/components/responses/Problem"}   # recovery_failed
-        "409": {$ref: "#/components/responses/Problem"}   # vault_other_version (0.11.0)
-        "422": {$ref: "#/components/responses/Problem"}   # invalid_pin
+        "409": {$ref: "#/components/responses/Problem"}   # vault_other_version (0.11.0); vault_damaged
+        "422": {$ref: "#/components/responses/Problem"}   # invalid_password, invalid_pin
         "423": {$ref: "#/components/responses/Problem"}   # recovery_locked, with retry_after_seconds (0.6.0)
         "503": {$ref: "#/components/responses/Problem"}   # key_store_unavailable (0.11.0)
   /vault/retention:
@@ -959,7 +1033,7 @@ paths:
                   decisions: {type: integer}
         "403": {$ref: "#/components/responses/Problem"}   # wrong_pin
         "422": {$ref: "#/components/responses/Problem"}   # invalid_token
-        "423": {$ref: "#/components/responses/Problem"}   # vault_locked, pin_locked
+        "423": {$ref: "#/components/responses/Problem"}   # vault_locked; password_needed after five wrong PINs
   /wordlists:
     get:
       summary: "Contract 0.9.0 (D-47): the clinic's word lists, from the vault"
@@ -1045,6 +1119,7 @@ paths:
                 notes: {type: integer, minimum: 4, maximum: 40}
                 seed: {type: integer, minimum: 1, maximum: 999999}
       responses:
+        "501": {$ref: "#/components/responses/Problem"}   # testlab_not_available
         "202": {description: Started, content: {application/json: {schema: {$ref: "#/components/schemas/TestLabRun"}}}}
         "409": {$ref: "#/components/responses/Problem"}   # testlab_busy
         "422": {$ref: "#/components/responses/Problem"}   # invalid_request
@@ -1063,6 +1138,7 @@ paths:
           application/json:
             schema: {type: object, properties: {corpus: {type: string, enum: [original, holdout]}}}
       responses:
+        "413": {$ref: "#/components/responses/Problem"}   # text_too_long: a body over 8 MiB
         "200": {description: OK, content: {application/json: {schema: {type: object, required: [text], properties: {text: {type: string}}}}}}
   # Contract 0.16.0 (D-62): where the app works, and the clinic's server.
   /session:
@@ -1158,14 +1234,14 @@ paths:
       x-contains-secret: true
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, required: [pin], properties: {pin: {type: string}}}}}
+        content: {application/json: {schema: {type: object, required: [password], properties: {password: {type: string, description: "This computer's password; the PIN while names_open_with is earlier_pin"}}}}}
       responses:
         "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/NamesBrought"}}}}
         "401": {$ref: "#/components/responses/Problem"}   # signed_out
-        "403": {$ref: "#/components/responses/Problem"}   # wrong_pin,not_allowed
+        "403": {$ref: "#/components/responses/Problem"}   # wrong_password,wrong_pin,not_allowed
         "404": {$ref: "#/components/responses/Problem"}   # not_found
         "409": {$ref: "#/components/responses/Problem"}   # vault_not_set_up,recovery_needed
-        "423": {$ref: "#/components/responses/Problem"}   # pin_locked
+        "423": {$ref: "#/components/responses/Problem"}   # password_locked,pin_locked
         "503": {$ref: "#/components/responses/Problem"}   # clinic_unreachable
   /connection/server:
     get:

@@ -133,9 +133,10 @@ class _Door(BaseHTTPMiddleware):
     """Finds the session, turns every failure into a plain answer and writes the audit event of the call."""
 
     async def dispatch(self, request: Request, call_next) -> Response:
-        server, path = _server(request), request.url.path
+        server = _server(request)
         request.state.audit, request.state.session = {}, None
-        known = request.url.hostname in server.identity.hosts
+        path = request.scope["path"]
+        known = (local.host_named(request) or "").lower() in server.identity.hosts       # never the server's own (F-32)
         if known and request.method in ("GET", "HEAD") and not path.startswith("/v1") and path != AUTHORITY_PATH:
             response = await call_next(request)                 # the screen's own files: no patient data
             response.headers.update(local._HEADERS)
@@ -165,7 +166,10 @@ class _Door(BaseHTTPMiddleware):
             if name in fields and not shape.fullmatch(fields[name]):
                 del fields[name]
         who = fields.pop("who", None) or (session.account_id if session is not None else "unknown")
-        audit.event(event, outcome=outcome, user_id=who, request_id=audit.new_id(), **fields)
+        # Anyone on the network can be turned away: those are counted, so that they cannot fill the log (F-31).
+        nobody = session is None and fields.get("reason") in audit.NOT_LET_IN
+        write = request.app.state.refusals.event if nobody else audit.event
+        write(event, outcome=outcome, user_id=who, request_id=audit.new_id(), **fields)
 
 
 def _cookie(response: Response, value: str) -> None:
@@ -463,7 +467,7 @@ def _routes() -> list[Route]:
     return [Route(r.path, guarded(r.endpoint), methods=sorted(r.methods - {"HEAD"})) for r in [*own, *local.work_routes()]]
 
 
-async def _look_after(server: ClinicServer) -> None:
+async def _look_after(server: ClinicServer, refusals: audit.Refusals | None = None) -> None:
     """Ends sign-ins nobody uses (SEC-7) and does the day's upkeep."""
     async def attempt(work, *args):
         try:
@@ -473,6 +477,8 @@ async def _look_after(server: ClinicServer) -> None:
 
     waited = UPKEEP_SECONDS
     while True:
+        if refusals is not None:
+            refusals.settle()
         for account_id in await attempt(server.sessions.close_idle) or ():
             audit.event("sign_out", outcome="ok", reason="idle", user_id=account_id, request_id=audit.new_id())
         if waited >= UPKEEP_SECONDS:
@@ -486,11 +492,12 @@ async def _look_after(server: ClinicServer) -> None:
 
 @contextlib.asynccontextmanager
 async def _lifespan(app: Starlette):
-    watcher = asyncio.create_task(_look_after(app.state.server))
+    watcher = asyncio.create_task(_look_after(app.state.server, app.state.refusals))
     try:
         yield
     finally:
         watcher.cancel()
+        app.state.refusals.settle(closing=True)
 
 
 def create_clinic_app(server: ClinicServer, ui_dir: Path | None, max_upload_bytes: int = local.MAX_UPLOAD_BYTES) -> Starlette:
@@ -512,4 +519,5 @@ def create_clinic_app(server: ClinicServer, ui_dir: Path | None, max_upload_byte
     app = Starlette(routes=routes, middleware=[Middleware(_Door)], lifespan=_lifespan,
                     exception_handlers={Problem: local._on_problem, HTTPException: local._on_http_error})
     app.state.server, app.state.max_upload_bytes = server, max_upload_bytes
+    app.state.refusals = audit.Refusals(user_id="unknown")
     return app

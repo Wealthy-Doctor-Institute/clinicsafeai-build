@@ -7,7 +7,7 @@ tests, and approval from every workstream owner (see contracts/README.md).
 Spec references: docs/design/PHASE1_SPEC.md sections 6 (data model), 8 (report), 10 (API).
 """
 
-CONTRACT_VERSION = "0.18.0"
+CONTRACT_VERSION = "0.19.0"
 
 from .clinic import ACCOUNT_ID, LOGIN, ROLES, SHARED_ID  # noqa: E402
 from .document import (  # noqa: E402

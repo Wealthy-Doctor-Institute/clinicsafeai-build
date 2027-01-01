@@ -46,6 +46,8 @@ export interface Connection {
   here?: boolean;
   /** Names are saved on this computer, apart from the clinic's. */
   names_here?: boolean;
+  /** What opens them: this computer's password, or the PIN of a version before there was one. */
+  names_open_with?: "password" | "earlier_pin";
 }
 
 export interface SharedFile {

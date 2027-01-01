@@ -4,7 +4,7 @@ An earlier version kept the vault key and the PIN in three Keychain entries. Thi
 once into an entry of its own. On a tester's Mac that reading was refused, one wrong recovery
 passphrase followed, and from then on every PIN was answered with "not set up on this computer yet".
 This script takes a real login Keychain through the same steps and checks that the PIN opens the
-vault, that two running copies of the app do not undo each other's writes, and that the recovery
+vault once more and a password is chosen (F-08), that two running copies of the app do not undo each other's writes, and that the recovery
 passphrase opens a vault whose key is not on the computer at all.
 
 It runs on a macOS build machine (desktop and installer workflows) with /usr/bin/security and the
@@ -33,9 +33,10 @@ SERVICE = "ClinicSafeAI-check"
 SLOTS = ("vault-store-1", "vault-store-2")
 OLDER = ("vault-key", "pin-hash", "pin-attempts")
 PIN, NEW_PIN = "738291", "246813"
+PASSWORD, NEW_PASSWORD = "blue kettle seven", "green lamp twelve"
 NAME = "Maria Gonzalez"                       # invented
 WRONG_PASSPHRASE = "AAAA-" * 7 + "AAAA"
-SECONDS = 240                                 # a Keychain call that waits for a window never returns
+SECONDS = 480                                 # a Keychain call that waits for a window never returns
 
 
 class Refused:
@@ -104,10 +105,14 @@ def open_again(root: Path, path: Path, pin: str, token: str) -> str:
     return (out.stdout.strip().splitlines() or [f"no answer, exit code {out.returncode}"])[-1]
 
 
-def opened(root: Path, path: str, pin: str, token: str) -> int:
+def opened(root: Path, path: str, secret: str, token: str) -> int:
+    """With the password, or with the PIN of an earlier version, after which a password is chosen (F-08)."""
     keys, desktop_vault, vault_error = load(root)
     vault = desktop_vault(Path(path), keys.MacKeychainStore())
-    result = answer(vault_error, vault.unlock, pin)
+    way = getattr(vault, "unlock_with", lambda: "pin")()
+    result = answer(vault_error, vault.sign_in if way == "password" else vault.unlock, secret)
+    if result == "ok" and hasattr(vault, "choose_password_next") and vault.choose_password_next():
+        vault.choose_password(PASSWORD)
     if result == "ok":
         result = "opened" if vault.restore(token)[0] == NAME else "opened, but the name did not come back"
         vault.lock()
@@ -133,10 +138,15 @@ def run(root: Path, earlier: bool) -> int:
 
         # 1. An earlier version sets the vault up: the key and the PIN go into three Keychain entries.
         older = keys.KeyringKeyStore()
-        vault = desktop_vault(path, older)
-        passphrase = vault.setup(PIN, 30)
-        token = vault.token_for("PATIENT", NAME, "check")
-        vault.lock()
+        if earlier:
+            vault = desktop_vault(path, older)
+            passphrase = vault.setup(PIN, 30)
+            token = vault.token_for("PATIENT", NAME, "check")
+            vault.lock()
+        else:
+            from tests.support.vaults import vault_of_1_7_1
+
+            _, passphrase, (token,) = vault_of_1_7_1(path, older, PIN, 30, [NAME])
         check("an earlier version's Keychain entries hold the key and the PIN",
               all(older.get(name) for name in ("vault-key", "pin-hash")) and held() == [])
 
@@ -145,7 +155,8 @@ def run(root: Path, earlier: bool) -> int:
         result = answer(vault_error, first.unlock, PIN)
         check(f"entries refused: the PIN cannot open the saved names ({result})",
               result == ("vault_not_set_up" if earlier else "recovery_needed"))
-        result = answer(vault_error, first.recover, WRONG_PASSPHRASE, NEW_PIN)
+        new = (NEW_PIN,) if earlier else (NEW_PASSWORD, NEW_PIN)
+        result = answer(vault_error, first.recover, WRONG_PASSPHRASE, *new)
         check(f"a wrong recovery passphrase is refused and counted ({result})", result == "recovery_failed")
         check(f"this version's Keychain entry now holds the count and no key {held()}", held() == ["recovery-attempts"])
 
@@ -157,18 +168,22 @@ def run(root: Path, earlier: bool) -> int:
             clean(keys)
             return check.failed
         check(f"opened again: the PIN opens the saved names ({result})", result == "opened")
-        check(f"the key and the PIN are in this version's entry {held()}", {"vault-key", "pin-hash"} <= set(held()))
-        result = open_again(root, path, "000000", token)
-        check(f"a wrong PIN is still refused ({result})", result == "wrong_pin")
+        check(f"this version's entry holds the way in with a password, and no key {held()}", held() == ["sign-in"])
+        left = [name for name in OLDER[:2] if security("find-generic-password", "-s", SERVICE, "-a", name).returncode == 0]
+        print("note    the earlier version's entries " + (f"are still here, the Mac did not let them go: {left}" if left else "are gone"))
+        result = open_again(root, path, PIN, token)
+        check(f"the PIN alone does not open the app any more ({result})", result == "wrong_password")
+        result = open_again(root, path, PASSWORD, token)
+        check(f"opened again with the password ({result})", result == "opened")
 
         # 4. Two copies of the app running: neither undoes what the other wrote.
         one, two = keys.MacKeychainStore(), keys.MacKeychainStore()
-        one.get("vault-key")
-        two.get("vault-key")
+        one.get("sign-in")
+        two.get("sign-in")
         two.set("check-two", "2")
         one.set("check-one", "1")
         check(f"two running copies keep each other's entries {held()}",
-              {"vault-key", "pin-hash", "check-one", "check-two"} <= set(held()))
+              {"sign-in", "check-one", "check-two"} <= set(held()))
 
         # 5. The key is not on this computer at all (a new Mac, a Keychain that was reset).
         clean(keys)
@@ -176,18 +191,21 @@ def run(root: Path, earlier: bool) -> int:
         check("no key on this computer: the lock screen is told to offer the passphrase", gone.recovery_needed() is True)
         result = answer(vault_error, gone.unlock, PIN)
         check(f"the PIN is answered with the way on, not with 'not set up' ({result})", result == "recovery_needed")
-        result = answer(vault_error, gone.recover, passphrase, NEW_PIN)
-        check(f"the recovery passphrase opens the saved names and sets a new PIN ({result})", result == "ok")
+        result = answer(vault_error, gone.recover, passphrase, NEW_PASSWORD, NEW_PIN)
+        check(f"the recovery passphrase opens the saved names and sets a new password ({result})", result == "ok")
         gone.lock()
-        result = open_again(root, path, NEW_PIN, token)
-        check(f"opened again: the new PIN opens them ({result})", result == "opened")
+        result = answer(vault_error, gone.unlock, NEW_PIN)
+        check(f"after a lock the new PIN opens them ({result})", result == "ok")
+        gone.close()
+        result = open_again(root, path, NEW_PASSWORD, token)
+        check(f"opened again: the new password opens them ({result})", result == "opened")
 
         # 6. A fresh set-up beside the leftovers of a vault whose file is gone.
         path.unlink()
         fresh = desktop_vault(path, keys.MacKeychainStore())
-        result = answer(vault_error, fresh.setup, PIN, 30)
+        result = answer(vault_error, fresh.setup, PASSWORD, PIN, 30)
         check(f"set-up starts again once the vault file is deleted ({result})", result == "ok")
-        fresh.lock()
+        fresh.close()
     clean(keys)
     check("nothing of this check is left in the Keychain", held() == [])
     return check.failed

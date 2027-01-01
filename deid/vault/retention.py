@@ -1,5 +1,5 @@
-"""Daily retention job (R7.4). The engine service calls `purge_if_due` at start and then once a
-day; it deletes originals older than the clinic's retention period and tokens not used within it."""
+"""Daily retention job (R7.4). `purge_if_due` is called when the vault is opened and, while it stays
+open, by the watch that also locks an idle app (`app/engine/main.py`); it deletes originals older than the clinic's retention period and tokens not used within it."""
 
 from __future__ import annotations
 

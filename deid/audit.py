@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -34,7 +35,7 @@ _ALLOWED_FIELDS = {
     "residual_findings", "detect_ms", "total_ms", "error_type", "fingerprints", "app_version",
     "idle_minutes", "env", "gate", "gate_reasons", "review_items", "verify_engines", "approved", "passed_gate",
     "needs_review",
-    "acknowledged", "file_type", "engine_version", "models", "account", "shared_id",
+    "acknowledged", "file_type", "engine_version", "models", "account", "shared_id", "refused",
 }
 # "approved" records a reviewer's attestation (the desktop's approve call) and nothing else; a
 # count of files that passed the automated checks is "passed_gate".
@@ -119,6 +120,14 @@ class _AuditFile(RotatingFileHandler):
 
     _thread = threading.local()
 
+    def _open(self):
+        """Every file of the log is its owner's alone from the moment it exists, also the one a rotation starts."""
+        stream = open(self.baseFilename, self.mode, encoding=self.encoding, errors=self.errors,
+                      opener=lambda path, flags: os.open(path, flags, 0o600))
+        if os.name == "posix":
+            os.fchmod(stream.fileno(), 0o600)           # a file an earlier version left open to others
+        return stream
+
     def emit(self, record) -> None:
         self._thread.lost = False
         super().emit(record)
@@ -145,7 +154,8 @@ def keep_in_file(path: Path) -> Path:
     handler.setFormatter(logging.Formatter("%(message)s"))
     _logger.addHandler(handler)
     if os.name == "posix":
-        os.chmod(path, 0o600)
+        for older in path.parent.glob(f"{path.name}.*"):
+            os.chmod(older, 0o600)
     return path
 
 
@@ -156,6 +166,9 @@ def new_id() -> str:
 def _check_values(fields: dict) -> None:
     if fields.get("file_type") is not None and fields["file_type"] not in _FILE_TYPES:
         raise ValueError(f"file_type must be one of {sorted(_FILE_TYPES)}")
+    refused = fields.get("refused")
+    if refused is not None and not (type(refused) is int and refused >= 0):
+        raise ValueError("refused must be a count")
     for name, shape in (("account", ACCOUNT_ID), ("shared_id", SHARED_ID)):
         if fields.get(name) is not None and not (isinstance(fields[name], str) and shape.fullmatch(fields[name])):
             raise ValueError(f"{name} must be a random id")
@@ -185,6 +198,48 @@ def event(name: str, **fields) -> dict:
     rec.update({k: v for k, v in fields.items() if v is not None})
     _logger.info(json.dumps(rec, separators=(",", ":"), sort_keys=True))
     return rec
+
+
+# What a caller who was never let in is refused with: they must not be able to fill the log.
+NOT_LET_IN = frozenset({"unauthorized", "bad_host", "signed_out"})
+
+
+class Refusals:
+    """
+    The events about callers who were not let in (F-31). The first few of each minute are written, then one line
+    with the number of the others, so that no program without the way in can push real events out of the log.
+    """
+
+    def __init__(self, user_id: str = "local", per_minute: int = 10, clock=time.monotonic) -> None:
+        """
+        Args:
+            user_id (str): Named in the line that counts the rest.
+            per_minute (int): How many are written each minute.
+            clock (Callable): Seconds, for tests.
+        """
+        self.user_id, self.per_minute, self.clock = user_id, per_minute, clock
+        self._since, self._seen = 0.0, 0
+        self._lock = threading.Lock()
+
+    def event(self, name: str, **fields) -> None:
+        """Writes the event, or only counts it when this minute has had its share."""
+        self.settle()
+        with self._lock:
+            if not self._seen:
+                self._since = self.clock()
+            self._seen += 1
+            if self._seen > self.per_minute:
+                return
+        event(name, **fields)
+
+    def settle(self, closing: bool = False) -> None:
+        """Ends a minute that is over, or with `closing` the current one, and says how many were not written."""
+        with self._lock:
+            if not self._seen or (not closing and self.clock() - self._since < 60):
+                return
+            rest, self._seen = self._seen - self.per_minute, 0
+        if rest > 0:
+            event("access_denied", outcome="denied", refused=rest, user_id=self.user_id, request_id=new_id())
 
 
 def from_result(audit: dict, include_fingerprints: bool) -> dict:

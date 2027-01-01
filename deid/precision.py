@@ -368,13 +368,13 @@ def clinical_ranges(text: str) -> list[tuple[int, int]]:
     out += _scores(text, certain=True)                 # "Berg 48/56", never "Berg 3/12 48/56"
     out += eponym_ranges(text)                         # "Hickman line", "Calot's triangle", "Neer positive"
     out += [m.span() for _, m in _CLINICAL_RULES.matches(text)]
-    return _outside_dates(text, out)
+    return Ranges(_outside_dates(text, out))
 
 
 def doubtful_ranges(text: str) -> list[tuple[int, int]]:
     """Character ranges that read like clinical text and may hold a name all the same: what a model finds in
     one is asked about ("Addison noted", "Henderson's ulcer", "Hartmann seen")."""
-    return [(a, b) for a, b, proven in _named_after(text) if not proven] + doubtful_eponyms(text) + _scores(text, certain=False)
+    return Ranges([(a, b) for a, b, proven in _named_after(text) if not proven] + doubtful_eponyms(text) + _scores(text, certain=False))
 
 
 def _named_after(text: str) -> list[tuple[int, int, bool]]:
@@ -438,6 +438,23 @@ def _outside_dates(text: str, out: list[tuple[int, int]]) -> list[tuple[int, int
     return [r for r in out if free(*r)] if dates else out
 
 
+class Ranges(list):
+    """Ranges of one text that are not changed once made: `inside` joins them once and not at every question."""
+
+    joined: tuple[list[tuple[int, int]], list[int]] | None = None
+
+
+def _joined(ranges: list[tuple[int, int]]) -> tuple[list[tuple[int, int]], list[int]]:
+    """The joined ranges in order and their ends."""
+    known = getattr(ranges, "joined", None)
+    if known is None:
+        merged = _merged(ranges)
+        known = merged, [e for _, e in merged]
+        if isinstance(ranges, Ranges):
+            ranges.joined = known
+    return known
+
+
 def _merged(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
     out: list[list[int]] = []
     for s, e in sorted(ranges):
@@ -454,12 +471,17 @@ _LEFTOVER = re.compile(r"(?i)^(?:[\s,;.:/()&+-]|\b(?:and|or|of|at|to|ms|x)\b|\b\
 def inside(ranges: list[tuple[int, int]], start: int, end: int, text: str | None = None) -> bool:
     """True when [start, end) lies in clinical text: wholly inside the joined ranges, or, given the
     text, outside them only by joining words and small numbers ("Apgar 8 and 9")."""
-    merged = _merged(ranges)
-    if any(s <= start and end <= e for s, e in merged):
+    merged, ends = _joined(ranges)
+    at = bisect_right(ends, start)                 # the first that ends behind the start
+    near: list[tuple[int, int]] = []
+    while at < len(merged) and merged[at][0] < end:
+        near.append(merged[at])
+        at += 1
+    if any(s <= start and end <= e for s, e in near):
         return True
-    if text is None or not any(s < end and start < e for s, e in merged):
+    if text is None or not near:
         return False
-    rest = "".join(" " if any(s <= i < e for s, e in merged) else text[i] for i in range(start, end))
+    rest = "".join(" " if any(s <= i < e for s, e in near) else text[i] for i in range(start, end))
     return bool(_LEFTOVER.match(rest))
 
 

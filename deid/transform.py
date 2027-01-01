@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING
 
 from contracts import TOKENIZED_CATEGORIES
 
+from .ages import over_89
 from .taxonomy import RESTRICTED_ZIP3, SAFE_HARBOR_PERMITTED
 
 if TYPE_CHECKING:
@@ -144,10 +145,9 @@ class Transformer:
 
     # -- ages ------------------------------------------------------------------
     def _age(self, value: str) -> Replacement:
-        n = _first_int(value)
-        if n is not None and n <= 89:
+        if not over_89(value):
             return Replacement(0, 0, "AGE", value, "keep")
-        if n is None and self.mode != "surrogate":
+        if not re.search(r"\d", value) and self.mode != "surrogate":
             return Replacement(0, 0, "AGE", "[AGE]", "tag")
         return Replacement(0, 0, "AGE", "90+", "generalize")
 
@@ -213,11 +213,6 @@ class Transformer:
 
 def _norm(v: str) -> str:
     return re.sub(r"[\W_]+", " ", v).strip().lower()
-
-
-def _first_int(v: str) -> int | None:
-    m = re.search(r"\d{1,3}", v)
-    return int(m.group(0)) if m else None
 
 
 def _match_id_shape(original: str, rng: random.Random) -> str:

@@ -13,9 +13,15 @@ Rules that keep it safe:
 - an initial, a generation or a middle name that two names do not share keeps them apart, and two
   names that each fill a cell of a table are two people (D-70): two codes for one person is a
   nuisance, one code for two people is a wrong name in a chart;
+- what stands around a name decides before its spelling does (F-07, `deid/people.py`): a name after
+  "her husband" is never the patient, two names with a record number of their own are two people, and
+  a misspelling is only ever read as the one patient the file is about;
+- a person known by one word ("her husband Chris", "Dr. Hale") is followed through the file like a
+  full name (F-14);
 - a doctor's name is never linked to a patient's or a relative's name, and the reverse;
-- a part that is also a common English word ("May", "Will", "Faith") becomes a review item,
-  never an automatic replacement;
+- a part that is also a common English word ("May", "Will", "Brown") is replaced where the text speaks of
+  a person, left as written only where it proves another meaning (deid/word_senses.py), and asked about
+  everywhere else (F-02);
 - only mentions that start with a capital letter are propagated.
 
 Nothing here derives a token from a value: linking only chooses which value the vault looks up
@@ -27,14 +33,18 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
-from .context import person_context, word_use
+from .context import person_context
+from .spans import Covered
+from .word_senses import another_meaning, said_of_a_person
 
 NAME_TYPES = ("PATIENT", "DOCTOR", "PERSON")
 _PRIORITY = {"PATIENT": 3, "DOCTOR": 2, "PERSON": 1}
+# How a name is looked up where the text says who it is, in place of its type (`people.mention_of`).
+RELATIVE, LABELLED = "RELATIVE", "LABELLED"
 
 _TITLES = {"mr", "mrs", "ms", "miss", "mx", "dr", "prof", "sir", "madam", "mister", "doctor",
            # forms of address in Spanish, French, German and Italian
@@ -50,8 +60,8 @@ _GENERATION_NAME = {"junior": "jr", "senior": "sr"}
 _DOTTED_DEGREE = re.compile(r"(?i)(?<=[^\W\d_]{2})(\.?[\s,]+)(?:ph\.\s?d|pharm\.\s?d|m\.\s?d|d\.\s?o|r\.\s?n|n\.\s?p|p\.\s?a|"
                             r"m\.\s?p\.\s?h|d\.\s?p\.\s?m|d\.\s?d\.\s?s|d\.\s?n\.\s?p)\.?(?=\s*(?:,|$))")
 
-# Name parts that are also ordinary words in clinical English. A capitalized mention of one of
-# these may start a sentence ("May we call...", "Will follow up"), so it is only ever reviewed.
+# Name parts that are also ordinary words in clinical English: a capitalized mention of one of these may
+# start a sentence ("May we call...", "Will follow up"), so what stands around it decides.
 COMMON_WORDS = {
     "may", "june", "april", "august", "will", "bill", "mark", "grant", "rose", "hope", "faith",
     "joy", "grace", "dawn", "summer", "winter", "autumn", "april", "art", "gene", "guy", "ray",
@@ -253,7 +263,7 @@ def _compatible(mention: str, owner: str) -> bool:
     if mention == "DOCTOR":
         return owner == "DOCTOR"
     if owner == "DOCTOR":
-        return mention == "PERSON"
+        return mention in ("PERSON", RELATIVE)
     return True
 
 
@@ -271,9 +281,13 @@ _CLINICAL_INITIALS = frozenset({
 })
 _INITIALS = re.compile(r"(?:[A-Z]\.){2,4}|[A-Z]{2,4}")
 _INITIALS_CUE = re.compile(r"(?i)\b(?:initial(?:l?ed|s)?|signed(?: by)?|signature)\b[^\n]{0,40}$")
+# What may stand between the cue and the nickname: marks, small words, another nickname before "or". Not a clause:
+# "EMS was called, Paul arrived" names Paul, not the patient (F-07).
+_TO_ALIAS = r"""(?:[\s:;,"'“‘(/]|\b(?:by|as|an?|the|her|his|names?|nickname|just|simply|also|either|or|and|staff|family|friends|at|home|used)\b|""" \
+            r"""(?-i:[A-Z][\w'’-]*)(?=["”’)]*[ \t]*(?:,|/|or\b|and\b)))*$"""
 _ALIAS_CUE = re.compile(
-    r"(?i)\b(?:prefers? to be called|likes? to be called|goes by|known as|also known as|a\.?k\.?a\.?|alias|"
-    r"nick-?names?(?: used by \w+)?|call(?:s|ed)? (?:her|him|them|me)|(?:is|was) called)\b[^.\n]{0,40}$")
+    r"(?i)\b(?:(?:prefers? to be called|likes? to be called|goes by|known as|a\.?k\.?a\.?|alias|nick-?names?)\b\.?" + _TO_ALIAS
+    + r"""|(?:call(?:s|ed)? (?:her|him|them|me)|(?:she|he|they|patient|pt) (?:is|was) called)[\s:"'“‘(]*$)""")
 
 
 def generation(value: str) -> str:
@@ -335,10 +349,14 @@ def _misspelt(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
     return (first == 0 or swapped) and last <= 1
 
 
-def _slip_key(base: tuple[str, ...]) -> tuple:
-    """The same for any two names `_misspelt` can call one: as many words, the same words between the
-    first and the last, and a first name of the same letters in some order."""
-    return len(base), "".join(sorted(base[0])), base[1:-1]
+def _slip_keys(base: tuple[str, ...]) -> list[tuple]:
+    """Keys two names share when `_misspelt` can call them one: as many words, the same words between the
+    first and the last, a first name of the same letters in some order, and a surname that is the same with
+    at most one letter left out of each. Without the surname every "Ann" of a long list is compared with
+    every other (F-37)."""
+    last = base[-1]
+    shared = len(base), "".join(sorted(base[0])), base[1:-1]
+    return [(*shared, short) for short in {last, *(last[:i] + last[i + 1:] for i in range(len(last)))}]
 
 
 def _alike(one: str, other: str) -> bool:
@@ -402,8 +420,36 @@ class _Spelling:
             self.ends.setdefault(words[-n:], set()).add(key)
 
 
+@dataclass(frozen=True)
+class Named:
+    """
+    One name found in a file and what the text says about it there (`deid/people.py`).
+
+    Args:
+        category (str): Its type.
+        value (str): The name as written.
+        at (tuple[int, int]): Its place in the file, in reading order.
+        listed (bool): True for a name that fills a cell of a table: two different ones are two people (D-70).
+        kin (frozenset[str]): The family words beside it ("husband"), "column" in a column of relatives, "of" after
+            "wife of".
+        own (bool): True right after a patient label.
+        alias (bool): True for a nickname of the patient ("goes by Majo").
+        title (bool): True with a title: one word is then a name.
+        numbers (frozenset[str]): The record numbers and dates of birth beside it (`people.number_beside`).
+    """
+    category: str
+    value: str
+    at: tuple[int, int] = (0, 0)
+    listed: bool = False
+    kin: frozenset[str] = frozenset()
+    own: bool = False
+    alias: bool = False
+    title: bool = False
+    numbers: frozenset[str] = frozenset()
+
+
 class NameIndex:
-    """Full names found in one document and the parts they are made of. Names are compared without
+    """The people named in one document and the parts of their names. Names are compared without
     accents and case; an initial and a generational suffix keep two people apart (`full_key`)."""
 
     def __init__(self) -> None:
@@ -418,32 +464,136 @@ class NameIndex:
         self._initials: dict[str, set[tuple[str, ...]]] = {}
         self._short: dict[str, set[tuple[str, ...]]] = {}        # given name cut after three letters or more
         self._compiled: list[tuple[str, re.Pattern]] | None = None     # made by _part_patterns()
-        self._listed: set[tuple[str, ...]] = set()               # names that fill a cell of a table
+        self._by_word: dict[str | None, list[tuple[int, str, re.Pattern]]] | None = None     # the same by first word
+        # What the text says about a name (F-07), by its key:
+        self._listed: set[tuple[str, ...]] = set()               # it fills a cell of a table
+        self._kin: dict[tuple[str, ...], set[str]] = {}          # a relative, with the family words it stands after
+        self._own: set[tuple[str, ...]] = set()                  # a patient label stands before it
+        self._numbers: dict[tuple[str, ...], set[str]] = {}      # record numbers and dates of birth beside it
+        self._since: dict[tuple[str, ...], tuple[int, int]] = {}         # where it is first named
+        self._found: dict[tuple[str, str], set[tuple[str, ...]]] = {}    # what _candidates gave (D-58)
 
-    def _same_person(self, key: tuple[str, ...], listed: bool = False) -> tuple[str, ...] | None:
+    @classmethod
+    def of(cls, names: Iterable[Named]) -> NameIndex:
+        """
+        The index of a file.
+
+        Args:
+            names (Iterable[Named]): Every name found in it, in any order.
+
+        Returns:
+            NameIndex: The full names, the fullest form of each first, then the people known by one word: a relative, or a
+                name after a label or a title, that is no mention of somebody named in full.
+        """
+        index, names = cls(), sorted(names, key=lambda n: n.at)
+        full = [(n, len(name_key(n.value))) for n in names]
+        entries = index._entries([n for n, words in full if words >= 2])
+        for key, n in entries:
+            index._note(key, n)
+        for key, n in sorted(entries, key=lambda entry: (-len(cls._base(entry[0])), entry[0] not in index._own)):
+            index._add(key, n)
+        for n in (n for n, words in full if words == 1 and (n.kin or n.own or n.title) and not n.alias):
+            mention = RELATIVE if n.kin else LABELLED if n.own and n.category != "DOCTOR" else n.category
+            whose = index._candidates(n.value, mention)
+            if mention == RELATIVE:
+                whose = {k for k in whose if n.kin & index._kin[k]} or n.kin == {"of"} and index._parts.get(fold(name_key(n.value)[0]))
+            if not whose:
+                index._note(key := cls._key(n.value), n)
+                index._add(key, n)
+        patients = index.patients()
+        for n in names:
+            if n.alias and n.category != "DOCTOR" and len(patients) == 1 and len(key := cls._key(n.value)) == 1:
+                index._part(key[0], next(iter(patients)))
+        return index
+
+    def _entries(self, names: list[Named]) -> list[tuple[tuple[str, ...], Named]]:
+        """The key of each full name. A relative with the very name of the patient is somebody else ("her daughter Mary
+        Stewart") and gets a key of their own; after the relative is named, a name a model calls the patient's is theirs."""
+        first: dict[tuple[str, ...], tuple[int, int]] = {}
+        patients: set[tuple[str, ...]] = set()
+        for n in names:
+            key = self._key(n.value)
+            if n.kin - {"column", "of"}:
+                first.setdefault(key, n.at)
+            elif n.category == "PATIENT" and (n.own or key not in first):
+                patients.add(key)
+        out = []
+        for n in names:
+            key = self._key(n.value)
+            if "of" in n.kin or n.kin == {"column"} and key in patients:        # one patient is another's contact in a list
+                n = replace(n, kin=frozenset())
+            if n.kin and key in patients:
+                key += ("=",)
+            elif key in first and key not in patients and n.category == "PATIENT":
+                n = replace(n, category="PERSON")
+            out.append((key, n))
+        return out
+
+    def _note(self, key: tuple[str, ...], name: Named) -> None:
+        """Keeps what the text says about a name, before any two names are compared."""
+        if name.category not in NAME_TYPES:
+            return
+        if name.listed:
+            self._listed.add(key)
+        if name.kin:
+            self._kin.setdefault(key, set()).update(name.kin)
+        if name.own and name.category != "DOCTOR":
+            self._own.add(key)
+        if name.numbers:
+            self._numbers.setdefault(key, set()).update(name.numbers)
+        self._since[key] = min(name.at, self._since.get(key, name.at))
+
+    def _two(self, one: tuple[str, ...], other: tuple[str, ...]) -> bool:
+        """Whether the text says that two names are two people, however alike they are written: both fill a cell of a
+        table, one is a relative and the other is not, or each has a record number or a date of birth of its own."""
+        if one in self._listed and other in self._listed or (one in self._kin) != (other in self._kin):
+            return True
+        mine, theirs = self._numbers.get(one, ()), self._numbers.get(other, ())
+        for kind in ("mrn ", "dob "):
+            a, b = ({n for n in numbers if n.startswith(kind)} for numbers in (mine, theirs))
+            if a and b:
+                return a.isdisjoint(b)
+        return False
+
+    def _slip_for(self, key: tuple[str, ...]) -> bool:
+        """Whether a name without a label or number of its own can be this one misspelled: only the one patient a file is
+        about is written wrongly and meant all the same. "Mary Andersen" and "Mary Anderson" are two people elsewhere."""
+        one = self._own or self._numbers.keys()
+        return len(one) < 50 and {self._person(k) for k in one} == {self._person(key)}
+
+    def _may_slip(self, key: tuple[str, ...], category: str) -> bool:
+        return category != "DOCTOR" and not any(key in known for known in (self._own, self._numbers, self._kin))
+
+    def _person(self, key: tuple[str, ...]) -> tuple:
+        return self._loose.words(self._base(key)), self._generation(key)
+
+    def _same_person(self, key: tuple[str, ...], category: str) -> tuple[str, ...] | None:
         """An indexed name that `key` is another spelling of: the same letters without umlauts
-        ("Mueller"), the given names alone ("Mary Ann" for "Mary Ann Whitfield"), or a misspelling
-        with the first name intact ("Maira Gonzales"). Never one without an initial that `key` has,
-        and never the name in one cell of a list for the name in another ("Anna Hansen", "Anna Hanson")."""
+        ("Mueller"), the given names alone ("Mary Ann" for "Mary Ann Whitfield"), or the one patient's name
+        misspelled with the first name intact ("Maira Gonzales"). Never one without an initial that `key` has,
+        never a doctor for a patient, and never one the text says is somebody else (`_two`)."""
         base, gen = self._base(key), self._generation(key)
-        if len(base) == 2 and base[0] == "don" and not listed:                  # "Don Carlos", after "Carlos Ruiz"
+        if len(base) == 2 and base[0] == "don" and key not in self._listed:     # "Don Carlos", after "Carlos Ruiz"
             called = {k for k in self._parts.get(base[1], ()) if self._base(k)[0] == base[1]}
             if len(called) == 1:
                 return next(iter(called))
         found = set()
         none: set[tuple[str, ...]] = set()
-        for k in (self._loose.whole.get(self._loose.words(base), none) | self._exact.starts.get(base, none)
-                  | self._slips.get(_slip_key(base), none)):
+        for k in self._loose.whole.get(self._loose.words(base), none) | self._exact.starts.get(base, none) | self._slipped(base):
             b = self._base(k)
-            if b == base or listed and k in self._listed:
+            if b == base or self._two(key, k) or not self._plays(k, category):
                 continue
             if gen and self._generation(k) not in ("", gen) or Counter(self._letters(key)) - Counter(self._letters(k)):
                 continue
             if tuple(map(_translit, b)) == tuple(map(_translit, base)) or (len(b) > len(base) and b[:len(base)] == base) \
-                    or _misspelt(b, base):
+                    or _misspelt(b, base) and self._may_slip(key, category) and self._slip_for(k):
                 found.add(k)
         found = {self._fullest(k) for k in found}
         return next(iter(found)) if len(found) == 1 else None
+
+    def _slipped(self, base: tuple[str, ...]) -> set[tuple[str, ...]]:
+        """The indexed names that a typing slip could turn into this one."""
+        return set().union(*(self._slips.get(form, ()) for form in _slip_keys(base)))
 
     def __bool__(self) -> bool:
         return bool(self._display)
@@ -454,7 +604,7 @@ class NameIndex:
     @staticmethod
     def _base(key: tuple[str, ...]) -> tuple[str, ...]:
         end = len(key)
-        while end and key[end - 1][0] in "^~":
+        while end and key[end - 1][0] in "^~=":
             end -= 1
         return key[:end]
 
@@ -465,48 +615,63 @@ class NameIndex:
 
     @staticmethod
     def _generation(key: tuple[str, ...]) -> str:
-        return key[-1][1:] if key and key[-1].startswith("~") else ""
+        return next((part[1:] for part in reversed(key) if part[0] == "~"), "")
 
     def add(self, category: str, value: str, listed: bool = False) -> None:
         """
         Index a full name (two or more words after dropping titles and initials).
 
         Args:
-            category (str): Its type; anything but a name is left out.
+            category (str): Its type; anything but a name is left out. A patient's counts as labelled.
             value (str): The name as written.
             listed (bool): True for a name that fills a cell of a table. Two different names in a list are
                 two people, however alike they are written (D-70).
         """
-        if category not in NAME_TYPES:
-            return
         key = self._key(value)
-        base = self._base(key)
-        if len(base) < 2:
+        if len(self._base(key)) >= 2:
+            name = Named(category, value, listed=listed, own=category == "PATIENT")
+            self._note(key, name)
+            self._add(key, name)
+
+    def _add(self, key: tuple[str, ...], name: Named) -> None:
+        """Indexes a name `_note` has seen, under its own key or that of the person it is another spelling of."""
+        if name.category not in NAME_TYPES:
             return
-        if key not in self._display and (same := self._same_person(key, listed)) is not None:
+        base = self._base(key)
+        if key not in self._display and len(base) > 1 and (same := self._same_person(key, name.category)) is not None:
             self._alias[key] = same                # another spelling of a name already indexed
+            self._since[same] = min(self._since[same], self._since[key])
+            if key in self._listed:
+                self._listed.add(same)
             key, base = same, base + self._base(same)
-        if listed:
-            self._listed.add(key)
-        self._roles.setdefault(key, set()).add(category)
-        self._compiled = None
+        self._roles.setdefault(key, set()).add(name.category)
+        self._compiled = self._by_word = None
+        self._found.clear()
         if key not in self._display:
-            self._display[key] = (" ".join(value.replace(",", " ").split()) if "," not in value
-                                  else _in_order(value))
-            self._place(key)
+            self._display[key] = (" ".join(name.value.replace(",", " ").split()) if "," not in name.value
+                                  else _in_order(name.value))
+            if len(base) > 1:
+                self._place(key)
         for part in base:
-            for piece in {part, *part.split("-")}:
-                if len(piece) >= 2:
-                    self._parts.setdefault(piece, set()).add(key)
-                    for spelling in (self._exact, self._loose):
-                        spelling.parts.setdefault(spelling.spell(piece), set()).add(key)
+            self._part(part, key)
+
+    def _part(self, part: str, key: tuple[str, ...]) -> None:
+        """Notes that a word, and each half of one with a hyphen, is part of a person's name."""
+        self._compiled = self._by_word = None
+        self._found.clear()
+        for piece in {part, *part.split("-")}:
+            if len(piece) >= 2:
+                self._parts.setdefault(piece, set()).add(key)
+                for spelling in (self._exact, self._loose):
+                    spelling.parts.setdefault(spelling.spell(piece), set()).add(key)
 
     def _place(self, key: tuple[str, ...]) -> None:
         """Notes a new full name under every way a mention of it is looked up."""
         base = self._base(key)
         self._exact.add(key, base)
         self._loose.add(key, base)
-        self._slips.setdefault(_slip_key(base), set()).add(key)
+        for form in _slip_keys(base):
+            self._slips.setdefault(form, set()).add(key)
         for n in range(3, len(base[0])):
             self._short.setdefault(base[0][:n], set()).add(key)
         letters = [w[0] for w in base if w not in PARTICLES] or [w[0] for w in base]      # "Van Le", "Al De": particles only
@@ -523,6 +688,10 @@ class NameIndex:
 
     # -- one person written with and without an initial (D-70) ---------------------------------------
     def _plays(self, key: tuple[str, ...], category: str | None) -> bool:
+        """Whether a mention of this kind can mean this person. A name in a relative's place means a relative, and one
+        with a patient label never does."""
+        if category in (RELATIVE, LABELLED) and (category == RELATIVE) != (key in self._kin):
+            return False
         return category is None or any(_compatible(category, role) for role in self._roles[key])
 
     def _fullest(self, key: tuple[str, ...], category: str | None = None) -> tuple[str, ...]:
@@ -536,13 +705,13 @@ class NameIndex:
 
         Returns:
             tuple[str, ...]: That form; `key` itself when there is none, when there are two ("John A. Smith" and
-                "John B. Smith"), or when both are names of a list.
+                "John B. Smith"), or when the text says that they are two people (`_two`).
         """
         same = self._loose.whole.get(self._loose.words(self._base(key)), ())
         if len(same) < 2:
             return key
-        mine, gen, listed = Counter(self._letters(key)), self._generation(key), key in self._listed
-        more = {k: letters for k in same if self._generation(k) == gen and self._plays(k, category) and not (listed and k in self._listed)
+        mine, gen = Counter(self._letters(key)), self._generation(key)
+        more = {k: letters for k in same if self._generation(k) == gen and self._plays(k, category) and not self._two(key, k)
                 and mine < (letters := Counter(self._letters(k)))}
         most = [k for k, letters in more.items() if not any(letters < others for others in more.values())]
         return most[0] if len(most) == 1 else key
@@ -566,9 +735,13 @@ class NameIndex:
         pool = {k for k in pool if self._plays(k, category) and not self._another(key, k)}
         if len(pool) < 2 and key not in pool:
             return {self._fullest(k, category) for k in pool}
-        whole = self._fullest(key, category) if key in self._display else None
+        # "Mary Stewart" can be the patient and her daughter: then it is both, not the one written exactly so.
+        twins = len({k in self._kin for k in pool}) == 2
+        whole = self._fullest(key, category) if key in self._display and not twins else None
         pool = {self._fullest(k, category) for k in pool}
-        return {whole} if whole in pool else pool                # written exactly like one of them
+        # A doctor known only as "Dr. Lee" is not meant by "Lee" alone where somebody else has the name too.
+        doctor = category != "DOCTOR" and whole in pool and len(self._base(whole)) == 1 and self._roles[whole] == {"DOCTOR"}
+        return {whole} if whole in pool and not doctor else pool     # written exactly like one of them
 
     # -- who a mention refers to -------------------------------------------------------------------
     def _by_initials(self, value: str, category: str | None) -> set[tuple[str, ...]]:
@@ -581,7 +754,10 @@ class NameIndex:
         return {self._fullest(k, category) for k in pool if self._plays(k, category)}
 
     def _candidates(self, value: str, category: str | None = None) -> set[tuple[str, ...]]:
-        return self._by_name(value, category) or self._by_initials(value, category)
+        """The people a mention can mean by its spelling, kept while the index is the same (D-58)."""
+        if (value, category) not in self._found:
+            self._found[value, category] = self._by_name(value, category) or self._by_initials(value, category)
+        return self._found[value, category]
 
     def _by_name(self, value: str, category: str | None = None) -> set[tuple[str, ...]]:
         key = self._key(value)
@@ -595,7 +771,7 @@ class NameIndex:
         none: set[tuple[str, ...]] = set()
         for spelling in (self._exact, self._loose):
             mine = spelling.words(base)
-            pool = spelling.whole.get(mine, none)
+            pool = spelling.whole.get(mine, none) if len(base) > 1 else none
             if gen:
                 pool = {k for k in pool if self._generation(k) in ("", gen)}
                 exact = {k for k in pool if self._generation(k) == gen}
@@ -605,7 +781,7 @@ class NameIndex:
             if len(base) == 1:
                 pool = spelling.parts.get(mine[0], none)
                 if lead:
-                    pool = {k for k in pool if self._base(k)[0][:1] == lead[0]}
+                    pool = {k for k in pool if (self._base(k)[0][:1] if len(self._base(k)) > 1 else (self._letters(k) or lead)[0]) == lead[0]}
             else:                                            # then "Mary Ann", then "Ann Whitfield"
                 pool = spelling.outer.get((mine[0], mine[-1])) or spelling.starts.get(mine) or spelling.ends.get(mine, none)
             if pool := self._meant(key, pool, category):
@@ -613,9 +789,9 @@ class NameIndex:
         if len(base) == 1 and len(base[0]) >= 3:            # a short form of a given name: "Mari" for "Maria"
             if pool := self._meant(key, self._short.get(base[0], none), category):
                 return pool
-        if len(base) >= 2:                                   # a misspelling: "Maira Gonzales" for "Maria Gonzalez"
-            return self._meant(key, {k for k in self._slips.get(_slip_key(base), none)
-                                     if _misspelt(self._base(k), base) and (not gen or self._generation(k) in ("", gen))}, category)
+        if len(base) >= 2 and category not in (RELATIVE, LABELLED, "DOCTOR"):      # "Maira Gonzales" for "Maria Gonzalez"
+            return self._meant(key, {k for k in self._slipped(base) if self._slip_for(k)
+                                     and _misspelt(self._base(k), base) and (not gen or self._generation(k) in ("", gen))}, category)
         return set()
 
     def owners_of_parts(self, value: str) -> set[tuple[str, ...]]:
@@ -623,10 +799,59 @@ class NameIndex:
         words = [fold(w) for w in name_key(value)]
         return set.intersection(*(self._parts.get(w, set()) for w in words)) if words else set()
 
+    def parts_played(self, value: str) -> tuple[bool, bool]:
+        """Whether one word is somebody's first name here, and whether it is somebody's surname."""
+        word = name_key(value)
+        people = [b for k in self.owners_of_parts(value) if len(b := self._base(k)) >= 2] if len(word) == 1 else []
+        return any(fold(b[0]) == fold(word[0]) for b in people), any(fold(b[-1]) == fold(word[0]) for b in people)
+
+    def names_a_patient(self, value: str) -> bool:
+        """Whether `value` is part of a name somebody other than a clinician has here: the patient or a relative."""
+        return any(self._roles[key] != {"DOCTOR"} for key in self.owners_of_parts(value))
+
     def owner(self, category: str, value: str) -> tuple[str, ...] | None:
-        """The one full name this mention refers to, or None when unknown or ambiguous."""
-        candidates = self._candidates(value, category)
-        return next(iter(candidates)) if len(candidates) == 1 else None
+        """The one person this mention refers to, or None when unknown or ambiguous."""
+        return self.who(category, value)[0]
+
+    def who(self, mention: str, value: str, at: tuple[int, int] | None = None,
+            kin: frozenset[str] = frozenset()) -> tuple[tuple[str, ...] | None, bool]:
+        """
+        Who a mention refers to where it stands (F-07).
+
+        A word means the person who was named by this very word before it. So "Chris" after "her husband Chris" is the
+        husband, not the patient Christine, and "Chris" before he is named can be either. Nobody is guessed: a mention
+        that can be two people gets a code of its own, which gives back what was written.
+
+        Args:
+            mention (str): How it is looked up (`people.mention_of`).
+            value (str): The mention as written.
+            at (tuple[int, int] | None): Its place in the file; None when it is not known.
+            kin (frozenset[str]): The family words beside it, for a name in a relative's place.
+
+        Returns:
+            tuple[tuple[str, ...] | None, bool]: The person, or None; and True when it has to be asked about, because it
+                can be the patient and a code of its own would be the relative's.
+        """
+        people = self._candidates(value, mention)
+        if mention == RELATIVE:
+            people = {k for k in people if kin & self._kin[k]}
+            if not people and kin == {"of"}:                     # "daughter of Christine": the patient's own word
+                return self.who("PERSON", value, at)
+        elif mention != LABELLED and people:
+            key = self._key(value)
+            before = {k for k in people if at is None or self._since[k] < at}
+            called = {k for k in people if k in self._kin and k[:len(k) - (k[-1] == "=")] == key}     # relatives with this very name
+            patients = {k for k in people - called if "PATIENT" in self._roles[k]}
+            # In a list, another row's "Paul" says nothing about this one: its own code gives back what was written.
+            ask = any(self._kin[k] != {"column"} for k in called)
+            shorter = len(key) == 1 and mention != "DOCTOR" and self._meant(key, self._short.get(key[0], set()), mention) - people
+            if shorter and all(self.category_of(k) == "DOCTOR" for k in before):
+                return None, ask                                 # "Chris" of a Christine, before a Chris is named
+            if called and patients and called & before:
+                return None, ask                                 # "Robert", after "his son Robert", of a Robert Hale
+            if called:
+                people = (people - called if patients else called) or called
+        return (next(iter(people)) if len(people) == 1 else None), False
 
     def resolve(self, key: tuple[str, ...], mention: str | None = None) -> tuple[str, str]:
         """
@@ -644,7 +869,7 @@ class NameIndex:
         for k in self._loose.whole.get(self._loose.words(self._base(key)), ()):
             if k != key and self._fullest(k, mention) == key:    # the same person, written without the initial
                 known |= self._roles[k]
-        roles = [r for r in known if mention is None or _compatible(mention, r)] or list(known)
+        roles = [r for r in known if mention is None or _compatible("PATIENT" if mention == LABELLED else mention, r)] or list(known)
         return max(roles, key=_PRIORITY.__getitem__), self._display[key]
 
     # -- mentions no detector reported -------------------------------------------------------------
@@ -652,32 +877,36 @@ class NameIndex:
         """Capitalized mentions of any known name part: (start, end, review_only). Adjacent
         mentions separated by a space, a comma or a name particle ("Johnson, Mary", "Van der Berg")
         are joined into one; a person's initials are found when they are written with full stops
-        ("M.G.") or follow a word such as "initialled"."""
+        ("M.G.") or follow a word such as "initialled". A part that is also an ordinary word is left
+        out only where the text proves that it is used as one (F-02)."""
         folded = _fold_text(text)
-        hits: list[tuple[int, int, bool]] = []
+        hits: list[tuple[int, int, str]] = []
+        covered = Covered()                      # the places of `hits`, so none is read again (F-37)
 
         def free(s: int, e: int) -> bool:
-            return not any(a < e and s < b for a, b, _ in hits)
+            return not covered.overlaps(s, e)
 
-        for part, pattern in self._part_patterns():
-            if part not in folded:
-                continue                         # the pattern needs the part's letters: nothing to find
-            for m in pattern.finditer(folded):
-                if not text[m.start()].isupper() or not free(m.start(), m.end()):
-                    continue
-                if part in COMMON_WORDS and not labelled_context(text, m.start()) and word_use(text, m.start(), m.end()):
-                    continue                     # "Will follow up" after "Will Turner": the word, not the person
-                possessive = text[m.end():m.end() + 3] in ("'s ", "’s ") and any(self._base(k)[0] == part for k in self._parts[part])
-                hits.append((m.start(), m.end(), part in COMMON_WORDS and not possessive
-                             and not labelled_context(text, m.start()) and not person_context(text, m.start(), m.end())))
+        words: dict[str, list[int]] = {}          # where each word starts: a part is looked for at its first word only
+        for word in _WORD_AT.finditer(folded):
+            words.setdefault(word.group(), []).append(word.start())
+        for part, pattern in self._parts_among(words):
+            for m in _found(part, pattern, folded, words):
+                if text[m.start()].isupper() and free(m.start(), m.end()):
+                    covered.add(m.start(), m.end())
+                    hits.append((m.start(), m.end(), self._sense(part, text, m.start(), m.end())))
         hits.sort()
-        joined: list[tuple[int, int, bool]] = []
-        for s, e, review in hits:
+        joined: list[tuple[int, int, str]] = []
+        for s, e, sense in hits:
             if joined and _JOIN.fullmatch(folded, joined[-1][1], s):
-                ps, _, preview = joined[-1]
-                joined[-1] = (ps, e, preview and review)
-                continue
-            joined.append((s, e, review))
+                ps, _, before = joined[-1]
+                # "JAMES BROWN STOOL X2": a word beside another part of the name is the name, unless the name has it already
+                # ("MAY CHEN MAY NEED REPEAT LABS")
+                again = sense == "word" and folded[s:e] in folded[ps:joined[-1][1]].split()
+                if "word" not in (before, sense) or text[joined[-1][1]:s] == " " and not again:
+                    joined[-1] = (ps, e, "person" if "person" in (before, sense) else "unclear")
+                    continue
+            joined.append((s, e, sense))
+        joined = [(s, e, sense == "unclear") for s, e, sense in joined if sense != "word"]
         out = []
         for s, e, review in joined:
             lead = _PARTICLE_BEFORE.search(folded, max(0, s - 24), s)     # "Van der" before "Berg"
@@ -687,7 +916,7 @@ class NameIndex:
             if tail:
                 e = tail.end(1)
             out.append((s, e, review))
-        hits = out
+        hits, covered = out, Covered((s, e) for s, e, _ in out)
         for m in re.finditer(r"(?<![\w.])(?:(?:[A-Z]\.){2,4}|[A-Z]{2,4}\b)(?!\w)", text):
             letters = m.group(0).replace(".", "").lower()
             dotted = "." in m.group(0)
@@ -698,8 +927,18 @@ class NameIndex:
             if letters in _DROP and (re.search(r"[^\W\d_a-z][\w'’-]+,[ \t]+$", lead) or not cue and re.search(r"[A-Za-z][a-z]+[ \t]+$", lead)):
                 continue                                                  # "Jane Smith, D.O.", "signed by Matteo DeLuca, MD": a credential
             if len(self._candidates(m.group(0))) == 1:
+                covered.add(m.start(), m.end())
                 hits.append((m.start(), m.end(), False))
         return sorted(hits)
+
+    def _sense(self, part: str, text: str, start: int, end: int) -> str:
+        """What a capitalised mention of a name part is: the "person", a "word" the text proves to be one, or "unclear"."""
+        if part not in COMMON_WORDS or labelled_context(text, start):
+            return "person"
+        if another_meaning(text, start, end):
+            return "word"                        # "Will follow up" after "Will Turner", "Brown sputum" after "James Brown"
+        called = text[end:end + 3] in ("'s ", "’s ") and any(self._base(k)[0] == part for k in self._parts[part])
+        return "person" if called or person_context(text, start, end) or said_of_a_person(text, end) else "unclear"
 
     def _part_patterns(self) -> list[tuple[str, re.Pattern]]:
         """
@@ -712,6 +951,17 @@ class NameIndex:
             self._compiled = [(part, re.compile(r"(?<![\w'’-])" + re.escape(part) + r"(?![\w-])(?!['’](?!s\b)\w)"))
                               for part in sorted(self._parts, key=len, reverse=True) if part not in PARTICLES]
         return self._compiled
+
+    def _parts_among(self, words: Iterable[str]) -> list[tuple[str, re.Pattern]]:
+        """The patterns of the name parts that start with one of these words, longest part first. Trying every part on every
+        text made a list of 3,000 patients take nine million tries (F-37)."""
+        if self._by_word is None:
+            self._by_word = {}
+            for rank, (part, pattern) in enumerate(self._part_patterns()):
+                first = _LEADING_WORD.match(part)
+                self._by_word.setdefault(first.group() if first else None, []).append((rank, part, pattern))
+        found = [entry for word in (None, *words) for entry in self._by_word.get(word, ())]
+        return [(part, pattern) for _, part, pattern in sorted(found, key=lambda entry: entry[0])]
 
     def _has_particles(self, lead: str) -> bool:
         words = lead.split()
@@ -731,6 +981,24 @@ def known_as_person(category: str, sources, value: str, text: str, start: int, i
     if _TOWN_BEFORE.search(text[max(0, start - 24):start]) or any(w.casefold() in COMMON_WORDS for w in value.split()):
         return False
     return bool(index.owners_of_parts(value))
+
+
+_WORD_AT = re.compile(r"(?<![\w'’-])\w+")
+_LEADING_WORD = re.compile(r"\w+")
+
+
+def _found(part: str, pattern: re.Pattern, folded: str, words: dict[str, list[int]]):
+    """`pattern.finditer(folded)` for a name part, tried only where its first word stands: one pass over the
+    text for each name made the time grow with names times length (F-37)."""
+    first = _LEADING_WORD.match(part)
+    if first is None:
+        yield from pattern.finditer(folded)
+        return
+    end = 0
+    for at in words.get(first.group(), ()):
+        if at >= end and (m := pattern.match(folded, at)):
+            end = m.end()
+            yield m
 
 
 _JOIN = re.compile(r",? |(?: (?:de|la|del|della|der|den|van|von|da|di|du|le|dos|das|do|ter|ten|zu))+ ")

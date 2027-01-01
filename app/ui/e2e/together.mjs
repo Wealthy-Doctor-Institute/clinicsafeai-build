@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { approve, browserName, openBrowser, PIN, removeAllReviewItems, setUpVault, shooter, startEngine } from "./harness.mjs";
+import { approve, browserName, openBrowser, PASSWORD as VAULT_PASSWORD, PIN, removeAllReviewItems, setUpVault, shooter, startEngine } from "./harness.mjs";
 
 const PASSWORD = "correct horse 42";
 const NOTE = "Patient: Rosa Delgado  MRN: 7731904\nDOB: 02/11/1958  Phone: (419) 555-0147\nAssessment: gout; allopurinol 100 mg daily.\n";
@@ -246,15 +246,15 @@ try {
   // ---- She brings the names of before over.
   await go("Shared files");
   await page.getByRole("button", { name: "Bring over the names saved on this computer" }).click();
-  await page.getByLabel("This computer's PIN").fill("000000");
+  await page.getByLabel("This computer's password").fill("another password");
   await page.getByRole("button", { name: "Bring them over" }).click();
-  await page.getByText("That PIN was not accepted.").waitFor();
-  await page.getByLabel("This computer's PIN").fill(PIN);
+  await page.getByText("That password was not accepted.").waitFor();
+  await page.getByLabel("This computer's password").fill(VAULT_PASSWORD);
   await page.getByRole("button", { name: "Bring them over" }).click();
   await page.getByText(/\d+ names and numbers were added to the clinic's\./).waitFor();
   await shot(page, "names");
   await page.route("**/v1/connection/names", (r) => r.fulfill({ json: { added: 5, already: 0, left: 0, deleted: 2, clashes: [] } }), { times: 1 });
-  await page.getByLabel("This computer's PIN").fill(PIN);
+  await page.getByLabel("This computer's password").fill(VAULT_PASSWORD);
   await page.getByRole("button", { name: "Bring them over" }).click();
   await page.getByText("2 were left out: their patients were deleted at the clinic.").waitFor();
 
@@ -283,7 +283,7 @@ try {
   assert.equal(await omar.locator("body").getByText("Names saved on this computer").count(), 0);
   await his.getByRole("button", { name: "Settings" }).click();
   await omar.getByRole("button", { name: "Change password" }).waitFor();
-  assert.equal(await omar.getByLabel("This computer's PIN").count(), 0);                       // nothing is saved on his
+  assert.equal(await omar.getByLabel("This computer's password").count(), 0);                       // nothing is saved on his
 
   assert.deepEqual([...sarahs.errors, ...omars.errors], []);
   await sarahs.browser.close();

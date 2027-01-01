@@ -24,28 +24,35 @@ import logging
 import os
 import re
 import time
-import unicodedata
+from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from functools import lru_cache, partial
+from itertools import accumulate
 
 from presidio_analyzer import AnalyzerEngine, RecognizerRegistry, RecognizerResult
+from presidio_analyzer.context_aware_enhancers import LemmaContextAwareEnhancer
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 from presidio_analyzer.predefined_recognizers import SpacyRecognizer
 from spacy.lang.en.stop_words import STOP_WORDS
 
+from .ages import OLD, over_89, read_age
 from .misread import mended
 from .models import spacy_model, verify_spacy, weights_from_file
 from .chart_patterns import NAMED_DAYS, PARTS_OF_A_YEAR
-from .names import COMMON_WORDS, NAME_TYPES, NameIndex, known_as_person, promotable, relative_context
+from .deadline import check
+from .names import COMMON_WORDS, NAME_TYPES, Named, NameIndex, known_as_person, name_key, promotable, relative_context
+from .people import surname_left_out, mention_of, never_the_patient, number_beside, place_of, with_numbers
+from .plain_text import Places, normalize_text
 from .precision import (clinical_ranges, contextual_span, everyday_word, generic_words, identifying_details, inside,
                         second_look, table_label, titled, trim_name, used_as_word, weak_common_word)
 from .recognizers import ENGINE_BUILDERS, ClinicalRegexRecognizer, SafeUrlRecognizer, chunk_text
-from .refine import is_held, refine
+from .refine import is_held, labelled_type, refine
 from .release import release_gate
 from .shared_calls import SharedCalls, SharingArgs
+from .spans import Covered
 from .taxonomy import (CLINICAL_TERMS, COUNTRIES, COUNTRY_CODES, SAFE_HARBOR_CATEGORY, TYPE_PRIORITY, US_STATES,
                        drug_like, to_canonical)
 from .transform import Replacement, Transformer
@@ -114,7 +121,6 @@ _STRUCTURED = {"SSN", "MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE", "DEVICE", "VEH
 HIGH_RISK = {"PATIENT", "DOCTOR", "PERSON", "SSN", "MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE",
              "DEVICE", "VEHICLE", "ID", "EMAIL", "URL", "IP", "PHONE", "FAX", "DATE", "STREET",
              "CITY", "ZIP", "LOCATION", "HOSPITAL", "USERNAME", "BIOMETRIC"}
-_VARIATION = set(range(0xFE00, 0xFE10)) | {0x034F}
 _KEEP_TYPES = {"STATE", "COUNTRY", "PROFESSION"}
 # A field label in front of a value ("MRN: ", "Member ID: "). Never a URL scheme ("https:").
 _FIELD_LABEL = re.compile(
@@ -157,7 +163,7 @@ class DeidConfig:
 
 @dataclass
 class DeidResult:
-    text: str
+    text: str                        # what may be shared: everything that was not replaced as the caller wrote it
     spans: list[Span]
     replacements: list[Replacement]
     residual: list[dict]
@@ -166,13 +172,14 @@ class DeidResult:
     review: list[dict] = field(default_factory=list)
     # Fail closed: a result is never "ready" unless release_gate() says so (invariant 7).
     gate: dict = field(default_factory=lambda: {"status": "BLOCK", "reasons": {"not_evaluated": 1}})
-    index_map: list[int] | None = None   # normalized offset -> original offset
+    index_map: Places | None = None      # normalized offsets -> the caller's text
+    plain: str = ""                      # `text` in the form the second check read; offsets in `residual` refer to it
 
     def to_original(self, start: int, end: int) -> tuple[int, int]:
         """Map a span in `source` back to the caller's original text."""
         if self.index_map is None:
             return start, end
-        return self.index_map[start], self.index_map[end - 1] + 1 if end > start else self.index_map[start]
+        return self.index_map.original(start, end)
 
     def findings_table(self, source_text: str | None = None) -> list[dict]:
         rows = []
@@ -207,6 +214,23 @@ def _nlp_engine(names: bool = False):
     return engine
 
 
+class _ContextWords(LemmaContextAwareEnhancer):
+    """Presidio's context words, without reading every token and key word of the text for each finding (F-37)."""
+
+    def enhance_using_context(self, text, raw_results, nlp_artifacts, recognizers, context=None):
+        if nlp_artifacts is not None:
+            nlp_artifacts.keywords = frozenset(nlp_artifacts.keywords)      # asked for every token near a finding
+        return super().enhance_using_context(text, raw_results, nlp_artifacts, recognizers, context)
+
+    @staticmethod
+    def _find_index_of_match_token(word, start, tokens, tokens_indices):
+        # the first token that ends behind the start; Presidio's own search reads every token before it
+        at = bisect_right(range(len(tokens)), start, key=lambda i: tokens_indices[i] + len(tokens[i]))
+        if at == len(tokens):
+            raise ValueError("no token at the place of a finding")
+        return at
+
+
 @lru_cache(maxsize=16)
 def _analyzer(engines: tuple[str, ...], threshold: float) -> AnalyzerEngine:
     unknown = set(engines) - set(ENGINES)
@@ -235,7 +259,8 @@ def _analyzer(engines: tuple[str, ...], threshold: float) -> AnalyzerEngine:
                 rec.load()
             share_calls(rec)
             registry.add_recognizer(rec)
-    return AnalyzerEngine(registry=registry, nlp_engine=_nlp_engine("spacy" in engines), supported_languages=["en"])
+    return AnalyzerEngine(registry=registry, nlp_engine=_nlp_engine("spacy" in engines), supported_languages=["en"],
+                          context_aware_enhancer=_ContextWords())
 
 
 def share_calls(rec) -> None:
@@ -284,7 +309,10 @@ def _nlp_artifacts(analyzer: AnalyzerEngine, text: str, piece: int = NLP_PIECE):
         return engine.process_text(text, "en")
     from spacy.tokens import Doc
 
-    docs = [nlp["en"](part) for part in _pieces(text, piece)]
+    docs = []
+    for part in _pieces(text, piece):
+        check()
+        docs.append(nlp["en"](part))
     doc = Doc.from_docs(docs, ensure_whitespace=False, exclude=["tensor", "user_data"])
     if doc.text != text:                         # never: the pieces join back exactly; read whole if not
         return engine.process_text(text, "en")
@@ -306,6 +334,7 @@ def raw_results(analyzer: AnalyzerEngine, text: str, piece: int = NLP_PIECE):
     nlp_artifacts = _nlp_artifacts(analyzer, text, piece) if reads_spacy else None
     results = []
     for rec in recognizers:
+        check()
         try:
             found = rec.analyze(text=text, entities=rec.supported_entities, nlp_artifacts=nlp_artifacts) or []
         except Exception as exc:  # one failing engine must not silently drop the others
@@ -374,9 +403,6 @@ def _relative_first_name(text: str, start: int, end: int, entity: str) -> bool:
     return relative_context(text, start)
 
 
-_SPELLED_OLD_AGE = re.compile(r"(?i)(?:ninety|one hundred|a hundred|hundred)\b")
-
-
 def _caseless(value: str) -> bool:
     """Written in a script without capital letters (Chinese, Arabic, Korean, Hindi...)."""
     letters = [c for c in value if c.isalpha()]
@@ -431,7 +457,7 @@ def _plausible(entity: str, value: str, allow_lower: bool = False) -> bool:
         return bool(_MONTH_WORD.search(v) or _NAMED_TIME.search(v) or re.search(r"\d{1,4}[/.-]\d{1,2}|\d[ ]?[/.-][ ]?\d{1,2}[ ]?[/.-][ ]?\d{4}|\d\.[IVX]+\.\d{4}", v)
                     or re.fullmatch(r"\d{6}(?:\d{2})?|\d{12}(?:\d{2})?|(?:the )?\d{1,2}(?:st|nd|rd|th)", v))
     if entity == "AGE":
-        return bool(re.search(r"\d", v) or _SPELLED_OLD_AGE.match(v))
+        return bool(re.search(r"\d", v)) or read_age(v) is not None and over_89(v)
     if entity in _NEEDS_DIGIT and not re.search(r"\d", v):
         return len(_DIGIT_WORDS.findall(v)) >= 7
     if entity in ("PHONE", "FAX") and len(re.sub(r"\D", "", v)) < 7:
@@ -447,6 +473,17 @@ def _plausible(entity: str, value: str, allow_lower: bool = False) -> bool:
         # without capital letters cannot carry that signal: such a name is judged by its score.
         return allow_lower or any(c.isupper() for c in v) or _caseless(v)
     return True
+
+
+_AGE_AFTER_NAME = re.compile(rf"[ ]\((?P<age>{OLD})\)")
+_TWO_NAMES = re.compile(r"[^\W\d_]{2}.*[ ][^\W\d_]{2}")
+
+
+def _ages_after_names(text: str, spans: list[Span]) -> list[Span]:
+    """"Oona Sorrel (91)": a number over 89 in brackets right after a whole name is an age; after a surname alone it
+    may be the number of a reference."""
+    return [Span(m.start("age"), m.end("age"), "AGE", sp.score, {"rules"}, {"rules": sp.score}) for sp in spans
+            if sp.entity in ("PATIENT", "PERSON") and _TWO_NAMES.search(text[sp.start:sp.end]) and (m := _AGE_AFTER_NAME.match(text, sp.end))]
 
 
 def merge_spans(spans: list[Span]) -> list[Span]:
@@ -574,52 +611,10 @@ def extend_name_affixes(spans: list[Span], text: str) -> list[Span]:
         if end != sp.end:
             out[i] = Span(sp.start, end, sp.entity, sp.score, sp.sources, sp.evidence)
     names = [x for x in out if x.entity in NAME_TYPES]
+    names.sort(key=lambda n: n.start)
+    starts, reach = [n.start for n in names], list(accumulate((n.end for n in names), max))
     return [x for x in out if x.entity in NAME_TYPES
-            or not any(n.start <= x.start and x.end <= n.end for n in names)]
-
-
-def _invisible(ch: str) -> bool:
-    return unicodedata.category(ch) == "Cf" or ord(ch) in _VARIATION
-
-
-def _plain(ch: str) -> str:
-    """Full-width and mathematical letters and digits read as the plain ones ("４４８" -> "448",
-    "𝐌𝐚𝐫𝐢𝐚" -> "Maria"), one character for one, so every offset still points at the same place."""
-    code = ord(ch)
-    if 0xFF01 <= code <= 0xFF5E or 0x1D400 <= code <= 0x1D7FF:
-        plain = unicodedata.normalize("NFKC", ch)
-        if len(plain) == 1 and plain.isascii():
-            return plain
-    return ch
-
-
-# Cyrillic and Greek letters that look like Latin ones. Inside a word that also has Latin letters they
-# are a typing or copying accident ("Mаria" with a Cyrillic а), so the word is read as Latin.
-_LOOKALIKE = str.maketrans("аеорсухіјѕһАВЕКМНОРСТХІЈЅοανρτικυΑΒΕΖΗΙΚΜΝΟΡΤΥΧ",
-                           "aeopcyxijshABEKMHOPCTXIJSoavptikuABEZHIKMNOPTYX")
-_MIXED_WORD = re.compile(r"[^\W\d_]+")
-
-
-def _latin_lookalikes(text: str) -> str:
-    def fix(m):
-        word = m.group(0)
-        if any("a" <= c.lower() <= "z" for c in word) and any("\u0370" <= c <= "\u04ff" for c in word):
-            return word.translate(_LOOKALIKE)
-        return word
-    return _MIXED_WORD.sub(fix, text)
-
-
-def normalize_text(text: str) -> tuple[str, int, list[int]]:
-    """Strip invisible format characters (Unicode category Cf: zero-width spaces and joiners,
-    soft hyphens, invisible operators, direction marks; plus variation selectors), then apply
-    NFC when that does not change the length. Returns (text, removed_count, index_map) where
-    index_map[i] is the original offset of normalized character i (index_map[len] = len(text))."""
-    keep = [i for i, ch in enumerate(text) if not _invisible(ch)]
-    cleaned = _latin_lookalikes("".join(_plain(text[i]) for i in keep))
-    nfc = unicodedata.normalize("NFC", cleaned)
-    if len(nfc) == len(cleaned):
-        cleaned = nfc
-    return cleaned, len(text) - len(keep), keep + [len(text)]
+            or not (at := bisect_right(starts, x.start)) or reach[at - 1] < x.end]      # no name holds it
 
 
 class Deidentifier:
@@ -733,7 +728,7 @@ class Deidentifier:
             s, e = trim_name(text, s, e)      # "Iris coloboma" -> "Iris"
         if ent == "DATE" and (m := _CLOCK_AFTER.search(text[s:e])) and _plausible(ent, text[s:s + m.start()]):
             e = s + m.start()
-        if e <= s or inside(clinical, s, e, text):
+        if e <= s or inside(clinical, s, e, text) and not (ent == "MRN" and labelled_type(text, s) == ent):      # "MRN: B12"
             return None
         if engine != "rules" and table_label(text, s, e, ent):
             return None                   # "Dose", "Temp", a logo monogram (D-45)
@@ -766,6 +761,7 @@ class Deidentifier:
                     strong.append(Span(x.start, x.end, after.entity, after.score, set(x.sources), dict(x.evidence)))
         spans = extend_name_affixes(join_name_parts(merge_spans(strong), text), text)
         spans = [part for sp in spans for part in _split_repeats(text, sp)]
+        spans = merge_spans(spans + _ages_after_names(text, spans))
         covered = bytearray(len(text) + 1)
         for sp in spans:
             covered[sp.start:sp.end] = b"\x01" * (sp.end - sp.start)
@@ -775,7 +771,8 @@ class Deidentifier:
 
         # Each candidate is judged on its own (before merging), so a weak span that only
         # partly overlaps an accepted one, or that hides inside a lower-risk span, still counts.
-        weak = [x for x in cands if x.score < c.threshold and x.entity in HIGH_RISK and uncovered(x)]
+        weak = [x for x in cands if x.score < c.threshold and uncovered(x)
+                and (x.entity in HIGH_RISK or x.entity == "AGE" and over_89(text[x.start:x.end]))]
         weak += [x for x in lower if uncovered(x) and not x.held]
         # A weak guess on an ordinary word with nothing that marks a person ("will return", "Mark tender
         # joints") is not asked about (QA-017).
@@ -794,6 +791,11 @@ class Deidentifier:
         review += [{"kind": "near_miss", "entity": x.entity, "start": x.start, "end": x.end, "score": round(min(x.score, c.threshold), 3),
                     "sources": sorted(x.sources)} for x in merge_spans([x for x in lower if x.held and uncovered(x)])
                    if not any(a <= x.start and x.end <= b for a, b in asked)]
+        for sp in spans:                                    # "Robert" and "Heart", which the rules for clinical words took off
+            if sp.entity in NAME_TYPES and (end := surname_left_out(text, sp.start, sp.end)) > sp.end and not any(
+                    o.start < end and sp.end < o.end for o in spans if o is not sp):
+                review = [r for r in review if not (sp.end <= r["start"] and r["end"] <= end)]
+                sp.end = end
         review = _apart(text, spans, review)
         taken = [(sp.start, sp.end) for sp in spans] + [(r["start"], r["end"]) for r in review]
         review += identifying_details(text, taken)          # details that identify without a name (QA-009)
@@ -804,10 +806,10 @@ class Deidentifier:
 
     # -- transformation --------------------------------------------------------
     def transform(self, text: str, spans: list[Span], group_id: str,
-                  doc_id: str | None = None) -> tuple[str, list[Replacement], list[tuple[int, int]]]:
-        age_over_89 = any(
-            s.entity == "AGE" and (m := re.search(r"\d{1,3}", text[s.start:s.end])) and int(m.group()) > 89
-            for s in spans)
+                  doc_id: str | None = None, review: Iterable[dict] = ()) -> tuple[str, list[Replacement], list[tuple[int, int]]]:
+        """The text with every span replaced. An age over 89 that is only asked about (`review`) withholds the years too."""
+        ages = [(s.start, s.end) for s in spans if s.entity == "AGE"] + [(r["start"], r["end"]) for r in review if r["entity"] == "AGE"]
+        age_over_89 = any(over_89(text[a:b]) for a, b in ages)
         out, reps, protected = [], [], []
         cursor = pos = 0
         for s in spans:
@@ -830,7 +832,7 @@ class Deidentifier:
     def _scan_output(self, analyzer, output: str, protected: list[tuple[int, int]], floor: float,
                      verifier: str) -> list[dict]:
         hits = []
-        clinical = clinical_ranges(output)
+        clinical, inserted = clinical_ranges(output), Covered(protected)
         for r in refine(output, raw_results(analyzer, output), clinical):
             if r.score < floor:
                 continue
@@ -852,7 +854,8 @@ class Deidentifier:
                 continue
             s, ent = context
             # Keep only the parts of the finding that are not inserted replacements.
-            outside = "".join(ch if not any(ps <= i < pe for ps, pe in protected) else " "
+            near = inserted.within(s, e)
+            outside = "".join(ch if not any(ps <= i < pe for ps, pe in near) else " "
                               for i, ch in zip(range(s, e), output[s:e]))
             outside = _TAG.sub(" ", outside)
             if not any(ch.isalnum() for ch in outside):
@@ -866,7 +869,7 @@ class Deidentifier:
                     ent in NAME_TYPES and r.score < self.config.threshold and weak_common_word(output, s, e)
                     or (ent in NAME_TYPES or ent == "ORGANIZATION") and used_as_word(output, s, e)):
                 continue                  # "insurance", a pet's name: the same second look as detection, and what is held is asked
-            if ent == "AGE" and (m := re.search(r"\d+", frag)) and int(m.group()) <= 89:
+            if ent == "AGE" and not over_89(frag):
                 continue
             if self.config.mode in ("safe_harbor", "tokenize") and ent == "ZIP" and frag.endswith("**"):
                 continue
@@ -908,7 +911,7 @@ class Deidentifier:
             text, removed, index_map = normalize_text(text)
         spans, review = link_names(text, *self.detect_with_review(text))
         t1 = time.perf_counter()
-        output, reps, protected = self.transform(text, spans, group_id, doc_id)
+        output, reps, protected = self.transform(text, spans, group_id, doc_id, review)
         residual = self.residual(output, protected)
         gate = self.release_gate(residual, review)
         t2 = time.perf_counter()
@@ -939,8 +942,10 @@ class Deidentifier:
                        "fingerprint": self.transformer.fingerprint(s.entity, text[s.start:s.end])}
                       for s, r in zip(spans, reps)],
         }
-        return DeidResult(output, spans, reps, residual, audit, source=text, review=review, gate=gate,
-                          index_map=index_map)
+        text_as_written = output if index_map is None else index_map.rewrite(
+            (r.start, r.end, None if r.action == "keep" else r.new_text) for r in reps)
+        return DeidResult(text_as_written, spans, reps, residual, audit, source=text, review=review, gate=gate,
+                          index_map=index_map, plain=output)
 
 
 def _apart(text: str, spans: list[Span], review: list[dict]) -> list[dict]:
@@ -984,45 +989,75 @@ def _apart(text: str, spans: list[Span], review: list[dict]) -> list[dict]:
     return out
 
 
+def _named(text: str, spans: list[Span]) -> list[Named]:
+    """Every name of one text with what stands around it (deid/people.py)."""
+    names, numbers = {}, []
+    for n, s in enumerate(spans):
+        line = text.count("\n", 0, s.start)
+        if s.entity in NAME_TYPES:
+            place = place_of(text, s.start, s.end)
+            names[str(n)] = (line, s.start, s.end, Named(s.entity, text[s.start:s.end], (0, s.start), False, place.kin, place.own,
+                                                         place.alias, place.title))
+        elif number := number_beside(s.entity, text, s.start, s.end):
+            numbers.append((line, s.start, number))
+    return list(with_numbers(names, numbers).values())
+
+
 def link_names(text: str, spans: list[Span], review: list[dict]) -> tuple[list[Span], list[dict]]:
     """Single-text form of name propagation (deid/names.py): link detected name variants to the
     full name, and replace further capitalized mentions of known name parts. A part that is also
     a common word is added as a review item instead."""
-    for s in spans:                          # a name after "daughter", "husband", ... is a relative
-        if s.entity == "PATIENT" and relative_context(text, s.start):
+    for s in spans:                          # a name after "daughter", "husband", ... is a relative, after "Dr." a doctor
+        place = place_of(text, s.start, s.end)
+        if s.entity == "PATIENT" and never_the_patient(place):
             s.entity = "PERSON"
+        elif s.entity in NAME_TYPES and place.doctor:
+            s.entity = "DOCTOR"
     for r in review:
-        if r["entity"] == "PATIENT" and relative_context(text, r["start"]):
+        if r["entity"] == "PATIENT" and never_the_patient(place_of(text, r["start"], r["end"])):
             r["entity"] = "PERSON"
-    index = NameIndex()
-    for s in spans:
-        index.add(s.entity, text[s.start:s.end])
+    index = NameIndex.of(_named(text, spans))
+
+    def who(category: str, start: int, end: int) -> tuple[tuple[str, str] | None, bool]:
+        """(type, full name) of who is meant there, or None; and whether that has to be asked."""
+        place = place_of(text, start, end)
+        mention = mention_of(category, place, text[start:end])
+        key, unclear = index.who(mention, text[start:end], (0, start), place.kin)
+        return index.resolve(key, mention) if key else None, unclear
+
     if not index:
         return spans, review
+    linked = []
     for s in spans:
         if known_as_person(s.entity, s.sources, text[s.start:s.end], text, s.start, index):
             s.entity = "PERSON"                  # "MacDougall" read as a town after "Maeve MacDougall"
-        if s.entity in NAME_TYPES and (key := index.owner(s.entity, text[s.start:s.end])):
-            s.entity, s.canonical = index.resolve(key, s.entity)
-    spans, kept_review = list(spans), []
+        person, unclear = who(s.entity, s.start, s.end) if s.entity in NAME_TYPES else (None, False)
+        if person:
+            s.entity, s.canonical = person
+        if unclear:                              # the patient or a relative of that very name: asked
+            review.append({"kind": "near_miss", "entity": "PERSON", "start": s.start, "end": s.end, "score": s.score,
+                           "sources": sorted(s.sources)})
+        else:
+            linked.append(s)
+    spans, kept_review = linked, []
     for r in review:                         # a model's low-confidence guess on a known name part
-        value = text[r["start"]:r["end"]]
-        weak = r["entity"] in NAME_TYPES and promotable(value, text, r["start"])
-        key = index.owner(r["entity"], value) if weak else None
-        if key is None:
+        weak = r["entity"] in NAME_TYPES and promotable(text[r["start"]:r["end"]], text, r["start"])
+        person = who(r["entity"], r["start"], r["end"])[0] if weak else None
+        if person is None:
             kept_review.append(r)
             continue
-        entity, canonical = index.resolve(key, r["entity"])
         sources = set(r["sources"]) | {"propagation"}
-        spans.append(Span(r["start"], r["end"], entity, 0.8, sources, {k: 0.8 for k in sources}, canonical))
+        spans.append(Span(r["start"], r["end"], person[0], 0.8, sources, {k: 0.8 for k in sources}, person[1]))
     review = kept_review
     taken = [(s.start, s.end) for s in spans] + [(r["start"], r["end"]) for r in review]
     for start, end, review_only in index.mentions(text):
         if any(a < end and start < b for a, b in taken):
             continue
-        key = index.owner("PERSON", text[start:end])
-        entity, canonical = index.resolve(key, "PERSON") if key else ("PERSON", None)
-        if review_only:
+        person, unclear = who("PERSON", start, end)
+        if person and len(name_key(person[1])) == 1 and inside(clinical_ranges(text), start, end + 1):
+            continue                             # "Parkinson's clinic" after "Dr. Parkinson": the disease
+        entity, canonical = person or ("PERSON", None)
+        if review_only or unclear:
             review.append({"kind": "near_miss", "entity": entity, "start": start, "end": end,
                            "score": 0.25, "sources": ["propagation"]})
         else:

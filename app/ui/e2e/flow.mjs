@@ -1,12 +1,12 @@
 // End-to-end test of every screen feature against a real engine. Synthetic data only.
 // Setup and recovery passphrase (R7.5), review (R2.1-R2.9), approve and download with the header
 // line (R5.1-R5.7), report on screen and as PDF (R6), copy, restore (R7.2, R7.3), lock and unlock
-// with the five-try lock (spec 9.4), settings: PIN, retention, delete a patient (R7.4), recovery.
+// (F-08: password and PIN, spec 9.4: waits), settings: password, PIN, retention, delete a patient (R7.4), recovery.
 // Run from app/ui after `npm run build`:  node e2e/flow.mjs   (SHOTS=<folder> saves screenshots)
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { approve, markMissed, openBrowser, PIN, removeAllReviewItems, setUpVault, shooter, startEngine } from "./harness.mjs";
+import { approve, markMissed, openBrowser, PASSWORD, PIN, removeAllReviewItems, setUpVault, shooter, signIn, startEngine } from "./harness.mjs";
 
 const NOTE = [
   "Patient: Mary Johnson  MRN: 4482913",
@@ -21,6 +21,8 @@ const NOTE = [
 const SEEDED = ["Mary", "Johnson", "4482913", "03/14/1961", "555-0182", "alicia", "Ely Lumber"];
 const NEW_PIN = "975310";
 const RECOVERED_PIN = "864200";
+const NEW_PASSWORD = "green lamp twelve";
+const RECOVERED_PASSWORD = "yellow train nine";
 
 const shot = shooter("flow-");
 // The second check always reports "Heberden", as OpenMed did in a synthetic note (D-22).
@@ -36,15 +38,25 @@ try {
   await page.goto(base);
   await page.getByRole("heading", { name: "Open ClinicSafeAI from its window" }).waitFor();
 
-  // R7.5 First run: PINs must match; the passphrase is shown once and must be confirmed.
+  // R7.5, F-08 First run: the passwords must match; the passphrase is shown once and must be confirmed.
   await page.goto(`${base}#token=${hello.token}`);
   await page.getByRole("heading", { name: "Set up ClinicSafeAI" }).waitFor();
   assert.ok(!page.url().includes("token"), "token removed from the address bar");
-  await page.getByLabel("Choose a PIN (6 or more characters)").fill(PIN);
-  await page.getByLabel("Enter the PIN again").fill("111111");
-  await page.getByRole("button", { name: "Set up" }).click();
-  await page.getByText("The two PINs do not match.").waitFor();
+  const goOn = page.getByRole("button", { name: "Continue" });
+  await page.getByLabel("Choose a password (10 or more characters)").fill("too short");
+  await page.getByText("1 more", { exact: true }).waitFor();
+  await page.getByLabel("Choose a password (10 or more characters)").fill(PASSWORD);
+  await page.getByLabel("Enter the password again").fill("blue kettle eight");
+  await page.getByText("The passwords don't match yet.").waitFor();
+  assert.ok(await goOn.isDisabled(), "Continue is off until the passwords match");
   await shot(page, "setup");
+  // One that is long enough and easy is refused by the engine, and can be changed at once.
+  await page.getByLabel("Choose a password (10 or more characters)").fill("1234567890");
+  await page.getByLabel("Enter the password again").fill("1234567890");
+  await goOn.click();
+  await page.getByLabel("Choose a PIN (6 or more characters)").fill(PIN);
+  await page.getByRole("button", { name: "Set up" }).click();
+  await page.getByText("Please choose a password of 10 to 128 characters that is harder to guess").waitFor();
   const passphrase = await setUpVault(page);
   assert.ok(passphrase.length >= 24, "a recovery passphrase was shown");
   await shot(page, "home");
@@ -210,7 +222,12 @@ try {
 
   // R7.4 Settings: change the PIN, the retention period, delete one patient.
   await nav.getByRole("button", { name: "Settings" }).click();
-  await page.getByLabel("Current PIN").fill(PIN);
+  const passwordCard = page.locator(".setting", { has: page.getByRole("button", { name: "Change password" }) });
+  await passwordCard.getByLabel("Current password").fill(PASSWORD);
+  await passwordCard.getByLabel("New password (10 or more characters)").fill(NEW_PASSWORD);
+  await page.getByRole("button", { name: "Change password" }).click();
+  await page.getByText("Your password was changed.").waitFor();
+  await page.getByLabel("Your password").fill(NEW_PASSWORD);
   await page.getByLabel("New PIN (6 or more characters)").fill(NEW_PIN);
   await page.getByRole("button", { name: "Change PIN" }).click();
   await page.getByText("Your PIN was changed.").waitFor();
@@ -231,38 +248,52 @@ try {
   await restore(NEW_PIN);
   await page.getByText(`Not found on this computer: ${patient[0]}.`).waitFor();
 
-  // Spec 9.4 Five wrong PINs lock unlocking for five minutes. QA-029: the fifth wrong PIN says so
-  // at once, Unlock is off during the wait, and the wait is still shown after the page is opened again.
-  await nav.getByRole("button", { name: "Lock" }).click();
+  // F-08 Five wrong PINs, here on Restore names: everything closes and the password is asked for, with no wait.
+  await page.getByLabel("AI answer").fill(`Another summary for ${patient[0]}.`);
   for (let i = 0; i < 4; i++) {
-    await page.getByLabel("PIN").fill("000000");
-    await page.getByRole("button", { name: "Unlock" }).click();
+    await restore("000000");
     await page.getByText("That PIN was not accepted").waitFor();
   }
-  await page.getByLabel("PIN").fill("000000");
-  await page.getByRole("button", { name: "Unlock" }).click();
-  await page.getByText("Too many wrong PINs. Please wait 5 minutes, then try again.").waitFor();
-  await page.getByLabel("PIN").fill(NEW_PIN);
-  assert.ok(await page.getByRole("button", { name: "Unlock" }).isDisabled(), "Unlock is off during the wait");
+  await restore("000000");
+  const signInPage = page.getByRole("heading", { name: "Sign in", exact: true });
+  await signInPage.waitFor();
   await page.reload();
-  await page.getByText(/Too many wrong PINs\. Please wait [1-5] minutes?, then try again\./).waitFor();
-  assert.ok(await page.getByRole("button", { name: "Unlock" }).isDisabled(), "the wait is kept when the app is opened again");
-  await shot(page, "pin-locked");
+  await signInPage.waitFor();
+  await shot(page, "sign-in");
 
-  // R7.5 Recovery with the passphrase sets a new PIN and unlocks.
-  await page.getByRole("button", { name: "Forgot your PIN, or new computer?" }).click();
-  // QA-030: Recover stays off until the passphrase has its eight groups and the two PINs are valid and the same.
+  // Spec 9.4, F-34 Five wrong passwords start a wait. QA-029: the fifth says so at once, Sign in is off during
+  // the wait, and the wait is still shown after the page is opened again.
+  for (let i = 0; i < 4; i++) {
+    await signIn(page, PASSWORD);                                   // the one from before it was changed
+    await page.getByText("That password was not accepted").waitFor();
+  }
+  await signIn(page, PASSWORD);
+  await page.getByText("Too many wrong tries. Please wait 5 minutes, then try again.").waitFor();
+  const enter = page.getByRole("button", { name: "Sign in", exact: true });
+  await page.getByLabel("Password", { exact: true }).fill(NEW_PASSWORD);
+  assert.ok(await enter.isDisabled(), "Sign in is off during the wait");
+  await page.reload();
+  await page.getByText(/Too many wrong tries\. Please wait [1-5] minutes?, then try again\./).waitFor();
+  assert.ok(await enter.isDisabled(), "the wait is kept when the app is opened again");
+  await shot(page, "password-wait");
+
+  // R7.5 Recovery with the passphrase sets a new password and PIN and unlocks.
+  await page.getByRole("button", { name: "Forgot the password, or new computer?" }).click();
+  // QA-030: Recover stays off until the passphrase has its eight groups and the new password and PIN will do.
   const recover = page.getByRole("button", { name: "Recover" });
   await page.getByLabel("Recovery passphrase").fill("not the right words");
-  await page.getByLabel("New PIN (6 or more characters)").fill("ab123");
-  await page.getByText("1 more", { exact: true }).waitFor();
-  await page.getByLabel("Enter the new PIN again").fill("ab123");
-  assert.ok(await recover.isDisabled(), "Recover is off with a short passphrase and a short PIN");
+  await page.getByLabel("Choose a password (10 or more characters)").fill(RECOVERED_PASSWORD);
+  await page.getByLabel("Enter the password again").fill(RECOVERED_PASSWORD);
+  await page.getByLabel("Choose a PIN (6 or more characters)").fill(RECOVERED_PIN);
+  assert.ok(await recover.isDisabled(), "Recover is off with a short passphrase");
   await page.getByLabel("Recovery passphrase").fill("0000-0000-0000-0000-0000-0000-0000-0000");
+  await page.getByLabel("Choose a PIN (6 or more characters)").fill("ab123");
+  await page.getByText("1 more", { exact: true }).waitFor();
   assert.ok(await recover.isDisabled(), "Recover is off with a short PIN");
-  await page.getByLabel("New PIN (6 or more characters)").fill(RECOVERED_PIN);
-  assert.ok(await recover.isDisabled(), "Recover is off until the PINs match");
-  await page.getByLabel("Enter the new PIN again").fill(RECOVERED_PIN);
+  await page.getByLabel("Choose a PIN (6 or more characters)").fill(RECOVERED_PIN);
+  await page.getByLabel("Enter the password again").fill("another password");
+  assert.ok(await recover.isDisabled(), "Recover is off until the passwords match");
+  await page.getByLabel("Enter the password again").fill(RECOVERED_PASSWORD);
   await recover.click();
   await page.getByText("That recovery passphrase did not work").waitFor();
   await page.getByLabel("Recovery passphrase").fill(passphrase);
@@ -271,6 +302,10 @@ try {
   await nav.getByRole("button", { name: "Lock" }).click();
   await page.getByLabel("PIN").fill(RECOVERED_PIN);
   await page.getByRole("button", { name: "Unlock" }).click();
+  await page.getByText("Drop a file here").waitFor();
+  await nav.getByRole("button", { name: "Lock" }).click();
+  await page.getByRole("button", { name: "Use the password instead" }).click();
+  await signIn(page, RECOVERED_PASSWORD);
   await page.getByText("Drop a file here").waitFor();
   // SEC-6: Lock closed every open file; none is listed after unlocking.
   assert.equal(await page.locator(".recent .item").count(), 0, "lock closes open files");
@@ -367,10 +402,11 @@ try {
   }
 
   assert.deepEqual(errors, [], "no errors in the page");
-  const expected = new Set(["403 /v1/restore", "403 /v1/vault/unlock", "423 /v1/vault/unlock", "403 /v1/vault/recover"]);
-  assert.deepEqual(refused.filter((r) => !expected.has(r)), [], "only the deliberate wrong PINs were refused");
+  const expected = new Set(["403 /v1/restore", "423 /v1/restore", "403 /v1/vault/unlock", "403 /v1/vault/sign-in", "423 /v1/vault/sign-in",
+    "403 /v1/vault/recover", "422 /v1/vault/setup"]);
+  assert.deepEqual(refused.filter((r) => !expected.has(r)), [], "only the deliberate refusals");
   console.log("e2e flow passed: setup, review, keep is final, keep/remove, add missed, report, approve, download with header, " +
-    "report PDF, copy, restore, lock/unlock, PIN lock, settings, delete patient, recovery, pasted text, history, " +
+    "report PDF, copy, restore, lock/unlock, five wrong PINs, password wait, settings, delete patient, recovery, pasted text, history, " +
     "audit report, test lab, language, shortcuts, discard, history after lock");
 } finally {
   await browser.close();

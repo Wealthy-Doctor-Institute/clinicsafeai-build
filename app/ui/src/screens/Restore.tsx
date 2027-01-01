@@ -122,11 +122,11 @@ export function Restore() {
     }
   };
 
-  // QA-022: what was not restored is either a whole code this computer does not have, or a piece
-  // that looks like a code but lost a bracket or a character. The two are said apart.
-  const whole = (piece: string) => /^\[\s*[A-Za-z_]+\s*-\s*[0-9A-Za-z]{6}\s*\]$/.test(piece);
-  const unknownCodes = (result?.unknown_tokens ?? []).filter(whole);
-  const damaged = (result?.unknown_tokens ?? []).filter((piece) => !whole(piece));
+  // QA-022: what was not restored is either a whole code this computer does not have (or has for different
+  // details in different files, F-19), or a piece that looks like a code but lost a bracket or a character.
+  // The two are said apart.
+  const unknownCodes = (result?.unknown_tokens ?? []).filter(isCode);
+  const damaged = (result?.unknown_tokens ?? []).filter((piece) => !isCode(piece));
 
   const clear = () => {
     setText("");
@@ -205,7 +205,12 @@ export function Restore() {
           </header>
           <div className="half" aria-live="polite">
             {empty && <Example />}
-            {unknownCodes.length > 0 && <p className="banner warn" role="status">Not found {clinic ? "in the clinic’s names" : "on this computer"}: {unknownCodes.join(", ")}.</p>}
+            {unknownCodes.length > 0 && (
+              <p className="banner warn" role="status">
+                Not found {clinic ? "in the clinic’s names" : "on this computer"}: {unknownCodes.join(", ")}. If it was made here, it stands for
+                different details in different files: restore the whole answer, with its other codes.
+              </p>
+            )}
             {damaged.length > 0 && (
               <p className="banner warn" role="status">
                 {damaged.length === 1 ? "This looks like a code but is incomplete, so it was" : "These look like codes but are incomplete, so they were"} left

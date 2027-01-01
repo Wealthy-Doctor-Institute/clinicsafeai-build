@@ -241,7 +241,11 @@ class TokenVault(Protocol):
         Contract 0.6.0: a token whose case or spacing changed on the way back is read as that token;
         each value comes back as the document the tokens belong to wrote it; `unknown_tokens` lists,
         as written, the tokens this vault does not hold and what looks like a damaged token (a
-        missing bracket or character). Nothing is guessed."""
+        missing bracket or character). Nothing is guessed.
+
+        F-19, F-21: a token is read by its type and characters (`contracts.codes`), also escaped,
+        emphasised, with another dash or without both brackets. `unknown_tokens` also lists a token
+        that stands for different values in different documents when the text does not say which."""
         ...
 
 
@@ -255,39 +259,56 @@ class VaultAccess(Protocol):
 
     def state(self) -> VaultState: ...
 
-    def setup(self, pin: str, retention_days: int) -> str:
+    def setup(self, password: str, pin: str, retention_days: int) -> str:
         """Create the vault and leave it unlocked. Returns the recovery passphrase, which is
         shown once and stored nowhere (R7.5). `retention_days` has no default (D-8)."""
         ...
 
-    def unlock(self, pin: str) -> None:
-        """Open the vault for issuing tokens (R7.3). Raises wrong_pin or pin_locked; the fifth
-        wrong PIN in a row is itself answered with pin_locked (contract 0.6.0). Raises
-        recovery_needed when the vault is here but this computer holds no key or PIN that opens it
-        (0.11.0; before: vault_not_set_up), vault_other_version for a vault written by another
-        version of the app, and key_store_unavailable when the key store does not answer.
+    def sign_in(self, password: str) -> None:
+        """Open the vault with the password (0.19.0, F-08). Raises wrong_password, and password_locked
+        for the fifth wrong one in a row and each one after it. Raises recovery_needed when the vault
+        is here but this computer holds no way to its key (0.11.0), vault_other_version for a vault
+        written by another version of the app, vault_damaged for a damaged file, and
+        key_store_unavailable when the key store does not answer.
 
-        Optional ability (0.11.0), used when an implementation has it: `recovery_needed() -> bool`,
-        True while the vault is locked and no key for it is on this computer, so the lock screen
-        can offer the recovery passphrase before a PIN is typed. It never raises."""
+        Optional abilities, used when an implementation has them, and none of them raises:
+        `recovery_needed() -> bool` (0.11.0), `unlock_with() -> "password" | "pin" | "earlier_pin" | None`,
+        `choose_password_next() -> bool`, `wait_seconds() -> int | None` and `old_key_left() -> bool` (0.19.0)."""
+        ...
+
+    def unlock(self, pin: str) -> None:
+        """Open the vault again after a lock, in the same run of the app (R7.3). Raises wrong_pin, and
+        password_needed for the fifth wrong PIN in a row, twelve hours after the sign-in and when
+        nobody has signed in since the app started. With a vault of 1.7.1 or earlier the vault stays
+        locked until `choose_password`."""
+        ...
+
+    def choose_password(self, password: str) -> None:
+        """The first password of a vault of 1.7.1 or earlier, after its PIN was accepted (0.19.0)."""
         ...
 
     def lock(self) -> None:
-        """Close the vault. Safe to call in any state."""
+        """Close the vault. Safe to call in any state. The PIN opens it again for a while."""
+        ...
+
+    def close(self) -> None:
+        """Close the vault and forget its key: the password is asked for next (0.19.0)."""
         ...
 
     def check_pin(self, pin: str) -> None:
-        """Ask for the PIN again before Restore names or per-patient deletion (R7.3). Counts
-        towards the five-attempt lock."""
+        """Ask for the PIN again before Restore names or per-patient deletion (R7.3). Five wrong ones
+        in a row close the vault and raise password_needed."""
         ...
 
-    def change_pin(self, current_pin: str, new_pin: str) -> None: ...
+    def change_pin(self, password: str, new_pin: str) -> None: ...
 
-    def recover(self, recovery_passphrase: str, new_pin: str) -> None:
-        """Regain access with the recovery passphrase and set a new PIN; leaves the vault unlocked.
-        Raises recovery_failed, and recovery_locked for five wrong passphrases in a row (0.6.0).
-        A vault written by another version of the app is answered with vault_other_version and is
-        not counted as a wrong passphrase (0.11.0)."""
+    def change_password(self, password: str, new_password: str) -> None: ...
+
+    def recover(self, recovery_passphrase: str, new_password: str, new_pin: str) -> None:
+        """Regain access with the recovery passphrase, with a new password and PIN; leaves the vault
+        unlocked. Raises recovery_failed, and recovery_locked for five wrong passphrases in a row
+        (0.6.0). A vault written by another version of the app is answered with vault_other_version
+        and a damaged one with vault_damaged; neither is counted as a wrong passphrase."""
         ...
 
     def retention_days(self) -> int | None:

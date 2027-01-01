@@ -1,6 +1,6 @@
 {
   "name": "clinicsafeai-ui",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "private": true,
   "description": "ClinicSafeAI review screen (spec section 7). Talks only to the local engine API (contracts/api/openapi.yaml).",
   "type": "module",

@@ -21,7 +21,8 @@ import { Review } from "./screens/Review.tsx";
 import { Shared } from "./screens/Shared.tsx";
 import { TestLab } from "./screens/TestLab.tsx";
 import { Together } from "./screens/Together.tsx";
-import { Settings, Setup, Unlock } from "./screens/Vault.tsx";
+import { Entry, Setup } from "./screens/Entry.tsx";
+import { Settings } from "./screens/Vault.tsx";
 import { Workstation } from "./screens/Workstation.tsx";
 import type { Health, Job, Preferences, VaultStatus } from "./types.ts";
 
@@ -121,7 +122,8 @@ export function App({ connected, installed = connected, first: landing, clinic =
     api.preferences.get().then(setPrefs, () => undefined);
     whenLocked(() => {
       closeFiles();
-      setVault((v) => (v ? { ...v, state: "locked", retention_days: null } : v));
+      // The status says what opens it now: the PIN, or the password.
+      api.vault.status().then(setVault, () => setVault((v) => (v ? { ...v, state: "locked", retention_days: null } : v)));
       try { sessionStorage.removeItem(OPEN_FILES); } catch { /* nothing kept */ }
       restored.current = false;
     });
@@ -315,13 +317,19 @@ export function App({ connected, installed = connected, first: landing, clinic =
   const useServer = onUseServer && (
     <div className="gate-links"><button className="link" onClick={onUseServer}>Use the clinic’s server</button></div>
   );
-  if (vault.state === "not_set_up") return <Gate demo><Setup onDone={setVault} />{useServer}</Gate>;
-  if (vault.state === "locked") {
+  if (vault.state !== "unlocked") {
+    const entered = (s: VaultStatus) => {
+      if (s.state === "unlocked") setClosedByLock(0);
+      setVault(s);
+    };
     return (
-      <Gate demo>
-        <Unlock status={vault} closedFiles={closedByLock} onDone={(s) => { setClosedByLock(0); setVault(s); }} />
-        {useServer}
-      </Gate>
+      <I18n.Provider value={i18n}>
+        <Gate demo>
+          {vault.state === "not_set_up" ? <Setup onDone={setVault} />
+            : <Entry key={vault.unlock_with ?? "none"} status={vault} closedFiles={closedByLock} onStatus={entered} />}
+          {useServer}
+        </Gate>
+      </I18n.Provider>
     );
   }
 

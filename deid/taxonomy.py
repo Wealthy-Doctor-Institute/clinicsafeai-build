@@ -173,14 +173,21 @@ def to_canonical(label: str) -> str | None:
     return None
 
 
-# HHS OCR guidance (2012), section 3.1: three-digit ZIP areas with 20,000 or fewer
-# persons per the 2000 Census. These must be recoded to 000. HHS states this list must
-# not be relied on when more current Census data has been published; refresh it before
-# production use.
-RESTRICTED_ZIP3 = frozenset({
-    "036", "059", "063", "102", "203", "556", "692", "790", "821", "823",
-    "830", "831", "878", "879", "884", "890", "893",
-})
+# Three-digit ZIP areas that are recoded to 000 (Safe Harbor, 45 CFR 164.514(b)(2)(i)(B)): those with 20,000 or fewer
+# people by the current census. HHS's printed list goes by the census of 2000 and says to use newer figures once they are
+# out. These are the 2020 Census's, from its Demographic and Housing Characteristics File (P1, summary level 860), added
+# up by the first three digits; tests/fixtures/census has the figures and a test makes the list again from them (D-73).
+_FEW_PEOPLE = "036 059 102 202 203 204 205 369 556 692 753 772 821 823 878 879 884 893"
+# First digits no census area has: military post, single organisations, not in use. Nobody can show that more than
+# 20,000 people live there, so they are recoded too.
+_NOT_COUNTED = (
+    "001 002 003 004 005 008 055 090 091 092 093 094 095 096 097 098 099 192 213 269 311 332 340 343 "
+    "345 348 353 375 399 419 428 429 459 509 517 518 519 529 533 536 552 555 568 569 578 579 589 621 "
+    "632 642 643 649 659 663 682 694 695 696 697 698 699 702 709 715 732 733 742 771 817 818 819 839 "
+    "842 848 849 854 858 861 862 866 867 868 869 872 876 885 886 887 888 889 892 896 899 901 909 929 "
+    "938 942 962 963 964 965 966 969 987 "
+)
+RESTRICTED_ZIP3 = frozenset(f"{_FEW_PEOPLE} {_NOT_COUNTED}".split())
 
 
 # Payers whose brand reads as a person's name to the models ("Oscar", "Molina", "Kaiser

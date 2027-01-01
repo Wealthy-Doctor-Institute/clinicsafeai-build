@@ -25,6 +25,7 @@ binaries = []
 hiddenimports = []
 for package in ("app", "deid", "documents", "contracts"):
     hiddenimports += collect_submodules(package)
+hiddenimports += ["_clinicsafeai_build"]                    # written by build_launcher.py: manifest and switch key hashes
 
 # Libraries with data files, binaries or entry points that a plain import scan misses.
 for package in ("presidio_analyzer", "spacy", "thinc", "en_core_web_lg", "gliner2", "openmed", "transformers",
@@ -61,7 +62,7 @@ hiddenimports += ["webview.platforms.edgechromium" if sys.platform == "win32" el
 
 a = Analysis(                                            # noqa: F821
     [str(ROOT / "app" / "launcher" / "entry.py")],
-    pathex=[str(ROOT)],
+    pathex=[str(ROOT), str(ROOT / "build" / "generated")],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

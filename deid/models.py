@@ -18,6 +18,7 @@ entry (tests run on a plain checkout). It is recorded as unverified, and `all_ve
 from __future__ import annotations
 
 import hashlib
+import importlib
 import importlib.metadata
 import importlib.util
 import json
@@ -31,6 +32,7 @@ from pathlib import Path
 OFFLINE_ENV = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "OPENMED_OFFLINE": "1",
                "HF_HUB_DISABLE_TELEMETRY": "1"}
 MANIFEST_NAME = "MANIFEST.json"
+BUILD_LOCK = "_clinicsafeai_build"          # written into the program by scripts/build_launcher.py
 _IGNORED_NAMES = {".openmed-integrity.json"}        # written after the manifest; OpenMed verifies it itself
 _IGNORED_DIRS = {".cache", "__pycache__"}
 
@@ -42,17 +44,41 @@ class ModelIntegrityError(RuntimeError):
     """A model cannot be verified. The engine refuses to load it."""
 
 
+def packaged() -> bool:
+    """Whether this is the built app (PyInstaller sets sys.frozen), not a run from source."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def build_lock(name: str) -> str:
+    """A value the build wrote into the app itself, out of reach of what a user can set or lay beside it.
+
+    Args:
+        name: "MANIFEST_SHA256" or "DEV_KEY_SHA256".
+
+    Returns:
+        The value, or "" when the build wrote none.
+    """
+    try:
+        return str(getattr(importlib.import_module(BUILD_LOCK), name, ""))
+    except ImportError:
+        return ""
+
+
 def dev_switch(name: str) -> bool:
     """Whether the development switch `name` (DEID_DEV_*, set to "1") is honoured here. The one
     rule for every switch: DEID_DEV_UNVERIFIED_MODELS (here), DEID_DEV_ALLOW_UNENCRYPTED_DISK and
     DEID_DEV_MEMORY_KEYSTORE (app/engine).
 
-    A packaged app (PyInstaller sets sys.frozen) honours a switch only in the build workflow,
-    CI=true, the rule --self-test-vault already follows. On a physician's computer a leftover
-    variable must not turn off model verification, the disk-encryption check or the key store."""
+    A packaged app honours a switch only for the checks of the build that made it: CI=true and
+    DEID_BUILD_KEY, a random value the build leaves beside its work and never inside the app. On a
+    physician's computer no variable turns off model verification, the disk-encryption check or the
+    key store."""
     if os.environ.get(name) != "1":
         return False
-    return not getattr(sys, "frozen", False) or os.environ.get("CI") == "true"
+    if not packaged():
+        return True
+    given = hashlib.sha256(os.environ.get("DEID_BUILD_KEY", "").encode("utf-8")).hexdigest()
+    return os.environ.get("CI") == "true" and given == build_lock("DEV_KEY_SHA256")
 
 
 def enforce_offline() -> None:
@@ -110,7 +136,11 @@ def _entries(manifest: Path) -> list[dict]:
     if not manifest.is_file():
         raise ModelIntegrityError(f"no integrity manifest at {manifest}; refusing to load")
     try:
-        entries = json.loads(manifest.read_text(encoding="utf-8"))
+        data = manifest.read_bytes()
+        # The manifest lies beside the models, so a packaged app accepts only the one it was built with.
+        if packaged() and hashlib.sha256(data).hexdigest() != build_lock("MANIFEST_SHA256"):
+            raise ModelIntegrityError(f"integrity manifest at {manifest} is not the one this app was built with; refusing to load")
+        entries = json.loads(data.decode("utf-8"))
     except (OSError, ValueError) as exc:
         raise ModelIntegrityError(f"integrity manifest at {manifest} cannot be read") from exc
     if not isinstance(entries, list):

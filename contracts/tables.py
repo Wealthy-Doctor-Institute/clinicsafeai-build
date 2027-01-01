@@ -8,6 +8,8 @@ a CSV file, a sheet of a workbook, a table in a Word file and a table found on a
   PATIENT, "MRN" -> MRN, "Date of birth" -> DATE), or None.
 - `clinical_header(text)`: the header names clinical values (vital signs, lab results, doses):
   a value of such a column that has the shape of a measurement (`MEASURE`) is not an identifier.
+- `number_pairs(text)`, `names_month(pair)`: "3/14" has that shape and can be a date. Which of the two it is, the
+  header and the whole column say (`deid/columns.py`).
 - `find_header_row(rows)`: which of the first rows of a table is its header. A sheet often starts
   with a title row ("Lab results - November") above the header.
 
@@ -63,6 +65,11 @@ BY_HEADER = {header: category for category, headers in HEADER_CATEGORIES.items()
 # test table "Name" is the drug or the test.
 AMBIGUOUS_NAME_HEADERS = frozenset({"name", "fullname", "contact"})
 
+# Scores: joints, spine, lupus, skin, function; mood and memory; heart, brain, lungs, bone (D-66).
+SCORE_HEADERS = frozenset({
+    "das28", "das28crp", "das28esr", "das", "cdai", "sdai", "asdas", "basdai", "basfi", "sledai", "slicc", "bilag", "pasi", "haq",
+    "haqdi", "mhaq", "rapid3", "vas", "swollenjoints", "tenderjoints", "swollenjointcount", "tenderjointcount", "jointcount",
+    "phq2", "phq9", "gad7", "moca", "mmse", "gcs", "nihss", "nyha", "lvef", "ef", "fev1", "fvc", "dlco", "tscore", "zscore"})
 # Normalized headers of clinical values. A value of such a column that has the shape of a
 # measurement is left as written; any other value is checked like free text.
 CLINICAL_HEADERS = frozenset({
@@ -76,10 +83,6 @@ CLINICAL_HEADERS = frozenset({
     "duration", "diagnosis", "diagnoses", "dx", "icd", "icd10", "icd10code", "cpt", "code", "procedure",
     "problem", "problems", "allergy", "allergies", "reaction", "severity", "vital", "vitals", "vitalsign",
     "finding", "findings", "specimen", "method", "scale", "side", "laterality", "notes", "comment", "comments",
-    # scores: joints, spine, lupus, skin, function; mood and memory; heart, brain, lungs, bone (D-66)
-    "das28", "das28crp", "das28esr", "das", "cdai", "sdai", "asdas", "basdai", "basfi", "sledai", "slicc", "bilag", "pasi", "haq",
-    "haqdi", "mhaq", "rapid3", "vas", "swollenjoints", "tenderjoints", "swollenjointcount", "tenderjointcount", "jointcount",
-    "phq2", "phq9", "gad7", "moca", "mmse", "gcs", "nihss", "nyha", "lvef", "ef", "fev1", "fvc", "dlco", "tscore", "zscore",
     # laboratory values
     "crp", "hscrp", "esr", "ccp", "anticcp", "hba1c", "a1c", "glucose", "creatinine", "egfr", "gfr", "bun", "wbc", "rbc", "hgb", "hb",
     "hemoglobin", "haemoglobin", "hct", "hematocrit", "haematocrit", "plt", "platelets", "alt", "ast", "ggt", "albumin", "bilirubin",
@@ -87,7 +90,7 @@ CLINICAL_HEADERS = frozenset({
     "vitamind",
     # what a visit cost
     "copay", "coinsurance", "deductible", "balance", "charge", "charges", "amount", "paid", "totalpaid",
-})
+}) | SCORE_HEADERS
 # Of those, the headers whose values are free text: checked as text, never skipped.
 FREE_TEXT_HEADERS = frozenset({"notes", "comment", "comments", "finding", "findings", "diagnosis", "diagnoses",
                                "problem", "problems"})
@@ -366,8 +369,10 @@ def name_shaped(value: str) -> bool:
     text = text.strip().strip(".,;:")
     if not text or len(text) > 60 or re.search(r"\d|@|/|\\|[(){}\[\]<>=+*#%$&|]", text):
         return False
-    words = [w.strip(".'’-").lower() for w in re.split(r"[\s,]+", text) if w.strip(".'’-")]
-    if not 1 <= len(words) <= 4 or len(_VALUE_TOKEN.findall(text)) != len(words):
+    written = [w.strip(".'’-") for w in re.split(r"[\s,]+", text) if w.strip(".'’-")]
+    # "Karen A Kowalski": one capital between two names is an initial, unless all is in capitals ("NEEDS A REFILL").
+    words = [w.lower() for n, w in enumerate(written) if not (0 < n < len(written) - 1 and len(w) == 1 and w.isupper() and not text.isupper())]
+    if not 1 <= len(words) <= 4 or len(_VALUE_TOKEN.findall(text)) != len(written):
         return False
     if text == text.lower() and any(w in _SMALL_WORDS for w in words):
         return False
@@ -423,12 +428,14 @@ def column_categories(headers: list[str], values: dict[int, list[str]]) -> dict[
             out[col], sure[col] = category, certain
     person = any(out.get(c) in _PERSON_CONTEXT | set(_NAME_CATEGORIES) and sure.get(c) for c in out) or any(
         normalize_header(h) in _PERSON_CONTEXT_HEADERS for h in headers)
+    # "First" beside "Last": the two parts of a name, in a table that says nothing else about people too.
+    parts = {word for h in headers for word in [normalize_header(h)] if word in ("first", "last")}
     clinical = any(clinical_header(h) for h in headers)
     for col, category in list(out.items()):
         if category is None or sure[col]:
             continue
         column = values.get(col, [])
-        if person and names_in_any_case(column):
+        if (person or len(parts) == 2 and normalize_header(headers[col]) in _LONE_NAME_PARTS) and names_in_any_case(column):
             continue
         if clinical and not person:
             out[col] = None
@@ -471,6 +478,72 @@ def measure_like(text: str) -> bool:
     """A measurement or lab value. Five or more digits in a row are never one here: they can be a
     record number, a phone number or a ZIP code, so such a cell is checked like any other."""
     return bool(MEASURE.match(text or "")) and not re.search(r"\d{5,}", text)
+
+
+# Two numbers with a sign between them, and a cell that holds nothing else: "3/14", "~11-02", "2024-03", "3/14, 3/21",
+# "11-02 to 11-09". "14.03" and "0314" can be dates too, but only where the column is about dates (`names_month`).
+_SLASHES, _DASHES = "/\u2044\u2215\uff0f", "\\-\u2010-\u2015\u2212"
+_PAIR = rf"(\d{{1,4}})[ \t]?([{_SLASHES}{_DASHES}])[ \t]?(\d{{1,4}})"
+_JOIN = r"(?:\s*(?:[,;&]|and|to|thru|through|until|till)\s*|\s+[\-\u2013]\s+|\s+)"
+_PAIRS_ONLY = re.compile(rf"(?i)[\s~<>=\u2264\u2265(]*{_PAIR}(?:{_JOIN}{_PAIR})*[\s)?*+.]*")
+_DOTTED = re.compile(r"\s*(?:(\d{1,2})\.(\d{2})\.?|(\d{1,2})\.(\d)\.|(\d{1,2})\.(\d{4}))\s*")
+_COMPACT = re.compile(r"\s*(?!(?:19|20)\d\d)(\d\d)(\d\d)\s*")
+Pair = tuple[str, str, str]                    # the numbers as written, and "/", "-", "." or "" between them
+
+
+def number_pairs(text: str) -> tuple[Pair, ...]:
+    """
+    The pairs of numbers a cell holds, when it holds nothing else.
+
+    Args:
+        text (str): The cell, as written.
+
+    Returns:
+        tuple[Pair, ...]: ("3", "/", "14") for "3/14", two pairs for "11-02 to 11-09"; empty for "7.4", "3/14/24",
+            "128/82 mmHg" or words.
+    """
+    text = text or ""
+    if _PAIRS_ONLY.fullmatch(text):
+        return tuple((m[1], "/" if m[2] in _SLASHES else "-", m[3]) for m in re.finditer(_PAIR, text))
+    if match := _DOTTED.fullmatch(text):
+        first, second = (part for part in match.groups() if part)
+        return ((first, ".", second),)
+    if match := _COMPACT.fullmatch(text):
+        return ((match[1], "", match[2]),)
+    return ()
+
+
+def pair_spans(text: str) -> list[tuple[int, int]]:
+    """Where each date of a cell that lists several stands ("2023-11 to 2024-02"), so that each keeps its year; else empty."""
+    return [m.span() for m in re.finditer(_PAIR, text)] if len(number_pairs(text)) > 1 else []
+
+
+def has_year(pair: Pair) -> bool:
+    """A year with a month ("2024-03", "3/2024"): a date wherever it stands."""
+    year, month = (pair[0], pair[2]) if len(pair[0]) == 4 else (pair[2], pair[0])
+    return len(year) == 4 and len(month) <= 2 and 1900 <= int(year) <= 2099 and 1 <= int(month) <= 12
+
+
+def names_month(pair: Pair, event: bool = False) -> bool:
+    """
+    Whether a pair of numbers can be a date that names its month, which Safe Harbor does not let stay.
+
+    Args:
+        pair (Pair): The pair (`number_pairs`).
+        event (bool): It stands where a date is expected ("Started"): "12/99", "14.03" and "0314" are then dates too.
+
+    Returns:
+        bool: True for "3/14", "14/3", "11-02" and "2024-03"; False for "120/80" and "28/30".
+    """
+    first, sign, second = pair
+    if has_year(pair):
+        return True
+    if max(len(first), len(second)) > 2 or sign in (".", "") and not event:
+        return False
+    a, b = int(first), int(second)
+    if 1 <= a <= 12 and 1 <= b <= 31 or 1 <= b <= 12 and 1 <= a <= 31:
+        return True
+    return event and sign in ("/", "-") and (1 <= a <= 12 and len(second) == 2 or 1 <= b <= 12 and len(first) == 2)
 
 
 _LABEL = re.compile(r"^[^\W\d_][\w '’/&().#%+^-]*$")

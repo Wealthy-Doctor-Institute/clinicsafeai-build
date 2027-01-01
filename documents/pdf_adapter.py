@@ -46,7 +46,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import SimpleNamespace
-from xml.etree import ElementTree as ET
 
 from pdfminer.ascii85 import ascii85decode, asciihexdecode
 from pdfminer.converter import PDFPageAggregator
@@ -62,7 +61,7 @@ from pdfminer.utils import MATRIX_IDENTITY, decode_text
 from contracts import CanonicalDocument, Locator, Page
 from contracts.tables import field_category, name_shaped
 
-from . import _ink, ocr, pages, picture_checks
+from . import _ink, _xml, ocr, pages, picture_checks
 from ._page_work import OFF, moved_to, page_work
 from ._side_by_side import side_by_side
 from ._text import plain_breaks
@@ -792,13 +791,9 @@ class _Reader:
         stream = resolve1(catalog.get("Metadata"))
         if not isinstance(stream, PDFStream):
             return
-        data = stream.get_data()
-        if b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
-            self.inv.block(UNKNOWN_PART)
-            return
         try:
-            root = ET.fromstring(data.strip(b"\x00 \r\n\t"))
-        except ET.ParseError:
+            root = _xml.parse(stream.get_data().strip(b"\x00 \r\n\t"))
+        except _xml.UnreadableXml:
             self.inv.block(UNKNOWN_PART)
             return
         for element in root.iter():

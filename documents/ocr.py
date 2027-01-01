@@ -5,7 +5,7 @@ and the words come back through standard output, so neither the picture nor its 
 written to disk (CLAUDE.md invariant 4), and Tesseract is given no address to fetch (invariant 1).
 Its messages are never logged: they can quote the picture's text.
 
-Where Tesseract is found, first match wins: the program named by DEID_TESSERACT, a `tesseract`
+Where Tesseract is found, first match wins: the program named by DEID_TESSERACT (not in the built app), a `tesseract`
 folder next to the built app (scripts/build_launcher.py --tesseract), the PATH (development runs
 only), Homebrew's folders on macOS, and on Windows the folders the Tesseract installers use. Its language data is taken from a `tessdata`
 folder next to the program when there is one, otherwise from Tesseract's own default.
@@ -52,12 +52,13 @@ class Word:
 
 
 def _candidates() -> list[Path]:
-    named = os.environ.get("DEID_TESSERACT")
+    frozen = getattr(sys, "frozen", False)
+    # The built app runs no program a variable names: it would be handed every page picture.
+    named = None if frozen else os.environ.get("DEID_TESSERACT")
     if named:
         return [Path(named)]
     exe = "tesseract.exe" if sys.platform == "win32" else "tesseract"
     found = []
-    frozen = getattr(sys, "frozen", False)
     if frozen:
         found += [Path(sys.executable).parent / "tesseract" / exe, Path(getattr(sys, "_MEIPASS", "")) / "tesseract" / exe]
     else:
@@ -66,6 +67,8 @@ def _candidates() -> list[Path]:
         on_path = shutil.which("tesseract")
         if on_path:
             found.append(Path(on_path))
+    if frozen and sys.platform == "linux":
+        found.append(Path("/usr/bin/tesseract"))             # a Linux build (not shipped) carries none
     if sys.platform == "darwin":
         found += [Path("/opt/homebrew/bin/tesseract"), Path("/usr/local/bin/tesseract")]   # Homebrew
     if sys.platform == "win32":

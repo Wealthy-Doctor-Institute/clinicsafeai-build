@@ -26,7 +26,8 @@ from typing import Callable, Iterable, Iterator
 
 from presidio_analyzer import AnalysisExplanation, EntityRecognizer, RecognizerResult
 
-from .chart_patterns import chart_hits, name_run
+from .chart_patterns import _no_name, chart_hits, name_run
+from .deadline import check
 from .misread import mended_lines
 from .models import model_path, verify_model_dir
 from .names import COMMON_WORDS, PARTICLES
@@ -51,6 +52,7 @@ def chunk_text(text: str, max_chars: int = 1000) -> Iterator[tuple[int, str]]:
     start = 0
     n = len(text)
     while start < n:
+        check()
         end = min(start + max_chars, n)
         if end < n:
             window = text[start:end]
@@ -80,12 +82,14 @@ _MONTH_INTL = (r"(?:janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[uû]t|sep
                r"janeiro|fevereiro|mar[çc]o|junho|julho|setembro|outubro|novembro|dezembro)")
 _DIGIT_WORD = r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)"
 _ID = r"(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]{3,19}"  # must contain a digit
+_MARK = r"(?:number\b|num\b\.?|no\b\.?|id\b|#)"
+_SHORT_ID = r"(?=[A-Za-z0-9-]{0,2}\d)[A-Za-z0-9](?:[A-Za-z0-9-]?[A-Za-z0-9])?(?![\w-]|[./:]\d|[ ]+of[ ]+\d)"  # one to three characters
 _LBL_SEP = r"(?i:\s*(?:id|no\.?|number|num|#)?\s*[:#]?\s*)"
 # A name token: capitalized word with at least one lowercase letter (excludes MRN, DOB).
 # Latin-1 and Latin Extended-A letters are included so "José Peña-Álvarez" and "Łukasz" match.
 # Latin Extended Additional holds the Vietnamese letters, capitals and small ones in turn.
-_UP = "A-ZÀ-ÖØ-ÞĀ-ſΑ-ΩΆ-ΏА-ЯЁẠ-ỹ"         # Latin, Greek and Cyrillic capitals
-_LO = "a-zß-öø-ÿĀ-ſα-ωά-ώа-яёẠ-ỹ"
+_UP = "A-ZÀ-ÖØ-ÞĀ-ɏΑ-ΩΆ-ΏА-ЯЁḀ-ỿ"         # Latin, Greek and Cyrillic capitals
+_LO = "a-zß-öø-ÿĀ-ɏα-ωά-ώа-яёḀ-ỿ"
 _NAME_TOK = rf"(?:[{_UP}][{_LO}][{_UP}{_LO}'’-]*|[{_UP}]['’][{_UP}][{_LO}][{_UP}{_LO}'’-]*)"     # "O'Neil-Watkins" whole
 # A name may start only where a run of name characters starts ("Aa'-Aa'-..." is tried once, not from each
 # capital in it): without this, two credential patterns took quadratic time on such a run (SEC-10).
@@ -178,6 +182,11 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("SSN", r"\b(?i:ssn|social security(?: number| no\.?)?)\s*[:#]?\s*(?P<v>\d{3}-?\d{2}-?\d{4})\b", 0.95),
     ("SSN", r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b", 0.85),
     ("MRN", r"\b(?i:mrn|mr#|medical record(?: number| no\.?| #)?|chart(?: number| no\.?| #))\s*[:#]?\s*(?P<v>" + _ID + r")\b", 0.95),
+    # After a label that names nothing else, one figure is a record number ("MRN: 7", "Chart #77"); "Chart 2" may be a
+    # figure and "Chart #2 of 3" a part, and "Chart: 2 views" counts, so a bare colon needs the end of the field.
+    ("MRN", r"\b(?i:m\.?r\.?n\b\.?(?:[ ]?" + _MARK + r")?|mr[ ]?#|(?:medical record|chart)[ ]?" + _MARK + r")[ \t]*(?i:is\b)?[ \t]*[:#=]{0,2}[ \t]*(?P<v>" + _SHORT_ID + r")", 0.95),
+    ("MRN", r"\b(?i:medical record|chart)[ \t]*:[ \t]*(?P<v>" + _SHORT_ID + r")(?=[ \t]*(?:$|[\n,;.)|]|[ ]{2}|\t))", 0.95),
+    ("ID", r"\b(?i:(?:patient|pt)[ ]?id\b[ ]?" + _MARK + r"?)[ \t]*[:#=]{0,2}[ \t]*(?P<v>" + _SHORT_ID + r")", 0.9),
     ("MRN", r"\b(?i:(?:old|prior|previous|former|new) chart|chart id)\s*[:#]\s*(?P<v>" + _ID + r")\b", 0.95),
     ("HEALTH_PLAN", r"\b(?i:member|subscriber|policy|insurance|beneficiary|medicaid|medicare|plan|group)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
     ("ACCOUNT", r"\b(?i:account|acct|billing|invoice)" + _LBL_SEP + r"(?P<v>" + _ID + r")\b", 0.9),
@@ -237,9 +246,7 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     # 89; the filter and the transform decide (QA-002).
     ("DATE", r"(?<![A-Za-z])(?i:dob|d\.o\.b\.?|date of birth|birth ?date|year of birth|birth year|born(?: in)?)"
              r"[ \t]*[:#]?[ \t]*(?P<v>(?:18|19|20)\d{2})\b(?![/.-]\d)", 0.9),
-    # Ages (the transform decides: only ages over 89 are identifiers)
-    ("AGE", r"\b(?P<v>(?i:ninety|one hundred|a hundred)(?:[- ](?i:one|two|three|four|five|six|seven|eight|nine))?)"
-            r"[- ](?i:years?|yrs?)[- ](?i:old)\b", 0.9),                              # "ninety-two-year-old"
+    # Ages (the transform decides: only ages over 89 are identifiers; more ways to write one in deid/chart_patterns.py)
     ("AGE", r"\b(?P<v>\d{1,3})[- ](?:year|yr)s?[- ]old\b", 0.9),
     ("AGE", r"\b(?i:age[d]?|aged)\s*:?\s*(?P<v>\d{1,3})\b", 0.85),
     ("AGE", r"\b(?P<v>\d{1,3})\s*(?i:yo|y/o|y\.o\.|yrs? old)\b", 0.85),
@@ -288,6 +295,7 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     ("PERSON", r"\b(?i:accompanied|brought(?:[ \t]+in)?|driven(?:[ \t]+in)?|visited|picked[ \t]+up)[ \t]+(?i:by)[ \t]+"
                r"(?P<v>" + _NAME_TOK + r"(?: [A-Z]\.)? " + _NAME_TOK + r")\b", 0.85),
     # "Gallagher, Richard MD": surname first, then the credential (held-out benchmark, D-36).
+    ("DOCTOR", r"(?<![\w.])(?P<v>(?:[A-Z]\.[ ]?){1,2}" + _NAME_TOK + r"),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),      # "W. May MD"
     ("DOCTOR", _RUN_START + r"(?P<v>" + _NAME_TOK + r", " + _NAME_TOK + r"(?: [A-Z]\.?)?),? (?:MD|DO|NP|PA-C|RN|PhD|FACR)\b", 0.85),
     # "Cardiology (Weaver)": a consultant's surname in brackets after a specialty or service.
     ("DOCTOR", r"\b(?i:" + _SERVICE + r")\s*\((?:Dr\.?\s+)?(?P<v>(?!" + _EPONYM_WORDS + r"\))" + _NAME_TOK
@@ -332,7 +340,7 @@ _PATTERNS: list[tuple[str | None, str, float]] = [
     # A capitalized name right after a kinship or caregiver word ("daughter Ana Ruiz",
     # "son, Jacob", "Caregiver: Mateo Silva"). Conditions and verbs are excluded ("Mother Breast
     # cancer", "Father Deceased"). Safe Harbor covers identifiers of relatives and household members.
-    ("PERSON", r"\b(?i:" + _KIN_WORDS + r")[ \t]*[,:]?[ \t]*(?P<v>(?!(?i:" + _KIN_STOP + r")\b)" + _NAME_TOK
+    ("PERSON", r"\b(?i:" + _KIN_WORDS + r")(?:[ \t]*[,:]?|[ \t]+of[ \t]+(?:the[ \t]+)?(?i:patient|pt)[ \t]*[,:])[ \t]*(?P<v>(?!(?i:" + _KIN_STOP + r")\b)" + _NAME_TOK
                + r"(?: (?!(?i:" + _KIN_STOP + r")\b)" + _NAME_TOK + r")?)", 0.85),
     # The patient's employer ("works at Ely Lumber Co", "retired from Harlan County Schools"):
     # Safe Harbor covers identifiers of employers.
@@ -361,7 +369,7 @@ _FACILITY_COMMON = {
 }
 _FACILITY_SUFFIX = re.compile(r"(?:Hospital|Medical Center|Medical Group|Clinic|Health System|Healthcare|"
                               r"Health|Infirmary|Rheumatology|Associates|Specialists|Physicians)$")
-_DOCTOR_TRAIL = re.compile(r",?\s+(?:MD|DO|NP|PA-C|RN|PhD|FACR)\b.*$")
+_DOCTOR_TRAIL = re.compile(r"(?:,|(?<![\s,]))\s+(?:MD|DO|NP|PA-C|RN|PhD|FACR)\b.*$")
 
 
 # A pasted table: a first line made of column labels, then rows with the same number of cells. The
@@ -387,7 +395,9 @@ _TABLE_CELL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ./-]{2,24}")
 # path longer than any written label: both are read (D-56).
 _FIELD_PLACE = r"(?:(?:\[\d{1,7}\]){1,16}/)?"
 _FIELD_PATH = r"(?:[^\s/:;|]{1,80}/){2,64}[^\s/:;|]{1,80}"
-_FIELD = re.compile(r"(?:^|(?<=[\n\t|;])|(?<=\S  ))[ \t]*(?:\(?\w{1,2}[).][ \t]+)?" + _FIELD_PLACE
+_FIELD_START = re.compile(r"(?:^|(?<=[\n\t|;])|(?<=\S  ))")
+_GAP = re.compile(r"[ \t]*+")
+_FIELD = re.compile(r"[ \t]*+(?:\(?\w{1,2}[).][ \t]+)?" + _FIELD_PLACE
                     + r"(?P<label>[^\W\d_][\w /&'’()#.\[\]-]{0,60}?|" + _FIELD_PATH + r")[ \t]*"
                     r"(?::|=|[ \t]-[ \t])[ \t]*(?=(?P<rest>[^\n\t|;]{0,200}))")      # looked at, so the next field is read too
 _SMALL_SURNAME = re.compile(r"([^\W\d_a-z][\w'’-]+(?:[ ][^\W\d_a-z][\w'’.-]*){0,2})[ ](?:Do|To|So|An|My|In|On|No)")
@@ -403,7 +413,27 @@ _FIELD_CREDENTIALS = sorted(
 _FIELD_END = re.compile(r"[ \t]{2,}|[ \t]*\(|[ \t]+-[ \t]|\d|@|[;/]|,[ \t]*(?:"
                         + "|".join(re.escape(c) for c in _FIELD_CREDENTIALS) + r")(?![A-Za-z])")
 _NAME_FIELDS = ("PATIENT", "PERSON", "DOCTOR")
+_CAPITALS_INITIAL = re.compile(rf"([{_UP}][{_UP}'’-]+) [A-Z] ([{_UP}][{_UP}'’-]+)")
 _CODE_FIELDS = ("MRN", "SSN", "ACCOUNT", "HEALTH_PLAN", "LICENSE", "ID", "DEVICE", "VEHICLE")
+
+
+def _fields(text: str):
+    """The fields of a text, as `_FIELD.finditer` would give them from every place a field can start.
+
+    The places inside one run of spaces and tabs read the same label, so only the first of them is tried:
+    a run of n tabs is read once and not n times (F-37).
+    """
+    done = tried = -1
+    for at in _FIELD_START.finditer(text):
+        start = at.start()
+        if start < done or start <= tried:
+            continue
+        m = _FIELD.match(text, start)
+        if m:
+            done = m.end()
+            yield m
+        else:
+            tried = _GAP.match(text, start).end()
 
 
 def field_hits(text: str) -> list[tuple[int, int, str, float]]:
@@ -413,7 +443,7 @@ def field_hits(text: str) -> list[tuple[int, int, str, float]]:
     from .taxonomy import drug_like
 
     out = []
-    for m in _FIELD.finditer(text):
+    for m in _fields(text):
         category, sure = field_category(_FIELD_ASIDE.sub("", m.group("label")))
         if category is None:
             continue
@@ -452,14 +482,18 @@ def field_hits(text: str) -> list[tuple[int, int, str, float]]:
         parts = [p.strip() for p in value.split(",")]
         if len(parts) > 1 and _next_label(parts[1].split()[0] if parts[1] else ""):
             parts = [*parts[:1], "", ""]            # "Brian Ramirez, DEA"
-        if len(parts) == 2 and all(name_shaped(p) and len(p.split()) <= 2 for p in parts):
-            pass                                    # "Turner, Grace": surname first
+        if len(parts) == 2 and all(name_shaped(p) and len(p.split()) <= 2 for p in parts) and not (
+                value.islower() and any(_no_name(w) and w not in COMMON_WORDS for p in parts for w in p.split())):
+            pass                                    # "Turner, Grace": surname first; "heart disease, lupus" is none
         elif len(parts) > 1:
             value = parts[0]
             stop = lead + len(value)
         whole_field = not rest[lead + len(value):stop].strip(" \t.,:")
         # "Employee name: Shabnam B. Do": a small word written as a surname after a given name
         named = _SMALL_SURNAME.fullmatch(value) if sure else None
+        if category == "PATIENT" and (m := _CAPITALS_INITIAL.fullmatch(value)) and not any(_no_name(w) and w.lower() not in COMMON_WORDS for w in m.groups()):
+            out.append((start + lead, start + lead + len(value), category, 0.86))     # "KAREN A MAY"; "NEEDS A REFILL" is none
+            continue
         if not value or not name_shaped(named.group(1) if named else value) or (len(value.split()) == 1 and drug_like(value)):
             continue
         words = (named.group(1) if named else value).replace(",", " ").split()
@@ -477,12 +511,24 @@ def field_hits(text: str) -> list[tuple[int, int, str, float]]:
 
             first_ok = (words[0].lower() not in _FIELD_STOP or (words[0].lower() in GIVEN_WORD_NAMES and len(words) > 1)) \
                 and not (len(words) == 1 and words[0].lower() in _ONE_WORD_STOP)
-            if not whole_field or not first_ok or any(w.lower() in _FIELD_STOP for w in words[1:]):
+            if not whole_field or not first_ok or _stopped(words):
                 continue
-        elif any(w.lower() in _FIELD_STOP for w in words[1:]):
+        elif _stopped(words):
             continue
         out.append((start + lead, start + lead + len(value), category, 0.9 if sure else 0.86))
     return out
+
+
+def _stopped(words: list[str]) -> bool:
+    """Whether a word after the first shows that a field's value is no name. An initial ("Karen A Kowalski") shows nothing,
+    and neither does a last word that is a surname too: no sentence ends with "may" ("KAREN MAY", "John Will")."""
+    capitals = all(w.isupper() for w in words)
+    for n, word in enumerate(words[1:], 1):
+        last = n == len(words) - 1
+        if word.lower() in _FIELD_STOP and not (last and word[:1].isupper() and word.lower() in COMMON_WORDS
+                                                or not last and len(word) == 1 and word.isupper() and not capitals):
+            return True
+    return False
 
 
 _FIELD_STOP = (frozenset(_LOWER_NAME_STOP.split("|")) - {"see"}) | frozenset(

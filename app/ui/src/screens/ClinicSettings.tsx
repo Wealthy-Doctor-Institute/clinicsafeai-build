@@ -19,7 +19,7 @@ export function ClinicSettings({ before, version, installed = false }: { before?
   const roles = useClinic()?.user.roles ?? [];
   const manages = roles.includes("manage");
   const brings = installed && roles.includes("restore");
-  const [namesHere, setNamesHere] = useState(false);     // saved on this computer before it worked with the server
+  const [namesHere, setNamesHere] = useState<"password" | "earlier_pin" | null>(null);     // saved on this computer before it worked with the server
   const [pin, setPin] = useState("");
   const [status, setStatus] = useState<ClinicStatus | null>(null);
   const [current, setCurrent] = useState("");
@@ -40,7 +40,7 @@ export function ClinicSettings({ before, version, installed = false }: { before?
   }, [manages]);
 
   useEffect(() => {
-    if (brings) api.connection.get().then((c) => setNamesHere(c.names_here === true), () => undefined);
+    if (brings) api.connection.get().then((c) => setNamesHere(c.names_here ? c.names_open_with ?? "password" : null), () => undefined);
   }, [brings]);
 
   const run = (place: Place, work: () => Promise<string>) => async (e?: FormEvent) => {
@@ -138,7 +138,7 @@ export function ClinicSettings({ before, version, installed = false }: { before?
         {namesHere && (
           <Setting name={t("names.title")} note={t("names.note")}>
             <form onSubmit={(e) => void bringNames(e)}>
-              <label className="field">{t("names.pin")}
+              <label className="field">{t(namesHere === "earlier_pin" ? "names.pin" : "names.password")}
                 <input type="password" autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value)} /></label>
               <button type="submit" disabled={busy || !pin}>{t("names.go")}</button>
             </form>

@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import copy
 import re
+from bisect import bisect_right
 
 from contracts.tables import field_label_before
 
+from .ages import age_span, decade_of_many
 from .chart_patterns import _CARE_HOME, _FACILITY, _ROAD, _UNIT, KIN, ROAD_MORE
 from .context import BASE_VERBS, person_context
+from .deadline import check
 from .names import NAME_TYPES
-from .precision import _EMPLOYER_BEFORE, WORD_NAMES, doubtful_ranges, inside, trim_name
+from .precision import _EMPLOYER_BEFORE, WORD_NAMES, _joined, doubtful_ranges, inside, trim_name
 from .proof import (BY_DOCTOR, FOUND, HARMLESS, HELD, answer, date_verdict, digits, field_name, generic, name_verdict, number_verdict, place_verdict, plain,
                     street_verdict)
 from .taxonomy import COUNTRIES, COUNTRY_CODES, PAYER_NAMES, US_STATES, to_canonical
@@ -90,7 +93,6 @@ _RELATIVE_HEAD = re.compile(r"(?:" + KIN + r")[ \t]+(?=[^\W\d_a-z])")
 # The time of day after a date, whole or cut ("09.01.2025 08" before ":41"). Four digits are one only after a year or a wide gap.
 _TIME_AFTER = re.compile(r"(?<=\d)(?:[ \t]*,|[ \t]+(?:at|@))?[ \t]+(?:\d{1,2}:\d{2}(?::\d{2})?(?:[ \t]?[AaPp]\.?[Mm]\b\.?)?|\d{1,2}(?=$)|(?:[01]\d|2[0-3])[0-5]\d)$")
 _CREDENTIAL_NAMES = re.compile(CREDENTIAL_ALONE + r"(?:[\s,/&]+" + CREDENTIAL + r")*")
-_AGE_NUMBER = re.compile(r"\d{1,3}(?![\d./])")
 _LINE_LABEL = re.compile(r"[ \t]*[\w #./]{1,24}:")
 
 
@@ -345,15 +347,10 @@ def _forms(text: str, start: int, end: int, entity: str, rules: bool, score: flo
             elif " " in text[a:b] and generic(text[a:b]):
                 continue
         elif kind == "AGE":
-            m = _AGE_NUMBER.search(text, a, b)
-            if misread := re.match(r"(\d)[OolI](?!\w)", text[a:b]):
-                if misread.group(1) == "9":             # "9l-year-old": over 89, and no figure an age can be read from
-                    out.append((a, a + 2, "ID", FOUND))
-                continue
-            if m:
-                a, b = m.span()
-                if a and text[a - 1].isdigit():
-                    continue                            # "974" of "1974"
+            said = age_span(text, a, b)
+            if said is None or score < 0.3 and decade_of_many(text, *said):
+                continue                                # a weak guess on "in the nineties"
+            a, b = said
         elif kind == "DATE":
             if not rules and (first := _DATE_BEGINS.search(text, a, b)):
                 lead = _strip(text, a, first.start())
@@ -405,7 +402,9 @@ def _forms(text: str, start: int, end: int, entity: str, rules: bool, score: flo
             if glued := re.search(r"(?i)(?<=\d)(?:dob|ssn|acct|tel|ph)(?=\d)", text[a:b]):
                 b = a + glued.start()                   # "mrn7731904dob01/02/1950"
             if kind in _NUMBERS:
-                span = _number_form(text, a, b, named is not None or rules and score >= 0.8)      # a rule read its label
+                known = rules and score >= 0.8          # a rule read its label
+                one = known and kind == "MRN" and b - a == 1 and text[a].isdigit()      # "MRN: 7"
+                span = (a, b, FOUND) if one else _number_form(text, a, b, named is not None or known)
                 if span is None:
                     continue
                 a, b, verdict = span
@@ -473,6 +472,13 @@ def _street(text: str, start: int, end: int) -> tuple[int, int, str, str]:
     return start, end, "STREET", street_verdict(text, start, end)
 
 
+def inside_any(ranges: list[tuple[int, int]], start: int, end: int) -> bool:
+    """Whether one of the ranges reaches into [start, end)."""
+    merged, ends = _joined(ranges)
+    at = bisect_right(ends, start)
+    return at < len(merged) and merged[at][0] < end
+
+
 def _clinical_verdict(text: str, start: int, end: int, kind: str, proven: list[tuple[int, int]], doubtful: list[tuple[int, int]]) -> str:
     """A name or a place that lies in clinical text but for words of a clinical vocabulary ("Stage IIIC", "R IJ
     Cordis") is none; one in a doubtful range is asked about; "Maria Romberg" is a name."""
@@ -486,7 +492,7 @@ def _clinical_verdict(text: str, start: int, end: int, kind: str, proven: list[t
     free = [w for w in words if not inside(proven, *w)]
     if len(free) < len(words) and all(text[a:b].islower() for a, b in free) and re.search(r"[A-Z]", text[start:end]):
         return HARMLESS                                  # "Stage IIIC ovarian": every capital in it is proven
-    if len(free) == len(words) and not any(a < end and start < b for a, b in doubtful):
+    if len(free) == len(words) and not inside_any(doubtful, start, end):
         return FOUND
     if len(free) < len(words) and all(plain(text[a:b]) or b - a == 1 for a, b in free):
         return HARMLESS
@@ -514,6 +520,7 @@ def refine(text: str, results: list, clinical: list[tuple[int, int]] = ()) -> li
     """
     out, doubtful = [], None
     for r in results:
+        check()
         entity = to_canonical(r.entity_type)
         if entity is None or r.entity_type == "DETECTOR_ERROR":
             out.append(r)

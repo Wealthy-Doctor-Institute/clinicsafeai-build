@@ -21,6 +21,7 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "not_found": (404, "That action is not available. Please restart the app and try again."),
     "method_not_allowed": (405, "That action is not available. Please restart the app and try again."),
     "invalid_request": (422, "That request could not be read. Please try again."),
+    "too_many_files": (409, "Too many files are open. Please close some of them, then add this one again."),
     "file_too_large": (413, "This file is too large to check. Please split it into smaller files and try again."),
     "unsupported_type": (415, "This type of file is not supported yet. Please use a text, Word, Excel, CSV, PDF or "
                               "picture (PNG, JPEG, TIFF) file."),
@@ -94,17 +95,24 @@ PROBLEMS: dict[str, tuple[int, str]] = {
     "vault_exists": (409, "ClinicSafeAI is already set up on this computer."),
     "vault_locked": (423, "ClinicSafeAI is locked. Please enter your PIN to continue."),
     "wrong_pin": (403, "That PIN was not accepted. Please try again."),
-    "pin_locked": (423, "Too many wrong PINs. Please wait a few minutes, then try again."),
+    "pin_locked": (423, "Too many wrong PINs. Please wait, then try again."),
+    "no_pin": (409, "There is no PIN on this computer yet. Please choose one in Settings, then try again."),
+    "password_locked": (423, "Too many wrong passwords. Please wait, then try again."),
+    "password_needed": (423, "Please sign in with your password."),
     "recovery_failed": (403, "That recovery passphrase did not work. Please check it and try again."),
     "recovery_locked": (423, "Too many wrong recovery passphrases. Please wait a few minutes, then try again."),
-    "invalid_pin": (422, "Please choose a PIN of 6 to 64 characters."),
+    "invalid_pin": (422, "Please choose a PIN of 6 to 64 characters that is harder to guess: not one character again and again, "
+                         "and not a plain run such as 123456."),
     "invalid_retention": (422, "Please enter how many days to keep records: a whole number from 1 to 3650."),
     "invalid_token": (422, "Please enter a patient code, for example [PATIENT-7K3Q9F]."),
     # contract 0.11.0 (D-52): the saved names are here, the way into them is not
-    "recovery_needed": (409, "This computer does not have the key to your saved names, so your PIN cannot open "
-                             "them. Please use your recovery passphrase."),
+    "recovery_needed": (409, "This computer does not have the key to your saved names, so they can't be opened "
+                             "here. Please use your recovery passphrase."),
     "vault_other_version": (409, "The names saved on this computer were written by another version of "
                                  "ClinicSafeAI. Please install the newest version, then try again."),
+    "vault_damaged": (409, "The file with the saved names is damaged, so ClinicSafeAI can't open it. Your password and your "
+                           "recovery passphrase are not the reason. Put back a copy of it: see “The file with the saved names is "
+                           "damaged” in the install guide."),
     "key_store_unavailable": (503, "ClinicSafeAI could not get the key to your saved names from this computer. "
                                    "Nothing was changed. Please close ClinicSafeAI, open it again and try once more."),
     "vault_not_available": (501, "The vault is not available in this mode."),
@@ -121,7 +129,8 @@ PROBLEMS: dict[str, tuple[int, str]] = {
                            "Ask whoever manages ClinicSafeAI for a new one."),
     "code_refused": (403, "Those six digits did not match. Type the ones that show in your authenticator app now."),
     "enrolment_over": (409, "This took too long. Please start your first sign-in again."),
-    "invalid_password": (422, "Please choose a password of 10 to 128 characters."),
+    "invalid_password": (422, "Please choose a password of 10 to 128 characters that is harder to guess: not one character again and "
+                              "again, and not a plain run such as 1234567890."),
     "invalid_account": (422, "Please check the fields: a name, a login of 3 to 40 letters, digits, dots or dashes, and at "
                              "least one thing the person may do."),
     "login_taken": (409, "Somebody already has that login. Please choose another."),
@@ -178,9 +187,25 @@ def is_disk_full(exc: BaseException | None) -> bool:
     return False
 
 
+def is_vault_damaged(exc: BaseException | None) -> bool:
+    """Whether a damaged file of saved names is behind an error, as its database says it (F-36): most of such a file can open,
+    and the damaged part is met later."""
+    while exc is not None:
+        if type(exc).__module__.startswith("sqlcipher3") and any(
+                said in str(exc) for said in ("is malformed", "is not a database")):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def not_the_file(exc: BaseException | None) -> str | None:
+    """The code of an error that says nothing of the file being checked: no room on the disk, or damaged saved names."""
+    return "disk_full" if is_disk_full(exc) else "vault_damaged" if is_vault_damaged(exc) else None
+
+
 def unexpected(exc: Exception) -> "Problem":
     """What a person is told of an error nobody foresaw."""
-    return Problem("disk_full" if is_disk_full(exc) else "internal_error")
+    return Problem(not_the_file(exc) or "internal_error")
 
 
 class Problem(Exception):

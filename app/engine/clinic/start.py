@@ -46,6 +46,9 @@ _WRONG_PASSPHRASE = ("That recovery passphrase does not open this copy of the cl
                      "Please try again.")
 _OTHER_VERSION = ("The clinic's saved names were written by another version of ClinicSafeAI. Install the newest version on "
                   "the server.")
+_DAMAGED = ("The file with the clinic's saved names in {folder} is damaged. Nothing was changed, and no passphrase is wrong. Put the "
+            "newest copy from the backup folder back in its place (Moving the server, in the server guide), then start the "
+            "server again.")
 _PORT_USED = "ClinicSafeAI's server can't start: another program uses port {port} on this computer."
 
 
@@ -141,7 +144,7 @@ def _start_again(files: ServerFiles, store) -> None:
 def _vault(files: ServerFiles, store):
     from deid.vault.clinic import VaultMissing, open_clinic_vault, recover_clinic_vault
     from deid.vault.keys import RecoveryFailed, VaultLocked
-    from deid.vault.store import VaultKeyError, VaultOutOfReach, VaultVersionError
+    from deid.vault.store import VaultDamaged, VaultKeyError, VaultOutOfReach, VaultVersionError
 
     try:
         _start_again(files, store)
@@ -155,6 +158,8 @@ def _vault(files: ServerFiles, store):
         raise StartError(_MISSING.format(folder=files.home), 10) from None
     except VaultVersionError:
         raise StartError(_OTHER_VERSION, 10) from None
+    except VaultDamaged:
+        raise StartError(_DAMAGED.format(folder=files.home), 10) from None
     except (VaultLocked, VaultKeyError):
         raise StartError(_NO_KEY, 10) from None
     except VaultOutOfReach as exc:

@@ -153,11 +153,18 @@ export type VaultStateName = "not_set_up" | "locked" | "unlocked";
 export interface VaultStatus {
   state: VaultStateName;
   retention_days: number | null;
-  /** Present while the wait after five wrong PINs runs (contract 0.6.0). */
-  pin_wait_seconds?: number;
-  /** Present, and true, while the saved names are locked and this computer holds no key or PIN for
-   * them (contract 0.11.0): the lock screen opens on the recovery form. */
+  /** While locked, what opens the saved names now (contract 0.19.0): the PIN after a lock, the password when the app has
+   * started; earlier_pin: saved by 1.7.1 or before, whose PIN is asked for once. */
+  unlock_with?: "password" | "pin" | "earlier_pin";
+  /** Present, and true, once that earlier PIN was accepted: a password is chosen next (contract 0.19.0). */
+  choose_password?: boolean;
+  /** Present while the wait after wrong tries runs (contract 0.19.0). */
+  wait_seconds?: number;
+  /** Present, and true, while the saved names are locked and this computer holds no way to their key
+   * (contract 0.11.0): the lock screen opens on the recovery form. */
   recovery_needed?: boolean;
+  /** Present, and true, while the key an earlier version kept is still on this computer (contract 0.19.0): Settings says so. */
+  old_key_left?: boolean;
 }
 
 export interface DeletedCounts {

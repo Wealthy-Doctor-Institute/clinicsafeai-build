@@ -13,8 +13,7 @@ from dataclasses import dataclass
 
 from contracts import Finding
 
-from .names import NAME_TYPES, full_key
-from .vault.tokens import normalize_value
+from .vault.tokens import reader_key
 
 
 @dataclass(frozen=True)
@@ -53,10 +52,7 @@ def group_key(category: str, value: str) -> tuple[str, str]:
     Returns:
         tuple[str, str]: The type and the reduced value. Two types never share a key.
     """
-    if category in NAME_TYPES:
-        if key := full_key(value):
-            return category, " ".join(key)
-    return category, normalize_value(category, value)
+    return category, reader_key(category, value)
 
 
 def assign_groups(findings: list[Finding], values: Mapping[str, str], hidden: Iterable[str],

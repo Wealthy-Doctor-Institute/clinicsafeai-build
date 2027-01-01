@@ -7,9 +7,10 @@ import threading
 from datetime import date
 
 from contracts import TOKENIZED_CATEGORIES
+from contracts.codes import restore_codes, tokens_in
 
 from ..names import NAME_TYPES
-from .tokens import list_key, new_token, normalize_value, person_key, restore_codes, tokens_in
+from .tokens import list_key, new_token, normalize_value, person_key, values_meant
 
 _MAX_ATTEMPTS = 100
 
@@ -25,6 +26,7 @@ class InMemoryTokenVault:
         # spelling back, also when another note wrote "GRACE LIU" first.
         self._written: dict[tuple[str, str], str] = {}      # (token, doc id) -> value as first seen there
         self._order: dict[str, int] = {}                    # doc id -> when it was first seen
+        self._made_by: dict[str, str] = {}                  # token -> the doc it was issued for
         # One record per person (D-54): person key -> {role: the person's first token for it}.
         self._persons: dict[str, dict[str, str]] = {}
         self._person_tokens: set[str] = set()
@@ -104,13 +106,30 @@ class InMemoryTokenVault:
                     raise RuntimeError("could not issue a unique token")
                 self._by_key[key] = token
                 self._values[token] = value.strip()
+                self._made_by[token] = doc_id
             if person is not None:
                 self._persons.setdefault(person, {}).setdefault(category, token)
                 self._person_tokens.add(token)
             self._documents.setdefault(token, set()).add(doc_id)
             self._written.setdefault((token, doc_id), value.strip())
-            self._order.setdefault(doc_id, len(self._order))
+            self._order.setdefault(doc_id, max(self._order.values(), default=-1) + 1)
             return token
+
+    def forget_document(self, doc_id: str) -> None:
+        """As `SqlCipherVault.forget_document()`."""
+        with self._lock:
+            for token, documents in list(self._documents.items()):
+                documents.discard(doc_id)
+                self._written.pop((token, doc_id), None)
+                if documents or self._made_by.get(token) != doc_id:
+                    continue
+                del self._documents[token], self._values[token], self._made_by[token]
+                self._person_tokens.discard(token)
+                self._by_key = {key: t for key, t in self._by_key.items() if t != token}
+                for roles in self._persons.values():
+                    for role in [r for r, t in roles.items() if t == token]:
+                        del roles[role]
+            self._order.pop(doc_id, None)
 
     def joined_in(self, doc_id: str) -> int:
         """As `SqlCipherVault.joined_in()`: names of a document an earlier document also named."""
@@ -121,20 +140,7 @@ class InMemoryTokenVault:
 
     def restore(self, text: str) -> tuple[str, int, list[str]]:
         with self._lock:
-            found = tokens_in(text)
-            # The document these codes come from: the one that holds most of them, the latest on a tie.
-            seen: dict[str, int] = {}
-            for token in found:
-                for doc_id in self._documents.get(token, ()):
-                    seen[doc_id] = seen.get(doc_id, 0) + 1
-            source = max(seen, key=lambda d: (seen[d], self._order[d])) if seen else None
-
-            def value_of(token: str) -> str | None:
-                if token not in self._values:
-                    return None
-                if (token, source) in self._written:
-                    return self._written[(token, source)]
-                docs = sorted(self._documents.get(token, ()), key=self._order.get)
-                return self._written.get((token, docs[-1]), self._values[token]) if docs else self._values[token]
-
-            return restore_codes(text, value_of)
+            issued = {token: self._values[token] for token in tokens_in(text) if token in self._values}
+            meant = values_meant(issued, [(token, doc_id, self._written.get((token, doc_id)), self._order[doc_id])
+                                          for token in issued for doc_id in self._documents.get(token, ())])
+            return restore_codes(text, meant.get)

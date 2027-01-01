@@ -1,6 +1,7 @@
 // The words under the pointer and the text selected in the document, read from the page (D-32, D-46).
 import { sliceCodePoints, trimSelection, utf16ToCodePoints } from "../../text.ts";
 
+const TEXT = 3;                             // Node.TEXT_NODE
 const WORD = /[\p{L}\p{N}@._'’-]/u;       // characters a hovered or clicked word is made of
 
 /** The text position under the pointer, in browsers with either caret API. */
@@ -37,12 +38,28 @@ export function wordAt(x: number, y: number): Range | null {
   return rect.left <= x + 2 && x - 2 <= rect.right && rect.top <= y + 2 && y - 2 <= rect.bottom ? range : null;
 }
 
+/** A range can end on an element, its offset counting children ("before the third child"), as after a double click or a
+ * selection past the end of a line. The same place in a text: the end of the text before it, or the start of the one after. */
+export function inText(node: Node, offset: number): [Node, number] {
+  if (node.nodeType === TEXT) return [node, offset];
+  const edge = (from: Node | undefined, last: boolean): Node | null => {
+    let n: Node | null = from ?? null;
+    while (n && n.nodeType !== TEXT) n = last ? n.lastChild : n.firstChild;
+    return n;
+  };
+  const before = offset > 0 ? edge(node.childNodes[offset - 1], true) : null;
+  if (before) return [before, before.textContent?.length ?? 0];
+  const after = edge(node.childNodes[offset], false);
+  return after ? [after, 0] : [node, offset];
+}
+
 /** The selection, if it lies within one unit of one side: (unit, code-point range, where to open). */
 export function selectionIn(attr: "data-unit" | "data-shared") {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
-  const where = (node: Node, offset: number) => {
+  const where = (place: Node, at: number) => {
+    const [node, offset] = inText(place, at);
     const el = (node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element))?.closest("[data-start]");
     const unit = el?.closest(`[${attr}]`);
     if (!el || !unit) return null;

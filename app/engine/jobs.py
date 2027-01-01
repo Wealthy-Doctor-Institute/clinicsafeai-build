@@ -15,6 +15,13 @@ from contracts import CanonicalDocument, CoveredArea, DocumentResult, JobState, 
 from documents.export import neutral_name, restored_name
 
 
+# What is open is in memory, so its number and its size have a limit (F-41). The screen takes 50 files at a time
+# (app/ui/src/intake.ts): a second batch goes in while the first is still open.
+MAX_OPEN_FILES = 200
+MAX_OPEN_BYTES = 500 * 1024 * 1024
+MAX_WAITING_FILES = 50
+
+
 class InvalidTransition(Exception):
     """The requested job state change is not allowed by contracts.jobs."""
 
@@ -41,6 +48,7 @@ class Job:
     # Contract 0.8.0 (D-46): (done, total) while checked in the background; set to stop the check.
     progress: tuple[int, int] | None = None
     cancelled: bool = False
+    reached_engine: bool = False             # its text went to the engine, which may have saved codes for it
     # item -> (text, "replace" or "keep") of a decision remembered for later files, so that taking the
     # decision back forgets it (D-56). In memory only.
     taught: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -67,18 +75,25 @@ class JobStore:
         with self._lock:
             return self._jobs.pop(job_id, None) is not None
 
-    def clear(self) -> list[str]:
-        """Discard every job (on vault lock); returns the discarded ids."""
+    def all(self) -> list[Job]:
         with self._lock:
-            ids = list(self._jobs)
-            self._jobs.clear()
-            return ids
+            return list(self._jobs.values())
+
+    def room_for(self, size: int) -> bool:
+        """Whether one more file of `size` bytes can be opened."""
+        with self._lock:
+            waiting = sum(job.result is None for job in self._jobs.values())
+            held = sum(len(job.source) for job in self._jobs.values())
+            return (waiting < MAX_WAITING_FILES and len(self._jobs) - waiting < MAX_OPEN_FILES
+                    and held + size <= MAX_OPEN_BYTES)
 
     @staticmethod
     def transition(job: Job, new: JobState) -> None:
         if not can_transition(job.state, new):
             raise InvalidTransition(f"{job.state.value} -> {new.value}")
         job.state = new
+        if new is JobState.NEEDS_REVIEW:
+            job.approved_at = None              # an attestation does not outlast a return to review (F-40)
 
     def next_report_name(self) -> str:
         """Neutral report name `report_YYYY-MM-DD_NNNN.pdf` (contract 0.2.0): nothing from the file."""

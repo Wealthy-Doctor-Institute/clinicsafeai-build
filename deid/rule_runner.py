@@ -13,6 +13,8 @@ from collections.abc import Iterable, Iterator
 from re import _constants as code
 from re import _parser
 
+from .deadline import check
+
 _ODD_CASES = re.compile("[İıſ\u212a\u03bc]")             # letters that match i, s, k and the micro sign without their case
 _EDGE = "\x01"                                            # stands at every edge of a word, as \b does
 _ENOUGH = 4                                              # letters after which a word is rare enough
@@ -145,6 +147,7 @@ class Rules:
         """(number of the pattern, match) of every match, as `finditer` gives them pattern by pattern."""
         if _ODD_CASES.search(text):
             for number, pattern in enumerate(self.patterns):
+                check()
                 yield from ((number, m) for m in pattern.finditer(text))
             return
         low = text.lower()
@@ -158,6 +161,7 @@ class Rules:
         for number, (pattern, needed, first) in enumerate(zip(self.patterns, self._needed, self._first, strict=True)):
             if needed is not None and needed.isdisjoint(present):
                 continue
+            check()
             if first is None:
                 yield from ((number, m) for m in pattern.finditer(text))
                 continue

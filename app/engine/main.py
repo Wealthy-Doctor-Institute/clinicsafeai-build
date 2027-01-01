@@ -21,8 +21,10 @@ import argparse
 import asyncio
 import contextlib
 import json
+import re
 import sys
 import threading
+import time
 from pathlib import Path
 
 import uvicorn
@@ -60,6 +62,7 @@ _EVENTS = {"health": "health", "create_job": "deidentify", "get_job": "job_statu
            "report": "report", "report_pdf": "report",
            "restore": "restore", "restore_file": "restore",
            "get_vault": "vault_status", "vault_setup": "vault_setup", "vault_unlock": "vault_unlock",
+           "vault_sign_in": "sign_in", "vault_password": "password_changed",
            "vault_lock": "vault_lock", "vault_pin": "vault_pin", "vault_recover": "vault_recover",
            "vault_retention": "vault_retention", "delete_patient": "patient_deleted",
            "get_session": "session", "get_connection": "connection", "join_clinic": "connection_changed",
@@ -79,6 +82,17 @@ _HEADERS = {
 UI_DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 
 
+_HOST_HEADER = re.compile(r"(?P<name>[^\[\]:@/\\?#\s]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?")
+
+
+def host_named(request: Request) -> str | None:
+    """The host the request says it is for, without the port, or None for a header that is not one host. Read from
+    the raw header: `request.url` puts the server's own address where the header is malformed (F-32)."""
+    values = request.headers.getlist("host")
+    match = _HOST_HEADER.fullmatch(values[0]) if len(values) == 1 else None
+    return match["name"] if match else None
+
+
 def _problem_response(problem: Problem, request: Request) -> JSONResponse:
     request.state.audit["reason"] = problem.code
     headers = {"WWW-Authenticate": "Bearer"} if problem.status == 401 else None
@@ -91,14 +105,15 @@ class _Gatekeeper(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         service: EngineService = request.app.state.service
         request.state.service, request.state.audit = service, {}
+        path, known = request.scope["path"], host_named(request) in ALLOWED_HOSTS
         screen = (request.app.state.ui and request.method in ("GET", "HEAD")
-                  and not (request.url.path == "/v1" or request.url.path.startswith("/v1/")))
-        if screen and request.url.hostname in ALLOWED_HOSTS:
+                  and not (path == "/v1" or path.startswith("/v1/")))
+        if screen and known:
             response = await call_next(request)       # review screen files: no PHI, no token, no audit
             response.headers.update(_HEADERS)
             return response
         try:
-            if request.url.hostname not in ALLOWED_HOSTS:
+            if not known:
                 response = _problem_response(Problem("bad_host"), request)
             elif not authorized(request.headers.get("authorization"), service.token):
                 response = _problem_response(Problem("unauthorized"), request)
@@ -116,13 +131,14 @@ class _Gatekeeper(BaseHTTPMiddleware):
 
         fields = request.state.audit
         endpoint = request.scope.get("endpoint")
-        event = "passed_on" if endpoint is None and _goes_to_the_clinic(request) else _EVENTS.get(
+        event = "passed_on" if endpoint is None and known and _goes_to_the_clinic(request) else _EVENTS.get(
             getattr(endpoint, "__name__", ""), "api_error")
         if response.status_code == 401:
             event = "access_denied"
         status = response.status_code
         outcome = "ok" if status < 400 else "denied" if status in (401, 403) else "error" if status >= 500 else "refused"
-        audit.event(event, outcome=outcome, user_id="local", request_id=audit.new_id(), **fields)
+        write = request.app.state.refusals.event if fields.get("reason") in audit.NOT_LET_IN else audit.event
+        write(event, outcome=outcome, user_id="local", request_id=audit.new_id(), **fields)
         return response
 
 
@@ -150,28 +166,44 @@ async def _pass_on(request: Request) -> Response:
 IDLE_CHECK_SECONDS = 15
 
 
-async def _lock_when_idle(service: EngineService) -> None:
-    """SEC-7: lock the vault once nobody has used the screen for service.idle_lock_seconds."""
+CLEAN_UP_AGAIN_SECONDS = 3600                # after a clean-up that failed
+
+
+async def _watched(event: str, reason: str, work) -> bool:
+    """One task of the watch below, written to the audit log when it did something. False when it failed: that must not end
+    the watch, or the vault would stay open for good (D-71)."""
+    who = {"reason": reason, "user_id": "local", "request_id": audit.new_id()}
+    try:
+        fields = await run_in_threadpool(work)
+    except Exception as exc:
+        audit.event(event, outcome="error", error_type=type(exc).__name__, **who)
+        return False
+    if fields is not None:
+        audit.event(event, outcome="ok", **who, **fields)
+    return True
+
+
+async def _lock_when_idle(service: EngineService, refusals: audit.Refusals) -> None:
+    """SEC-7: lock the vault once nobody has used the screen for service.idle_lock_seconds. R7.4: clean it by age once a day
+    while it stays open."""
+    clean_up_from = 0.0
     while True:
         await asyncio.sleep(IDLE_CHECK_SECONDS)
-        try:
-            fields = await run_in_threadpool(service.lock_if_idle)
-        except Exception as exc:                 # one failed try must not end the watch: the vault would stay open for good (D-71)
-            audit.event("vault_lock", outcome="error", reason="idle", user_id="local", request_id=audit.new_id(),
-                        error_type=type(exc).__name__)
-            continue
-        if fields is not None:
-            audit.event("vault_lock", outcome="ok", reason="idle", user_id="local", request_id=audit.new_id(),
-                        **fields)
+        refusals.settle()
+        await _watched("vault_lock", "idle", service.lock_if_idle)
+        if time.monotonic() >= clean_up_from and not await _watched("vault_retention", "daily", service.clean_up_if_due):
+            clean_up_from = time.monotonic() + CLEAN_UP_AGAIN_SECONDS
 
 
 @contextlib.asynccontextmanager
 async def _lifespan(app: Starlette):
-    watcher = asyncio.create_task(_lock_when_idle(app.state.service))
+    watcher = asyncio.create_task(_lock_when_idle(app.state.service, app.state.refusals))
     try:
         yield
     finally:
         watcher.cancel()
+        await run_in_threadpool(app.state.service.close)         # Quit: no file stays open in History
+        app.state.refusals.settle(closing=True)
 
 
 # -- request parsing ---------------------------------------------------------------------------
@@ -184,6 +216,8 @@ MAX_JSON_BYTES = 8 * 1024 * 1024
 
 
 async def _bounded_body(request: Request) -> bytes:
+    if hasattr(request, "_body"):
+        return request._body
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > MAX_JSON_BYTES:
         raise Problem("text_too_long")
@@ -193,7 +227,8 @@ async def _bounded_body(request: Request) -> bytes:
         if size > MAX_JSON_BYTES:
             raise Problem("text_too_long")
         chunks.append(chunk)
-    return b"".join(chunks)
+    request._body = b"".join(chunks)         # read once; Starlette answers later reads from here
+    return request._body
 
 
 async def _json_object(request: Request) -> dict:
@@ -288,6 +323,8 @@ async def create_job(request: Request) -> Response:
         raise Problem("invalid_request")
     service = request.state.service
     job = await run_in_threadpool(service.create_job, name, data, request.state.audit, origin, wait == "true")
+    if wait == "true" and await request.is_disconnected():      # nobody has its id: it could never be closed
+        await run_in_threadpool(service.abandon, job["job_id"])
     return JSONResponse(job, status_code=201 if wait == "true" else 202)
 
 
@@ -442,9 +479,14 @@ async def get_vault(request: Request) -> Response:
 
 
 async def vault_setup(request: Request) -> Response:
-    body = await _json(request, pin=(str, _MISSING), retention_days=(_ANY, _MISSING))
-    out = await _call(request, request.state.service.vault_setup, body["pin"], body["retention_days"])
+    body = await _json(request, password=(str, _MISSING), pin=(str, _MISSING), retention_days=(_ANY, _MISSING))
+    out = await _call(request, request.state.service.vault_setup, body["password"], body["pin"], body["retention_days"])
     return JSONResponse(out, status_code=201)
+
+
+async def vault_sign_in(request: Request) -> Response:
+    body = await _json(request, password=(str, _MISSING))
+    return JSONResponse(await _call(request, request.state.service.vault_sign_in, body["password"]))
 
 
 async def vault_unlock(request: Request) -> Response:
@@ -457,15 +499,20 @@ async def vault_lock(request: Request) -> Response:
 
 
 async def vault_pin(request: Request) -> Response:
-    body = await _json(request, current_pin=(str, _MISSING), new_pin=(str, _MISSING))
-    return JSONResponse(await _call(request, request.state.service.vault_change_pin,
-                                    body["current_pin"], body["new_pin"]))
+    body = await _json(request, password=(str, _MISSING), new_pin=(str, _MISSING))
+    return JSONResponse(await _call(request, request.state.service.vault_change_pin, body["password"], body["new_pin"]))
+
+
+async def vault_password(request: Request) -> Response:
+    body = await _json(request, password=(str, None), new_password=(str, _MISSING))
+    return JSONResponse(await _call(request, request.state.service.vault_change_password,
+                                    body["password"], body["new_password"]))
 
 
 async def vault_recover(request: Request) -> Response:
-    body = await _json(request, recovery_passphrase=(str, _MISSING), new_pin=(str, _MISSING))
+    body = await _json(request, recovery_passphrase=(str, _MISSING), new_password=(str, _MISSING), new_pin=(str, _MISSING))
     return JSONResponse(await _call(request, request.state.service.vault_recover,
-                                    body["recovery_passphrase"], body["new_pin"]))
+                                    body["recovery_passphrase"], body["new_password"], body["new_pin"]))
 
 
 async def vault_retention(request: Request) -> Response:
@@ -500,21 +547,23 @@ async def history_audit(request: Request) -> Response:
 
 # -- this computer, or the clinic's server (contract 0.16.0, D-62) ------------------------------------
 async def get_session(request: Request) -> Response:
-    """On this computer the PIN is the way in; `mode` tells the screen so."""
+    """On this computer its own password is the way in; `mode` tells the screen so."""
     connection = request.app.state.connection
     return JSONResponse(connection.json() if connection is not None else {"mode": "computer"})
 
 
-def _names_here(request: Request) -> bool:
-    """Whether names are saved on this computer, apart from the clinic's."""
+def _names_here(request: Request) -> dict:
+    """Whether names are saved on this computer, apart from the clinic's, and whether a password or still the PIN of an
+    earlier version opens them."""
     access = request.state.service.access
-    return access is not None and access.state() is not VaultState.NOT_SET_UP
+    here = access is not None and access.state() is not VaultState.NOT_SET_UP
+    return {"names_here": here, **({"names_open_with": "earlier_pin" if access.unlock_with() == "earlier_pin" else "password"} if here else {})}
 
 
 async def get_connection(request: Request) -> Response:
     connection = request.app.state.connection
     where = connection.json() if connection is not None else {"mode": "computer"}
-    return JSONResponse({"here": False, **where, "names_here": await run_in_threadpool(_names_here, request)})
+    return JSONResponse({"here": False, **where, **await run_in_threadpool(_names_here, request)})
 
 
 async def get_server_setup(request: Request) -> Response:
@@ -533,7 +582,7 @@ async def start_server_setup(request: Request) -> Response:
 
 async def bring_names(request: Request) -> Response:
     """The names saved on this computer, into the clinic's (D-65). They stay here too."""
-    body, connection = await _json(request, pin=(str, _MISSING)), request.app.state.connection
+    body, connection = await _json(request, password=(str, _MISSING)), request.app.state.connection
     access, check = request.state.service.access, request.headers.get("x-clinicsafeai-check", "")
     if connection is None or not connection.active or access is None:
         raise Problem("not_found")
@@ -543,12 +592,10 @@ async def bring_names(request: Request) -> Response:
         if not isinstance(allowed, dict):
             return allowed
         try:
-            access.unlock(body["pin"])
-            codes = access.codes()
+            with access.opened_once(body["password"]) as names:
+                codes = names.codes()
         except VaultError as exc:
             raise Problem.from_vault(exc) from None
-        finally:
-            access.lock()
         return connection.bring_names(codes, check)
 
     answer = await run_in_threadpool(bring)
@@ -566,6 +613,7 @@ async def join_clinic(request: Request) -> Response:
     await run_in_threadpool(connection.join, body["address"], body["check_code"])
     if request.state.service.access is not None:                 # nothing of this computer stays open behind it
         await _call(request, request.state.service.vault_lock)
+        await run_in_threadpool(request.state.service.access.close)
     stop = getattr(request.state.service.engine, "stop", None)
     if callable(stop):
         stop()                                                   # the server checks the files from now on, with its own models
@@ -605,7 +653,7 @@ async def get_testlab(request: Request) -> Response:
 
 
 async def testlab_sample(request: Request) -> Response:
-    raw = await request.body()
+    raw = await _bounded_body(request)
     body = await _json(request, corpus=(("original", "holdout"), "holdout")) if raw.strip() else {"corpus": "holdout"}
     return JSONResponse(await _call(request, request.state.service.testlab_sample, body["corpus"]))
 
@@ -675,6 +723,8 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
         Route("/v1/vault", get_vault, methods=["GET"]),
         Route("/v1/vault/setup", vault_setup, methods=["POST"]),
         Route("/v1/vault/unlock", vault_unlock, methods=["POST"]),
+        Route("/v1/vault/sign-in", vault_sign_in, methods=["POST"]),
+        Route("/v1/vault/password", vault_password, methods=["POST"]),
         Route("/v1/vault/lock", vault_lock, methods=["POST"]),
         Route("/v1/vault/pin", vault_pin, methods=["POST"]),
         Route("/v1/vault/recover", vault_recover, methods=["POST"]),
@@ -693,6 +743,7 @@ def create_app(*, engine, vault, registry: Registry, token: str, pin_check=None,
                                       vault_access, history=history, preferences=preferences, lab_engine=lab_engine,
                                       drive_encrypted=drive_encrypted, **idle)
     app.state.max_upload_bytes = max_upload_bytes
+    app.state.refusals = audit.Refusals()
     app.state.ui = ui_dir is not None
     app.state.connection = connection                            # None: this app has no way to join a server
     app.state.server_setup = server_setup                        # None: it cannot make this computer one either

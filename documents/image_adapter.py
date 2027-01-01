@@ -13,13 +13,12 @@ Without Tesseract installed the picture cannot be read, which blocks release.
 from __future__ import annotations
 
 import re
-from xml.etree import ElementTree as ET
 
 from PIL import ExifTags, Image
 
 from contracts import CanonicalDocument, Locator, Page
 
-from . import ocr, pages, picture_checks
+from . import _xml, ocr, pages, picture_checks
 from ._side_by_side import side_by_side
 from .inventory import (
     NEEDS_OCR, TOO_LARGE, UNKNOWN_PART, UNREADABLE_FILE, Inventory, pictures_not_read_clearly,
@@ -163,17 +162,14 @@ class ImageAdapter:
     @staticmethod
     def _xmp(value, inv: Inventory) -> None:
         raw = value.encode("utf-8", "replace") if isinstance(value, str) else bytes(value)
-        if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
-            inv.block(UNKNOWN_PART)
-            return
         start = raw.find(b"<x:xmpmeta")
         end = raw.rfind(b"</x:xmpmeta>")
         if start < 0 or end < 0:
             inv.block(UNKNOWN_PART)
             return
         try:
-            root = ET.fromstring(raw[start:end + len(b"</x:xmpmeta>")])
-        except ET.ParseError:
+            root = _xml.parse(raw[start:end + len(b"</x:xmpmeta>")])
+        except _xml.UnreadableXml:
             inv.block(UNKNOWN_PART)
             return
         for element in root.iter():

@@ -8,7 +8,7 @@ models.enforce_offline()       # before any model library is imported (invariant
 from . import audit  # noqa: E402,F401  (silences the loggers that can quote document text, SEC-3)
 
 __all__ = ["DeidConfig", "Deidentifier", "DeidResult", "Span", "ENGINES", "DEFAULT_ENGINES"]
-__version__ = "1.7.1"
+__version__ = "1.8.0"
 
 
 def __getattr__(name: str):

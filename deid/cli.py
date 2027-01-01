@@ -63,7 +63,9 @@ def cmd_deidentify(a) -> int:
     if set(engines) - set(settings.allowed_engines):
         print(f"Engines not allowed here: {sorted(set(engines) - set(settings.allowed_engines))}", file=sys.stderr)
         return 3
-    deid = Deidentifier(DeidConfig(engines=engines, mode=a.mode, threshold=a.threshold, secret=settings.secret))
+    # The second check is the app's (F-17): a model of another family reads the result, unless no model runs at all.
+    second = settings.verify_engines or (("openmed",) if set(engines) - {"rules"} else ())
+    deid = Deidentifier(DeidConfig(engines=engines, mode=a.mode, threshold=a.threshold, secret=settings.secret, verify_engines=second))
     # Output names are neutral and never derived from the input name (R5.3, invariant 9). Numbering
     # continues after any output already written today; each name is taken with an exclusive
     # create, so a second batch writing to the same folder takes the next free number (_write_new).
@@ -82,7 +84,13 @@ def cmd_deidentify(a) -> int:
             group = a.group or groups.setdefault(folder, f"group-{len(groups) + 1:04d}")
             number += 1
             name = f"deidentified_{stamp}_{number:04d}.txt"
-            res = deid.process(f.read_text(encoding="utf-8", errors="replace"), group_id=group, doc_id=name)
+            try:
+                text = f.read_text(encoding="utf-8-sig")
+            except UnicodeDecodeError:       # letters read wrongly split names, so nothing of it is checked or written (F-17)
+                counts["BLOCK"] += 1
+                print(f"File {number} is not UTF-8 text: not checked. Save it as UTF-8, or open it in the app.", file=sys.stderr)
+                continue
+            res = deid.process(text, group_id=group, doc_id=name)
             # Gate first, write second (invariant 7). Anything other than PASS is never written under
             # the release name: REVIEW output goes to needs_review/ for a person to check, and BLOCK
             # output (detector error, timeout, unsupported content) is not written at all.

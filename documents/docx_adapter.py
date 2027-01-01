@@ -23,6 +23,7 @@ from xml.etree import ElementTree as ET
 
 from contracts import CanonicalDocument, Locator
 
+from . import _xml
 from ._names import APP_NO_TEXT
 from ._symbols import shown, symbol
 from .image_adapter import READABLE_PICTURES, read_embedded_picture
@@ -57,14 +58,9 @@ def _attr(element: ET.Element, name: str) -> str | None:
 
 def _parse(data: bytes) -> ET.Element:
     """Parse one XML part. Document type declarations are refused (entity expansion)."""
-    probe = data
-    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        probe = data.decode("utf-16", "ignore").encode("utf-8")
-    if b"<!DOCTYPE" in probe.upper() or b"<!ENTITY" in probe.upper():
-        raise _Unreadable
     try:
-        return ET.fromstring(data)
-    except ET.ParseError as exc:
+        return _xml.parse(data)
+    except _xml.UnreadableXml as exc:
         raise _Unreadable from exc
 
 

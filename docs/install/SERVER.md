@@ -23,8 +23,8 @@ reached him another way goes into **Restore names**.
 ## Set the server up
 
 1. Install ClinicSafeAI on that computer (`INSTALL.md`) and open it.
-2. New there, it asks for a PIN. That PIN is for names saved on this computer alone, so for a clinic it is not needed: choose **Use
-   the clinic's server** below it, then **Make this computer the clinic's server**. Past the PIN, the way is **Shared files** or
+2. New there, it asks for a password. That password is for names saved on this computer alone, so for a clinic it is not needed:
+   choose **Use the clinic's server** below it, then **Make this computer the clinic's server**. Once you are in, the way is **Shared files** or
    **People** on the left, then **Set it up**.
 3. On Windows, allow it to make changes. Windows names the publisher as unknown, because ClinicSafeAI is not signed yet. If it
    asks for an administrator's password, your IT support has one.
@@ -38,7 +38,7 @@ reached him another way goes into **Restore names**.
 5. Write the clinic's **recovery passphrase** down and keep it away from the server. It is shown once.
 6. **People** opens. If it says that Windows treats this network as public, no other computer reaches the server yet: in Windows,
    open Settings, Network & internet, choose the network, and select **Private network**.
-7. If you used ClinicSafeAI on this computer before: **Settings**, **Names saved on this computer**, type this computer's PIN, then
+7. If you used ClinicSafeAI on this computer before: **Settings**, **Names saved on this computer**, type this computer's password (its PIN, if it asks for that), then
    **Bring them over**. Files with codes from before are then restored by everyone who may see names. The names stay on this
    computer too. Others who may see names can do the same on their own computers.
    Seldom, a code from this computer already stands for something else at the clinic. ClinicSafeAI lists such codes: to restore
@@ -52,7 +52,7 @@ Items & Extensions).
 **A script of your IT support** can do steps 2 and 3 without questions, as an administrator, in the Windows account ClinicSafeAI
 was installed in:
 `"%LOCALAPPDATA%\Programs\ClinicSafeAI\ClinicSafeAI.exe" --clinic-server install --yes --report C:\server.txt`. The file then holds the
-address, the check code and the set-up code, which the app asks for: **Use the clinic's server** below the PIN, then **I have an
+address, the check code and the set-up code, which the app asks for: **Use the clinic's server** below the password, then **I have an
 address and a check code**. **ClinicSafeAI clinic server** in the Start menu does the same with questions; on a Mac,
 `/Applications/ClinicSafeAI.app/Contents/MacOS/ClinicSafeAI --clinic-server install` in Terminal.
 
@@ -67,8 +67,8 @@ address and a check code**. **ClinicSafeAI clinic server** in the Start menu doe
 2. **Copy the invitation** and give it to that person, by hand or on paper if you can: until it is used, whoever has it and is on the
    clinic's network can sign in with it. It works once, within three days. It is shown once: if it is lost, choose the person and
    **New first sign-in code**.
-3. On the person's computer: open ClinicSafeAI and choose **Use the clinic's server**, below the PIN. No PIN is needed for it. If
-   ClinicSafeAI is already past the PIN: **Shared files**, then **Connect**. Paste the invitation, then **Connect**.
+3. On the person's computer: open ClinicSafeAI and choose **Use the clinic's server**, below the password. No password of that computer is needed for it. If
+   ClinicSafeAI is already open: **Shared files**, then **Connect**. Paste the invitation, then **Connect**.
    A Mac may ask whether ClinicSafeAI may find devices on the local network: allow it, and choose **Connect** again if it
    did not connect. It may ask again after an update.
 4. The person chooses a password of 10 or more characters, **Continue**, scans the picture with the authenticator app on their

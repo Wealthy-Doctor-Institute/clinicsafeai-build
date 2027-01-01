@@ -18,6 +18,7 @@ export const root = join(here, "..", "..", "..");
 export const python = process.env.PYTHON ??
   join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 export const PIN = "246813";
+export const PASSWORD = "blue kettle seven";
 
 /** Starts tests/e2e/serve_e2e.py, or with E2E_APP=<path to a built or installed ClinicSafeAI> that
  * app in headless mode (development key store and disk switches, a temporary home; formats.mjs only,
@@ -99,11 +100,13 @@ export function shooter(prefix = "") {
   };
 }
 
-/** First run: choose the PIN and retention period, store the passphrase, continue to Files. */
+/** First run: choose the password, the PIN and the retention period, store the passphrase, continue to Files. */
 export async function setUpVault(page, pin = PIN) {
   await page.getByRole("heading", { name: "Set up ClinicSafeAI" }).waitFor();
+  await page.getByLabel("Choose a password (10 or more characters)").fill(PASSWORD);
+  await page.getByLabel("Enter the password again").fill(PASSWORD);
+  await page.getByRole("button", { name: "Continue" }).click();
   await page.getByLabel("Choose a PIN (6 or more characters)").fill(pin);
-  await page.getByLabel("Enter the PIN again").fill(pin);
   await page.getByRole("button", { name: "Set up" }).click();
   await page.getByRole("heading", { name: "Save your recovery passphrase" }).waitFor();
   const passphrase = (await page.locator("p.passphrase").innerText()).trim();
@@ -111,6 +114,12 @@ export async function setUpVault(page, pin = PIN) {
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByText("Drop a file here").waitFor();
   return passphrase;
+}
+
+/** The password when the app has started, or in place of the PIN. */
+export async function signIn(page, password = PASSWORD) {
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 
 /** Hide every "Needs your check" item, waiting for the list to shrink after each decision. */

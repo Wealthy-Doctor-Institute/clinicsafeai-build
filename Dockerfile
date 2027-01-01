@@ -80,7 +80,7 @@ RUN --mount=type=secret,id=build_ca,required=false \
 FROM ${BASE_IMAGE} AS runtime
 
 ARG INCLUDE_NVIDIA=false
-ARG APP_VERSION=1.1.0
+ARG APP_VERSION=1.8.0
 
 LABEL org.opencontainers.image.title="phi-deid" \
       org.opencontainers.image.version="${APP_VERSION}" \

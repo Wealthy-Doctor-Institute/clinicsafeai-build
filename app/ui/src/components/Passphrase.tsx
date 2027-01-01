@@ -1,9 +1,12 @@
 import { useState, type ReactNode } from "react";
 
+import { useT } from "../i18n.ts";
+
 /** A recovery passphrase, shown once and copied by hand, and Continue once the person says it is stored. */
 export function Passphrase({ passphrase, title, children, onDone }: {
   passphrase: string; title: string; children: ReactNode; onDone: () => void;
 }) {
+  const { t } = useT();
   const [stored, setStored] = useState(false);
   const groups = passphrase.split("-");
   return (
@@ -17,12 +20,12 @@ export function Passphrase({ passphrase, title, children, onDone }: {
           ))}
         </span>
       </p>
-      <p className="muted">There is no letter O, I or L: those are the digits 0 and 1.</p>
+      <p className="muted">{t("gate.saved.letters")}</p>
       <label className="check">
         <input type="checkbox" checked={stored} onChange={(e) => setStored(e.target.checked)} />
-        I have stored the recovery passphrase somewhere safe.
+        {t("gate.saved.stored")}
       </label>
-      <button className="primary wide" disabled={!stored} onClick={onDone}>Continue</button>
+      <button className="primary wide" disabled={!stored} onClick={onDone}>{t("gate.continue")}</button>
     </div>
   );
 }

@@ -6,12 +6,14 @@ from .keys import (
 )
 from .memory import InMemoryTokenVault
 from .retention import purge_if_due
-from .store import SqlCipherVault, VaultKeyError, VaultOutOfReach, VaultVersionError, create_vault, open_vault, recover_vault
+from .store import (
+    SqlCipherVault, VaultDamaged, VaultKeyError, VaultOutOfReach, VaultVersionError, create_vault, recover_vault,
+)
 from .tokens import TOKEN_RE, new_token, normalize_value
 
 __all__ = [
     "InMemoryTokenVault", "TOKEN_RE", "new_token", "normalize_value",
-    "SqlCipherVault", "VaultKeyError", "VaultOutOfReach", "VaultVersionError", "create_vault", "open_vault", "recover_vault", "purge_if_due",
+    "SqlCipherVault", "VaultDamaged", "VaultKeyError", "VaultOutOfReach", "VaultVersionError", "create_vault", "recover_vault", "purge_if_due",
     "KeyStore", "KeyringKeyStore", "MacKeychainStore", "MemoryKeyStore", "VaultKeys",
     "KeyStoreUnavailable", "VaultLocked", "PinLocked", "RecoveryFailed",
 ]

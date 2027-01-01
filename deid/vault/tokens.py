@@ -11,20 +11,19 @@ import re
 import secrets
 import unicodedata
 
-from collections.abc import Callable
+from collections.abc import Iterable, Mapping
 
-from contracts import TOKEN_PATTERN, TOKENIZED_CATEGORIES
+from contracts import TOKEN_PATTERN
 
-from ..names import full_key
+from ..names import NAME_TYPES, full_key
 
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # Crockford Base32: no I, L, O, U
 TOKEN_LENGTH = 6
 TOKEN_RE = re.compile(TOKEN_PATTERN)
 
-# Lookup keys ignore formatting: digits only for numbers that are written many ways; letters and
-# digits for identifiers that may contain letters, so "XJ123" and "BCB123" stay distinct.
+# Lookup keys of numbers ignore the signs between their letters and digits, and nothing else.
 _DIGITS_ONLY = {"PHONE", "FAX", "SSN"}
-_ALNUM_ONLY = {"MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE", "DEVICE", "VEHICLE", "ID", "IP"}
+_NUMBERS = _DIGITS_ONLY | {"MRN", "HEALTH_PLAN", "ACCOUNT", "LICENSE", "DEVICE", "VEHICLE", "ID", "IP"}
 
 
 def list_key(text: str) -> str:
@@ -83,15 +82,23 @@ def new_token(category: str) -> str:
 
 
 def normalize_value(category: str, value: str) -> str:
-    """Lookup key for (category, value): NFC, casefold, collapsed whitespace, no surrounding
-    punctuation; identifiers and phone numbers reduced to their significant characters."""
+    """
+    Lookup key of a value: two values have one key only when they are the same to whoever reads them (F-19).
+
+    Case, spacing and the signs between the parts of a number are only how it was written. Its letters, its leading zeros
+    and the dots of an IP address are part of it: "0012345" and "12345" can be the record numbers of two patients.
+
+    Args:
+        category (str): A tokenized type.
+        value (str): The value as written.
+
+    Returns:
+        str: The key; "" for a value without a letter or digit.
+    """
     text = unicodedata.normalize("NFC", value).casefold()
-    if category in _DIGITS_ONLY and (digits := re.sub(r"\D", "", text)):
-        return digits
-    if category in _ALNUM_ONLY and (alnum := "".join(ch for ch in text if ch.isalnum())):
-        if category == "MRN" and alnum.isdigit() and len(alnum.lstrip("0")) >= 4:
-            return alnum.lstrip("0")         # "04482913" on an old chart is record number 4482913
-        return alnum
+    if category in _NUMBERS:
+        signs = ".:" if category == "IP" else ""
+        text = "".join(ch for ch in text if ch.isalnum() or ch in signs)
     text = " ".join(text.split())
     start, end = 0, len(text)
     while start < end and not text[start].isalnum():
@@ -101,76 +108,72 @@ def normalize_value(category: str, value: str) -> str:
     return text[start:end]
 
 
-# -- codes in text that comes back (R7.2) -----------------------------------------------------------
-# An AI answer, or a person retyping it, may change a code's case or spacing, or write a letter the
-# codes never use for the digit it looks like (O for 0, I or L for 1). Such a code is still that
-# code: the six characters are compared as written, never guessed.
-_LOOSE_RE = re.compile(r"\[[ \t]*([A-Za-z_]{2,24})[ \t]*-[ \t]*([0-9A-Za-z]{6})[ \t]*\]")
-_READ_AS = str.maketrans("ILO", "110")
-_CATEGORY_WORDS = "|".join(sorted(TOKENIZED_CATEGORIES, key=len, reverse=True))
-# What is left of a code that lost a bracket or a character: reported, never restored.
-_BROKEN_RE = re.compile(rf"(?<![0-9A-Za-z\[])(\[[ \t]*)?({_CATEGORY_WORDS})[ \t]*-[ \t]*([0-9A-Za-z]{{3,9}})"
-                        rf"([ \t]*\])?(?![0-9A-Za-z\]])", re.IGNORECASE)
+def earlier_key(category: str, value: str) -> str:
+    """The key 1.7.1 and earlier stored for a value. It names other values too ("12345" for "0012345", the digits alone of
+    "1-800-FLOWERS"), so whoever finds a code by it compares the value the code was given for."""
+    key = normalize_value(category, value)
+    if category not in _NUMBERS:
+        return key
+    key = "".join(ch for ch in key if ch.isalnum())
+    if category in _DIGITS_ONLY:
+        return re.sub(r"\D", "", key) or key
+    if category == "MRN" and key.isdigit() and len(key.lstrip("0")) >= 4:
+        return key.lstrip("0")
+    return key
 
 
-def canonical_token(written: str) -> str | None:
-    """The code a piece of text stands for when only its case, its spacing or a look-alike letter
-    differs from the code as issued; None when it is not a whole code."""
-    match = _LOOSE_RE.fullmatch(written.strip())
-    if not match:
-        return None
-    token = f"[{match.group(1).upper()}-{match.group(2).upper().translate(_READ_AS)}]"
-    return token if TOKEN_RE.fullmatch(token) else None
+def reader_key(category: str, value: str) -> str:
+    """What tells a value from another one for a reader: for a name its words, initials and generation in any order, without
+    title and case (D-70), for anything else its lookup key."""
+    if category in NAME_TYPES and (key := full_key(value)):
+        return " ".join(key)
+    return normalize_value(category, value)
 
 
-def tokens_in(text: str) -> list[str]:
-    """Every code in `text`, as issued, in order of first appearance."""
-    found: list[str] = []
-    for match in _LOOSE_RE.finditer(text):
-        token = canonical_token(match.group(0))
-        if token and token not in found:
-            found.append(token)
-    return found
+def values_meant(issued: Mapping[str, str], files: Iterable[tuple[str, str, str | None, object]]) -> dict[str, str | None]:
+    """
+    What each code of a text stands for, as the file the text comes from writes it.
 
+    One code has several spellings of one value, and in an older vault it can have several values. The other
+    codes of the text say which file is meant: a file is out when another one holds all of its codes of this text and more.
+    When the files that are left write different values, the text does not say which, and nothing is guessed (F-19).
 
-def _broken(match: re.Match) -> bool:
-    opened, category, code, closed = match.groups()
-    if opened and closed:
-        return len(code) != 6                       # a whole code is handled as a code
-    if opened or closed:
-        return True
-    plain = code.translate(_READ_AS)
-    return (len(code) == 6 and category.isupper() and all(ch in ALPHABET for ch in plain)
-            and any(ch.isdigit() for ch in plain) and any(ch.isalpha() for ch in plain))
+    Args:
+        issued (Mapping[str, str]): Each code of the text the vault holds, with the value it was given for.
+        files (Iterable[tuple[str, str, str | None, object]]): Each file that holds one: (code, document id, the value as
+            that file writes it or None where that is not known, when it did, in an order).
 
-
-def restore_codes(text: str, value_of: Callable[[str], str | None]) -> tuple[str, int, list[str]]:
-    """`text` with every code `value_of` knows replaced by its value: (text, codes replaced, pieces
-    left as they are). Left and reported, as written: a code this vault does not hold, and what
-    looks like a code but is not a whole one (a missing bracket or character). Nothing is guessed."""
-    restored = 0
-    left: list[str] = []
-    spans: list[tuple[int, int]] = []
-
-    def swap(match: re.Match) -> str:
-        nonlocal restored
-        written = match.group(0)
-        token = canonical_token(written)
-        value = value_of(token) if token else None
+    Returns:
+        dict[str, str | None]: Code -> value; None for a code that stands for more than one thing.
+    """
+    holds: dict[str, set[str]] = {}
+    by_code: dict[str, list[tuple]] = {}
+    counted: dict[str, tuple] = {}
+    for token, doc_id, value, when in files:
+        holds.setdefault(doc_id, set()).add(token)
+        by_code.setdefault(token, []).append((doc_id, value, when))
         if value is not None:
-            restored += 1
-            return value
-        # Reported: a code as issued that this vault does not hold, or one of its categories in
-        # another case. "[see-below1]" in an answer is not a code and is left alone.
-        if (TOKEN_RE.fullmatch(written) or match.group(1).upper() in TOKENIZED_CATEGORIES) and written not in left:
-            left.append(written)
-        return written
+            count, last = counted.get(doc_id, (0, when))
+            counted[doc_id] = (count + 1, max(last, when))
+    # Of several spellings, that of the file most of the codes come from, the latest on a tie (QA-021).
+    source = max(counted, key=counted.get) if counted else None
+    meant: dict[str, str | None] = {}
+    for token, value in issued.items():
+        fits = _files_meant(token[1:-1].rsplit("-", 1)[0], value, by_code.get(token, []), holds)
+        spellings = [(doc_id == source, when, written) for doc_id, written, when in fits or () if written is not None]
+        meant[token] = None if fits is None else max(spellings)[2] if spellings else value
+    return meant
 
-    for match in _LOOSE_RE.finditer(text):
-        spans.append(match.span())
-    for match in _BROKEN_RE.finditer(text):
-        if _broken(match) and not any(a < match.end() and match.start() < b for a, b in spans):
-            piece = match.group(0).strip()
-            if piece not in left:
-                left.append(piece)
-    return _LOOSE_RE.sub(swap, text), restored, left
+
+def _files_meant(category: str, issued: str, files: list[tuple], holds: Mapping[str, set[str]]) -> list[tuple] | None:
+    """The files of one code that the text can come from, None when they write different values."""
+    def values(among: list[tuple]) -> int:
+        written = {issued if value is None else value for _, value, _ in among}
+        return len(written) if len(written) < 2 else len({reader_key(category, v) for v in written})
+
+    if values(files) < 2:
+        return files
+    held = {frozenset(holds[doc_id]) for doc_id, _, _ in files}
+    largest = {codes for codes in held if not any(codes < other for other in held)}
+    fits = [f for f in files if holds[f[0]] in largest]
+    return fits if values(fits) < 2 else None

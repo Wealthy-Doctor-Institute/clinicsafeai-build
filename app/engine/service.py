@@ -26,6 +26,7 @@ from contracts import (
     export_header_text,
 )
 from deid import audit
+from deid.plain_text import normalize_text
 from deid.release import release_gate
 from deid.remember import ordinary_word, replace_ok
 from deid.report import build_report, load_benchmark
@@ -36,7 +37,7 @@ from documents.ocr import OcrUnavailable
 from . import report_pdf
 from .jobs import Job, JobStore
 from .late import EngineNotReady
-from .problems import SAVE_FIRST, Problem, is_disk_full
+from .problems import SAVE_FIRST, Problem, not_the_file
 from .registry import FORMATS_BY_KIND, PAGE_FORMATS, SINGLE_PAGE_FORMATS, SOURCE_TYPES, Registry, kind_of
 from .testlab import TestLab, sample_text
 from .views import redacted_highlights, view_json
@@ -85,7 +86,7 @@ class _Review:
 
 class _StoredCodes:
     """The details the vault holds for the codes of one file being restored (D-33). `used` keeps every
-    answer: the detail, or None for a code this computer does not hold."""
+    answer: the detail, or None for a code this computer does not hold, or that can stand for more than one."""
 
     _MARK = "\u241e"                                # between codes: a sign no stored detail holds
 
@@ -101,20 +102,20 @@ class _StoredCodes:
 
     def many(self, tokens: list[str]) -> dict[str, str | None]:
         """Several codes in one question to the vault, not one each (D-58)."""
-        text, _, _ = self.vault.restore(self._MARK.join(tokens))
-        values = text.split(self._MARK)
-        if len(values) == len(tokens):
-            self.used.update((token, None if value == token else value) for token, value in zip(tokens, values))
+        self.used.update(self._together(tokens))
         return {token: self(token) for token in tokens}
 
-    def spellings(self, tokens: list[str]) -> dict[str, str]:
-        """The details of codes that stand together in one file, each as that file wrote it: the
-        vault takes the file that holds most of them (`TokenVault.restore`)."""
-        if len(tokens) < 2:
-            return {}
-        text, count, _ = self.vault.restore(self._MARK.join(tokens))
+    def settle(self) -> bool:
+        """Asks for every code of the file together, and says whether an answer changed. The codes of a file say together
+        which document they come from, and so which spelling or which of two values each stands for (`TokenVault.restore`)."""
+        before = dict(self.used)
+        self.used.update(self._together(list(before)))
+        return self.used != before
+
+    def _together(self, tokens: list[str]) -> dict[str, str | None]:
+        text, _, _ = self.vault.restore(self._MARK.join(tokens))
         values = text.split(self._MARK)
-        return dict(zip(tokens, values)) if count == len(tokens) == len(values) else {}
+        return {token: None if value == token else value for token, value in zip(tokens, values)} if len(values) == len(tokens) else {}
 
 
 class EngineService:
@@ -155,6 +156,7 @@ class EngineService:
         self._queue_ready = threading.Condition()
         self._worker: threading.Thread | None = None
         self._refused: dict[str, Problem] = {}
+        self._unwanted: set[str] = set()         # files never opened whose codes are still to leave the vault
         self._downloads: dict[str, tuple[int, bytes]] = {}       # job -> (state, PDF download), see _pdf_download
         self._writing = threading.Lock()         # one PDF download written at a time; decisions go on meanwhile
         self._lists_session = -1                 # vault session whose word lists the engine has (D-47)
@@ -180,6 +182,15 @@ class EngineService:
         self.vault_lock(log)
         return log
 
+    def clean_up_if_due(self) -> dict | None:
+        """The day's clean-up by age (R7.4), for an app that stays unlocked for days (F-39). Returns its audit fields, or
+        None while the vault is locked and until 24 hours have passed since the last one."""
+        removed = self.access.purge_if_due() if self.access is not None else None
+        if removed is None:
+            return None
+        self._lists_session = -1                 # a remembered word may have gone with it: the next file asks for the lists
+        return {"documents": removed["documents"]}
+
     # -- status ------------------------------------------------------------------------------
     def health(self, log: dict) -> dict:
         verified = bool(self.models_verified())
@@ -204,6 +215,8 @@ class EngineService:
             if adapter is None:
                 raise self._not_read(file_name)
             log["file_type"] = adapter.source_type
+            if not self.jobs.room_for(len(data)):
+                raise Problem("too_many_files")
             job = self.jobs.create(adapter.source_type)
             job.kind = kind_of(file_name) or ""
             session = self._vault_session
@@ -281,6 +294,39 @@ class EngineService:
 
     def _check(self, job: Job, adapter, data: bytes, log: dict, origin: str, session: int,
                background: bool = False) -> dict:
+        """Reads and checks a file and opens it. One that is not opened, for whatever reason, leaves nothing in the
+        engine or the vault (F-41)."""
+        opened = False
+        try:
+            out = self._open_file(job, adapter, data, log, origin, session, background)
+            opened = True
+            return out
+        finally:
+            if not opened:
+                if job.reached_engine:
+                    self._forget(job.job_id)
+                    self._unwanted.add(job.job_id)
+                    self._drop_codes()
+
+    def _forget(self, job_id: str) -> None:
+        forget = getattr(self.engine, "forget", None)
+        if callable(forget):
+            forget(job_id)
+
+    def _drop_codes(self) -> None:
+        """Takes out of the vault what was saved for files that were never opened. What a locked vault cannot take
+        now goes after the next unlock."""
+        forget = getattr(self.vault, "forget_document", None)    # an optional ability
+        for job_id in list(self._unwanted):
+            try:
+                if callable(forget):
+                    forget(job_id)
+            except Exception:                                    # locked or out of reach: kept for later
+                continue
+            self._unwanted.discard(job_id)
+
+    def _open_file(self, job: Job, adapter, data: bytes, log: dict, origin: str, session: int,
+                   background: bool) -> dict:
         job.processed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         job.source = data
         try:
@@ -298,6 +344,7 @@ class EngineService:
         if job.cancelled:
             raise Cancelled()
         self._load_word_lists(needed=True)       # the clinic's lists, for this and every later file (D-47)
+        job.reached_engine = True
         try:
             with self._lock:
                 if background:
@@ -309,9 +356,10 @@ class EngineService:
             raise
         except Exception as exc:                # fail closed: the job exists but can never be released
             log["error_type"] = type(exc).__name__
-            if is_disk_full(exc):               # nothing is wrong with the file: it is added again once there is room
+            code = not_the_file(exc)
+            if code:                            # nothing is wrong with the file: it is added again once there is room
                 self.jobs.delete(job.job_id)
-                raise Problem("disk_full") from None
+                raise Problem(code) from None
             blocks = {"detector_error": 1}
             job.result = DocumentResult(job.job_id, [], {u.unit_id: "" for u in job.doc.units},
                                         release_gate(blocks, blocks).value, blocks, self.engine_version)
@@ -320,18 +368,16 @@ class EngineService:
                 self._discard(job.job_id)
                 raise Problem("vault_locked")
             if job.cancelled or self.jobs.get(job.job_id) is not job:
-                forget = getattr(self.engine, "forget", None)
-                if callable(forget):
-                    forget(job.job_id)
                 raise Cancelled()
             job.progress = None
             self.jobs.transition(job, JobState.DETECTED)
             blocked = job.result.gate == GateState.BLOCK.value
             self.jobs.transition(job, JobState.BLOCKED if blocked else JobState.NEEDS_REVIEW)
+            source = "paste" if origin == "paste" and job.source_type == "txt" else job.source_type
+            # Before a delete or a lock can run, so that either finds the record and marks it discarded.
+            self.history.start(job.job_id, source, job.result, self.engine_version or "0.0.0", job.state.value)
         log.update(audit.from_document_result(job.result, job.source_type))
         self._touch_lists(job.job_id)
-        source = "paste" if origin == "paste" and job.source_type == "txt" else job.source_type
-        self.history.start(job.job_id, source, job.result, self.engine_version or "0.0.0", job.state.value)
         return self._job_json(job)
 
     def _wait_for_engine(self, job: Job, session: int) -> None:
@@ -389,7 +435,21 @@ class EngineService:
                 self._queue = [q for q in self._queue if q[0] != job_id]
             self.jobs.delete(job_id)
             return
-        self._discard(job_id)
+        with self._admission:
+            self._discard(job_id)
+
+    def abandon(self, job_id: str) -> None:
+        """Closes a file that was opened for a caller who has gone away; nothing of it is kept."""
+        with self._admission:
+            if self.jobs.get(job_id) is not None:
+                self._discard(job_id)
+                self._unwanted.add(job_id)
+                self._drop_codes()
+
+    def close(self) -> None:
+        """The app quits: every file that is open is discarded, a check on its way stops."""
+        with self._admission:
+            self._close_files()
 
     def close_documents(self, doc_ids: set[str]) -> None:
         """Discards these files if they are open here: their patient was deleted."""
@@ -397,16 +457,15 @@ class EngineService:
             job = self.jobs.get(job_id)
             if job is not None:
                 job.cancelled = True             # a check on its way stops at its next unit
-                self._discard(job_id)
+                with self._admission:
+                    self._discard(job_id)
 
     def _discard(self, job_id: str) -> None:
         self._downloads.pop(job_id, None)
         job = self.jobs.get(job_id)
         self.jobs.delete(job_id)
         self.history.discard(job_id, job.state.value if job is not None else "DRAFT")
-        forget = getattr(self.engine, "forget", None)
-        if callable(forget):
-            forget(job_id)
+        self._forget(job_id)
 
     def view(self, job_id: str, log: dict) -> dict:
         job = self._job(job_id)
@@ -461,11 +520,14 @@ class EngineService:
 
     @contextlib.contextmanager
     def _turn(self, job: Job):
-        """The turn at the engine for a change to a file. Raises job_not_found when the file was discarded while
-        this waited: nothing of it is worked out, or written to the vault, any more (R7.4)."""
+        """The turn at the engine for a change to a review. Raises job_not_found when the file was discarded while
+        this waited: nothing of it is worked out, or written to the vault, any more (R7.4). Raises wrong_state when
+        it is no longer open for review, as after an approval that came first: this is the check that counts (F-40)."""
         with self._lock:
             if self.jobs.get(job.job_id) is not job:
                 raise Problem("job_not_found")
+            if job.state is not JobState.NEEDS_REVIEW:
+                raise Problem("wrong_state")
             yield
 
     def _still(self, job: Job, review: _Review, *states: JobState) -> None:
@@ -516,19 +578,22 @@ class EngineService:
         right, bottom = min(info.width, float(max(box[0], box[2]))), min(info.height, float(max(box[1], box[3])))
         if right - left < 1 or bottom - top < 1:
             raise Problem("invalid_area")
-        if len(job.areas) >= MAX_AREAS:
-            raise Problem("too_many_areas")
-        number = max((int(a.area_id[1:]) for a in job.areas), default=0) + 1
-        job.areas.append(CoveredArea(f"a{number}", page, (round(left, 2), round(top, 2), round(right, 2), round(bottom, 2))))
+        with self._turn(job):
+            if len(job.areas) >= MAX_AREAS:
+                raise Problem("too_many_areas")
+            number = max((int(a.area_id[1:]) for a in job.areas), default=0) + 1
+            box = (round(left, 2), round(top, 2), round(right, 2), round(bottom, 2))
+            job.areas.append(CoveredArea(f"a{number}", page, box))
         return self._job_json(job)
 
     def remove_area(self, job_id: str, area_id: str, log: dict) -> dict:
         job = self._job(job_id, JobState.NEEDS_REVIEW)
         log["file_type"] = job.source_type
-        kept = [a for a in job.areas if a.area_id != area_id]
-        if len(kept) == len(job.areas):
-            raise Problem("area_not_found")
-        job.areas = kept
+        with self._turn(job):
+            kept = [a for a in job.areas if a.area_id != area_id]
+            if len(kept) == len(job.areas):
+                raise Problem("area_not_found")
+            job.areas = kept
         return self._job_json(job)
 
     # -- review ------------------------------------------------------------------------------
@@ -612,9 +677,8 @@ class EngineService:
         self._load_word_lists(again=True)
 
     def _reviewed(self, job: Job, log: dict) -> dict:
-        """After every change a reviewer makes: the job is open for review, the history has its new
-        counts, and the call's audit fields are filled. Returns the job as the screen gets it."""
-        self.jobs.transition(job, JobState.NEEDS_REVIEW)
+        """After every change a reviewer makes: the history has its new counts and the call's audit
+        fields are filled. Returns the job as the screen gets it."""
         self.history.update(job.job_id, job.result, job.state.value)
         log.update(file_type=job.source_type, gate=job.result.gate)
         return self._job_json(job)
@@ -889,15 +953,19 @@ class EngineService:
     @staticmethod
     def _same_words(job: Job, words: str, marked: list[tuple[str, int, int]]) -> list[tuple[str, int, int]]:
         """Every other place with the same words, standing on their own, that neither an item nor a
-        place about to be marked covers."""
+        place about to be marked covers. Words are compared in the plain form (F-03)."""
         if not any(ch.isalnum() for ch in words):
             return []
-        pattern = re.compile(r"(?<!\w)" + r"\s+".join(re.escape(w) for w in words.split()) + r"(?!\w)", re.IGNORECASE)
+        pattern = re.compile(r"(?<!\w)" + r"\s+".join(re.escape(w) for w in normalize_text(words)[0].split()) + r"(?!\w)", re.IGNORECASE)
         taken: dict[str, list[tuple[int, int]]] = {}
         for unit_id, start, end in [(f.unit_id, f.start, f.end) for f in job.result.findings] + marked:
             taken.setdefault(unit_id, []).append((start, end))
-        return [(unit.unit_id, m.start(), m.end()) for unit in job.doc.units for m in pattern.finditer(unit.text)
-                if not any(a < m.end() and m.start() < b for a, b in taken.get(unit.unit_id, ()))]
+        found = []
+        for unit in job.doc.units:
+            plain, _, places = normalize_text(unit.text)
+            found += [(unit.unit_id, *places.original(*m.span())) for m in pattern.finditer(plain)]
+        return [(unit_id, start, end) for unit_id, start, end in found
+                if not any(a < end and start < b for a, b in taken.get(unit_id, ()))]
 
     def approve(self, job_id: str, attestation: bool, log: dict) -> dict:
         job = self._job(job_id, JobState.NEEDS_REVIEW)
@@ -934,9 +1002,10 @@ class EngineService:
             Problem: not_approved, when there is no approval to take back.
         """
         job = self._job(job_id)
-        if job.state not in (JobState.APPROVED, JobState.EXPORTED):
-            raise Problem("not_approved")
-        job.approved_at = None
+        with self._lock:
+            if job.state not in (JobState.APPROVED, JobState.EXPORTED):
+                raise Problem("not_approved")
+            self.jobs.transition(job, JobState.NEEDS_REVIEW)
         out = self._reviewed(job, log)
         self.history.update(job_id, approved=False)
         return out
@@ -1017,11 +1086,11 @@ class EngineService:
         if leftover:
             # Back to review with a gate that cannot pass as it stands; the reason clears the next
             # time the engine works out the gate after a reviewer action (R5.4, contract 0.2.0).
-            self.jobs.transition(job, JobState.NEEDS_REVIEW)
-            job.approved_at = None              # the attestation no longer stands
-            if job.result.gate != GateState.BLOCK.value:
-                job.result.gate_reasons = {EXPORT_RESCAN_REASON: leftover}
-            job.result.gate = release_gate(job.result.gate_reasons).value
+            with self._lock:
+                self.jobs.transition(job, JobState.NEEDS_REVIEW)
+                if job.result.gate != GateState.BLOCK.value:
+                    job.result.gate_reasons = {EXPORT_RESCAN_REASON: leftover}
+                job.result.gate = release_gate(job.result.gate_reasons).value
             self.history.update(job_id, job.result, job.state.value, approved=False)
             raise Problem("export_blocked", {"verifier": leftover}, message=stopped_message)
         try:
@@ -1211,15 +1280,12 @@ class EngineService:
         self.restore("", pin, log)                  # the same PIN checks as restoring pasted text
 
         lookup = _StoredCodes(self.vault)
-        used = lookup.used
         try:
             out, restored, unknown = self.registry.restorer.restore(data, kind, lookup)
-            # One code can stand for several spellings (one record per person, D-54). Which file these
-            # codes come from shows only once all of them are known: where its spelling differs from
-            # the one written, the file is restored again with its own (QA-021, D-56).
-            own = lookup.spellings([token for token, value in used.items() if value is not None])
-            if any(used[token] != value for token, value in own.items()):
-                used.update(own)
+            # One code can stand for several spellings (one record per person, D-54), in an older vault for two
+            # values (F-19). Which document these codes come from shows only once all of them are known: where that
+            # changes what one stands for, the file is restored again (QA-021, D-56).
+            if lookup.settle():
                 out, restored, unknown = self.registry.restorer.restore(data, kind, lookup)
         except OcrUnavailable:
             raise Problem("needs_ocr") from None
@@ -1241,36 +1307,45 @@ class EngineService:
     def _status(self) -> dict:
         access = self._vault()
         out = {"state": access.state().value, "retention_days": access.retention_days()}
-        wait = getattr(access, "pin_wait_seconds", None)     # contract 0.6.0: an optional ability
-        seconds = wait() if callable(wait) else None
-        if seconds:
-            out["pin_wait_seconds"] = int(seconds)
-        needed = getattr(access, "recovery_needed", None)    # contract 0.11.0: an optional ability
-        if callable(needed) and needed():
-            out["recovery_needed"] = True                    # the lock screen offers the passphrase first
+        # optional abilities of a vault, each in the status only while it says something
+        for name, ability in (("wait_seconds", "wait_seconds"), ("recovery_needed", "recovery_needed"),
+                              ("unlock_with", "unlock_with"), ("choose_password", "choose_password_next"),
+                              ("old_key_left", "old_key_left")):
+            ask = getattr(access, ability, None)
+            if said := ask() if callable(ask) else None:
+                out[name] = said
         return out
 
     def _check_pin(self, pin) -> None:
-        try:
-            self._vault().check_pin(pin if isinstance(pin, str) else "")
-        except VaultError as exc:
-            raise Problem.from_vault(exc) from None
+        self._do(self._vault().check_pin, pin if isinstance(pin, str) else "")
 
     def _do(self, action, *args):
+        """Every call to the vault goes through here. The open files never outlive an open vault (SEC-6): where the call
+        closed it, as five wrong PINs do on any route, they are discarded as with Lock."""
+        access = self._vault()
+        was_open = access.state() is VaultState.UNLOCKED
         try:
             return action(*args)
         except VaultError as exc:
             raise Problem.from_vault(exc) from None
+        finally:
+            if was_open and access.state() is not VaultState.UNLOCKED:
+                self.vault_lock({})
 
     def vault_status(self, log: dict) -> dict:
         return self._status()
 
-    def vault_setup(self, pin: str, retention_days, log: dict) -> dict:
-        passphrase = self._do(self._vault().setup, pin, retention_days)
+    def vault_setup(self, password: str, pin: str, retention_days, log: dict) -> dict:
+        passphrase = self._do(self._vault().setup, password, pin, retention_days)
         return {"recovery_passphrase": passphrase, "vault": self._status()}
+
+    def vault_sign_in(self, password: str, log: dict) -> dict:
+        self._do(self._vault().sign_in, password)
+        return self._status()
 
     def vault_unlock(self, pin: str, log: dict) -> dict:
         self._do(self._vault().unlock, pin)
+        self._drop_codes()
         return self._status()
 
     def vault_lock(self, log: dict) -> dict:
@@ -1291,22 +1366,31 @@ class EngineService:
         """Discards every open file and starts a new vault session, so a check still on its way ends with
         nothing. Call it holding `_admission`. Returns the ids of the jobs."""
         self._vault_session += 1
-        discarded = self.jobs.clear()
-        self._downloads.clear()
+        discarded = []
+        for job in self.jobs.all():
+            if job.result is None:
+                self._unwanted.add(job.job_id)
+            self._discard(job.job_id)
+            discarded.append(job.job_id)
         self._refused.clear()
         self._lists_session = -1
-        forget = getattr(self.engine, "forget", None)
-        if callable(forget):
-            for job_id in discarded:
-                forget(job_id)
+        self._drop_codes()                       # while the vault is still open
         return discarded
 
-    def vault_change_pin(self, current_pin: str, new_pin: str, log: dict) -> dict:
-        self._do(self._vault().change_pin, current_pin, new_pin)
+    def vault_change_pin(self, password: str, new_pin: str, log: dict) -> dict:
+        self._do(self._vault().change_pin, password, new_pin)
         return self._status()
 
-    def vault_recover(self, passphrase: str, new_pin: str, log: dict) -> dict:
-        self._do(self._vault().recover, passphrase, new_pin)
+    def vault_change_password(self, password: str | None, new_password: str, log: dict) -> dict:
+        """A new password; without the one from before, the first one of a vault of 1.7.1 or earlier (F-08)."""
+        if password is None:
+            self._do(self._vault().choose_password, new_password)
+        else:
+            self._do(self._vault().change_password, password, new_password)
+        return self._status()
+
+    def vault_recover(self, passphrase: str, new_password: str, new_pin: str, log: dict) -> dict:
+        self._do(self._vault().recover, passphrase, new_password, new_pin)
         return self._status()
 
     def vault_set_retention(self, days, log: dict) -> dict:

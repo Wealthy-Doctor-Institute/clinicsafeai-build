@@ -77,8 +77,9 @@ def the_answer_can_be_read() -> None:
 
 def answer_for_the_disk() -> None:
     """The server's process gets the development switch: through the task on Windows, through the session on a Mac. The system
-    starts it with an environment of its own, and an installed app takes the switch only together with CI=true."""
-    given = {"CI": "true", SWITCH: "1"}
+    starts it with an environment of its own, and an installed app takes the switch only together with CI=true and the
+    build's key."""
+    given = {"CI": "true", SWITCH: "1", "DEID_BUILD_KEY": os.environ.get("DEID_BUILD_KEY", "none")}
     if not WINDOWS:
         user = str(os.getuid())
         for name, value in given.items():

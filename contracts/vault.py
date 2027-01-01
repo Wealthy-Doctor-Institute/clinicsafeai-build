@@ -11,9 +11,9 @@ from enum import Enum
 
 class VaultState(str, Enum):
     NOT_SET_UP = "not_set_up"    # no vault on this computer yet: setup or recovery comes first
-    LOCKED = "locked"            # a vault exists; the PIN has not been entered since start or lock.
-    #                              The status adds `recovery_needed` when this computer holds no key for
-    #                              it (0.11.0): the recovery passphrase, not the PIN, then opens it
+    LOCKED = "locked"            # a vault exists and nobody has signed in since start or lock. The status
+    #                              adds `unlock_with` (0.19.0): the password, or the PIN after a lock; and
+    #                              `recovery_needed` when this computer holds no way in (0.11.0)
     UNLOCKED = "unlocked"        # tokens can be issued and, with the PIN again, names restored
 
 
@@ -23,7 +23,13 @@ VAULT_ERROR_STATUS: dict[str, int] = {
     "vault_exists": 409,         # setup was called but a vault is already there
     "vault_locked": 423,         # the action needs an unlocked vault
     "wrong_pin": 403,
-    "pin_locked": 423,           # five wrong PINs: wait `retry_after_seconds` (spec 9.4)
+    "pin_locked": 423,           # with a vault of 1.7.1 or earlier, whose PIN is its first step: as password_locked
+    # 0.19.0 (F-08): a password opens the vault; the PIN opens it again after a lock in the same run of the app
+    "wrong_password": 403,
+    "password_locked": 423,      # five wrong passwords, then each further one: wait `retry_after_seconds` (spec 9.4, F-34)
+    "password_needed": 423,      # the PIN is not enough: the app was closed, twelve hours passed, or five wrong PINs
+    "invalid_password": 422,     # a new password does not meet the rule
+    "no_pin": 409,               # a vault put back from an earlier version's copy has no PIN until one is chosen
     "recovery_failed": 403,      # the recovery passphrase did not open this vault
     "recovery_locked": 423,      # five wrong recovery passphrases: wait `retry_after_seconds` (0.6.0)
     "invalid_pin": 422,          # a new PIN does not meet the format rule
@@ -34,6 +40,8 @@ VAULT_ERROR_STATUS: dict[str, int] = {
     #                              (new computer or profile, key-store entries missing or unreadable):
     #                              the recovery passphrase opens it. Before 0.11.0: vault_not_set_up
     "vault_other_version": 409,  # the vault was written by another version of the app: install the newest
+    "vault_damaged": 409,        # the vault file or its recovery record is damaged or cut off; no PIN and no passphrase is
+    #                              wrong, and none is counted: a copy put back opens it (F-36)
     "key_store_unavailable": 503,  # the operating system key store did not answer; nothing was changed
 }
 VAULT_ERROR_CODES = frozenset(VAULT_ERROR_STATUS)

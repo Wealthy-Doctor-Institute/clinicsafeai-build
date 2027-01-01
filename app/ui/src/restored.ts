@@ -6,7 +6,7 @@ export function restoredNote(saved: { name: string; restored: number; unknown: n
   if (saved.unknown > 0) {
     const one = saved.unknown === 1;
     return `${one ? "1 code was" : `${saved.unknown} codes were`} not restored and ${one ? "stays as it is" : "stay as they are"}: `
-      + `not made ${clinic ? "at this clinic" : "on this computer"}, not complete, or not read clearly.`;
+      + `not made ${clinic ? "at this clinic" : "on this computer"}, not complete, not read clearly, or standing for different details in different files.`;
   }
   if (saved.restored > 0) return null;
   return PAGES.test(saved.name)

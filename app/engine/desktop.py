@@ -165,7 +165,7 @@ class Desktop:
             self.server.should_exit = True
         if self._thread is not None:
             self._thread.join(timeout=10)
-        self.access.lock()
+        self.access.close()
 
 
 def start_error(exc: BaseException) -> StartError | None:

@@ -20,7 +20,7 @@ from pathlib import Path
 
 NOTE = "Patient: Rosa Delgado  MRN: 7731904\nSeen for gout.\n"       # synthetic
 MUST_NOT_APPEAR = ("Delgado", "7731904")
-PIN = "246813"                                                       # this check's temporary records only
+PIN, PASSWORD = "246813", "check of this window"                     # this check's temporary records only
 STEP_SECONDS = 60.0
 
 # Small helpers in the page, run as plain script (the screen's policy forbids eval, not this).
@@ -127,7 +127,9 @@ def run_flow(window, bridge, page_text, step_seconds: float = STEP_SECONDS) -> l
     steps = [
         ("window: set up the records on the screen",
          lambda: page_text(window, HELPERS) == "ok"
-         and until(_js("type", "Choose a PIN", PIN)) and until(_js("type", "Enter the PIN again", PIN))
+         and until(_js("type", "Choose a password", PASSWORD)) and until(_js("type", "Enter the password again", PASSWORD))
+         and until(_js("press", "button", "Continue"))
+         and until(_js("type", "Choose a PIN", PIN))
          and until(_js("press", "button", "Set up"))
          and until(_js("tick", "I have stored the recovery passphrase"))
          and until(_js("press", "button", "Continue"))),
