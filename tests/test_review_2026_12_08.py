@@ -149,10 +149,13 @@ def test_qa016_a_phone_number_written_as_a_date_is_a_date():
     assert retype("PHONE", "02.11.1958") == "DATE" and retype("PHONE", "419.555.0182") == "PHONE"
 
 
-def test_qa016_a_record_number_with_a_leading_zero_is_the_same_record(engine):
-    out = shared(engine.process_document(make_doc(["MRN: 4482913. Old chart: 04482913. Old chart number: 04482913"])))
-    assert len(set(tokens(out, "MRN"))) == 1 and len(tokens(out, "MRN")) == 3
-    assert normalize_value("MRN", "04482913") == normalize_value("MRN", "4 482 913") == "4482913"
+def test_f19_a_record_number_with_a_leading_zero_has_a_code_of_its_own(engine, vault):
+    """Was one code with the number without it (QA-016). Two records can differ by nothing else, and Restore names gave back either."""
+    note = "MRN: 4482913. Old chart: 04482913. Old chart number: 04482913"
+    out = shared(engine.process_document(make_doc([note])))
+    assert len(set(tokens(out, "MRN"))) == 2 and len(tokens(out, "MRN")) == 3
+    assert vault.restore(out)[0] == note
+    assert normalize_value("MRN", "04482913") != normalize_value("MRN", "4 482 913") == "4482913"
 
 
 # -- QA-005, QA-007, QA-010, QA-011: one person, one code -------------------------------------------

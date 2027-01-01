@@ -163,7 +163,7 @@ def highlight(text: str, result) -> str:
 
 
 def output_box(result) -> str:
-    out, cur, text = [], 0, result.text
+    out, cur, text = [], 0, result.plain
     for r in sorted(result.residual, key=lambda x: x["start"]):
         out.append(html.escape(text[cur:r["start"]]))
         out.append(f'<mark style="background:#ff8182" title="Residual {r["entity"]}">{html.escape(text[r["start"]:r["end"]])}</mark>')

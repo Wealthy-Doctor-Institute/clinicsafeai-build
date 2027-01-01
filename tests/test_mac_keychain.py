@@ -1,4 +1,4 @@
-"""D-42: on macOS the vault key, PIN hash and PIN attempts live in one login-Keychain item that the
+"""D-42: on macOS the way to the vault key and the counts of wrong tries live in one login-Keychain item that the
 app reads without a confirmation window. Synthetic data only.
 
 The real Keychain is never touched: a stand-in for /usr/bin/security keeps its items in a JSON file
@@ -7,7 +7,7 @@ and logs the command line of every call, so the tests also run on Linux and Wind
 
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -15,8 +15,10 @@ from deid.vault import KeyStoreUnavailable, MemoryKeyStore, VaultKeys
 from deid.vault import keys as keys_module
 from deid.vault.keys import MacKeychainStore
 
+from .support.vaults import PASSWORD
+
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
-PIN = "738291"
+KEY = bytes(range(32))
 
 FAKE_SECURITY = r'''
 import json, pathlib, shlex, sys
@@ -107,17 +109,16 @@ def command_lines(tool_dir):
 def test_d42_every_entry_is_one_item_the_app_reads_without_a_confirmation_window(tool):
     tool_dir, command = tool
     keys = VaultKeys(MacKeychainStore(command, legacy=None))
-    keys.create_vault_key()
-    keys.set_pin(PIN)
-    assert keys.check_pin("000000", now=NOW) is False          # writes the attempt count
-    assert keys.check_pin(PIN, now=NOW) is True
+    keys.keep(KEY, PASSWORD)
+    assert keys.key_for("wrong", now=NOW) is None              # writes the attempt count
+    assert keys.key_for(PASSWORD, now=NOW) == KEY
 
     items = keychain(tool_dir)
     assert len(items) == 1 and next(iter(items)).startswith("ClinicSafeAI/vault-store-")
     item = next(iter(items.values()))
     assert item["any_app"] is True and item["label"] == "ClinicSafeAI"
     stored = json.loads(bytes.fromhex(item["hex"]))["items"]
-    assert set(stored) == {"vault-key", "pin-hash"} and len(bytes.fromhex(stored["vault-key"])) == 32
+    assert set(stored) == {"sign-in"} and KEY.hex() not in str(stored)
 
 
 def test_d42_secrets_never_appear_on_a_command_line(tool):
@@ -130,20 +131,20 @@ def test_d42_secrets_never_appear_on_a_command_line(tool):
         assert "ab" * 32 not in joined and "argon2id" not in joined and "-X" not in joined
 
 
-def test_d42_a_restart_reads_back_what_was_written_including_a_pin_lock(tool):
+def test_d42_a_restart_reads_back_what_was_written_including_a_lock(tool):
     _, command = tool
     first = VaultKeys(MacKeychainStore(command, legacy=None))
-    key = first.create_vault_key()
-    first.set_pin(PIN)
+    first.keep(KEY, PASSWORD)
     for _ in range(4):
-        first.check_pin("000000", now=NOW)
+        first.key_for("wrong", now=NOW)
     with pytest.raises(keys_module.PinLocked):
-        first.check_pin("000000", now=NOW)
+        first.key_for("wrong", now=NOW)
 
     again = VaultKeys(MacKeychainStore(command, legacy=Untouched()))
-    assert again.vault_key() == key
+    assert again.way_in() == "password"
     with pytest.raises(keys_module.PinLocked):
-        again.check_pin(PIN, now=NOW)
+        again.key_for(PASSWORD, now=NOW)
+    assert again.key_for(PASSWORD, now=NOW + timedelta(minutes=6)) == KEY
 
 
 def test_d42_the_older_three_item_layout_is_moved_once_without_deleting_it(tool):
@@ -173,8 +174,7 @@ def test_d42_a_declined_older_entry_leaves_the_store_empty_so_the_recovery_passp
 def test_d42_deleting_the_last_entry_removes_the_item(tool):
     tool_dir, command = tool
     keys = VaultKeys(MacKeychainStore(command, legacy=None))
-    keys.create_vault_key()
-    keys.set_pin(PIN)
+    keys.keep(KEY, PASSWORD)
     keys.forget()
     assert keychain(tool_dir) == {}
 
@@ -211,10 +211,10 @@ def test_d42_an_item_is_never_changed_in_place(tool):
     answer, the call and every later write wait for ever (build machine, 2026-12-04)."""
     tool_dir, command = tool
     keys = VaultKeys(MacKeychainStore(command, legacy=None))
-    keys.create_vault_key()
-    keys.set_pin(PIN)
+    keys.install_vault_key(KEY)
+    keys.keep(KEY, PASSWORD)
     for _ in range(3):
-        keys.check_pin("000000", now=NOW)
+        keys.key_for("wrong", now=NOW)
     written = (tool_dir / "stdin.log").read_text().splitlines()
     assert len(written) >= 5 and all(" -U" not in line for line in written)
     assert all("-U" not in line for line in command_lines(tool_dir))
@@ -311,10 +311,8 @@ def test_d52_forgetting_a_key_that_came_from_the_older_entries_stays_forgotten(t
     assert keys.vault_key() == bytes.fromhex(OLDER["vault-key"])
     keys.forget()
     assert keys.vault_key() is None
-    new = keys.create_vault_key()
-    keys.set_pin(PIN)
-    assert new != bytes.fromhex(OLDER["vault-key"])
-    assert VaultKeys(MacKeychainStore(command, legacy=Untouched())).vault_key() == new
+    keys.keep(KEY, PASSWORD)
+    assert VaultKeys(MacKeychainStore(command, legacy=Untouched())).key_for(PASSWORD) == KEY
 
 
 def test_d52_a_write_starts_from_what_the_keychain_holds_now(tool):

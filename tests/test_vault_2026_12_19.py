@@ -7,8 +7,8 @@ import pytest
 
 from contracts import VaultError, VaultState
 from deid.vault import KeyStoreUnavailable, MacKeychainStore, MemoryKeyStore, SqlCipherVault
-from deid.vault.access import DesktopVault
 from deid.vault.store import SCHEMA_VERSION, VaultKeyError, VaultVersionError
+from tests.support.vaults import NEW_PASSWORD, PASSWORD, DesktopVault, vault_of_1_7_1
 from tests.test_mac_keychain import FAKE_SECURITY, Refuses, Sometimes
 
 PIN, NEW_PIN = "738291", "246813"
@@ -34,10 +34,7 @@ def command(tmp_path):
 def earlier(tmp_path):
     """A vault that an earlier version set up: its key and PIN are in the older key-store entries."""
     older = MemoryKeyStore()
-    vault = DesktopVault(tmp_path / "vault.db", older)
-    passphrase = vault.setup(PIN, 30)
-    token = vault.token_for("PATIENT", "Maria Gonzalez", "j1")
-    vault.lock()
+    _, passphrase, (token,) = vault_of_1_7_1(tmp_path / "vault.db", older, PIN, 30, ["Maria Gonzalez"])
     return tmp_path / "vault.db", older, passphrase, token
 
 
@@ -55,6 +52,7 @@ def test_d52_the_right_pin_opens_the_vault_after_a_wrong_recovery_passphrase(ear
     again = DesktopVault(path, MacKeychainStore(command, legacy=older))
     assert again.recovery_needed() is False
     again.unlock(PIN)
+    again.choose_password(PASSWORD)
     assert again.restore(token)[0] == "Maria Gonzalez"
     again.lock()
 
@@ -67,13 +65,14 @@ def test_d52_the_pin_can_be_tried_again_without_closing_the_app(earlier, command
     vault = DesktopVault(path, MacKeychainStore(command, legacy=entries))
     assert vault.recovery_needed() is True
     asked = entries.asked
-    assert vault.recovery_needed() is True and vault.pin_wait_seconds() is None
+    assert vault.recovery_needed() is True and vault.wait_seconds() is None
     assert entries.asked == asked                              # the status never brings the window back
     assert code(vault.unlock, PIN) == "recovery_needed"
     assert entries.asked > asked                               # Unlock does
 
     entries.refuse = False
     vault.unlock(PIN)
+    vault.choose_password(PASSWORD)
     assert vault.state() is VaultState.UNLOCKED and vault.recovery_needed() is False
     assert vault.restore(token)[0] == "Maria Gonzalez"
     vault.lock()
@@ -91,7 +90,7 @@ def test_d52_one_unlock_is_one_look_at_the_older_entries(earlier, command):
     assert entries.asked == 2
     assert code(vault.check_pin, PIN) == "recovery_needed"
     assert code(vault.recover, WRONG_PASSPHRASE, NEW_PIN) == "recovery_failed"
-    assert vault.recovery_needed() is True and vault.pin_wait_seconds() is None
+    assert vault.recovery_needed() is True and vault.wait_seconds() is None
     assert entries.asked == 2
 
 
@@ -115,7 +114,7 @@ def test_d52_a_vault_without_its_key_asks_for_recovery_not_for_a_first_pin(earli
     assert moved.state() is VaultState.LOCKED and moved.recovery_needed() is True
     assert code(moved.unlock, PIN) == "recovery_needed"
     assert code(moved.check_pin, PIN) == "recovery_needed"
-    assert code(moved.change_pin, PIN, NEW_PIN) == "recovery_needed"
+    assert code(moved.sign_in, PASSWORD) == "recovery_needed"
 
     nothing = DesktopVault(tmp_path / "elsewhere" / "vault.db", MemoryKeyStore())
     assert nothing.state() is VaultState.NOT_SET_UP and nothing.recovery_needed() is False
@@ -161,10 +160,10 @@ def test_d52_a_vault_from_another_version_says_so_and_costs_no_recovery_try(tmp_
     vault = DesktopVault(tmp_path / "vault.db", store)
     passphrase = vault.setup(PIN, 30)
     vault.lock()
-    _written_by_another_version(tmp_path / "vault.db", bytes.fromhex(store.get("vault-key")))
+    _written_by_another_version(tmp_path / "vault.db", vault._keys.key_for(PASSWORD))
 
     with pytest.raises(VaultVersionError):
-        SqlCipherVault.open(tmp_path / "vault.db", bytes.fromhex(store.get("vault-key")))
+        SqlCipherVault.open(tmp_path / "vault.db", vault._keys.key_for(PASSWORD))
     assert issubclass(VaultVersionError, VaultKeyError)
     assert code(vault.unlock, PIN) == "vault_other_version"      # before: an internal error
     for _ in range(6):                                           # before: counted as wrong passphrases
@@ -194,13 +193,13 @@ def test_d52_a_key_store_that_does_not_answer_is_named_and_the_status_still_work
     store = Silent()
     vault = DesktopVault(tmp_path / "vault.db", store)
     passphrase = vault.setup(PIN, 30)
-    vault.lock()
+    vault.close()
     store.down = True
     assert vault.state() is VaultState.LOCKED
-    assert vault.pin_wait_seconds() is None and vault.recovery_needed() is False    # never raises
+    assert vault.wait_seconds() is None and vault.recovery_needed() is False    # never raises
     assert code(vault.unlock, PIN) == "key_store_unavailable"
+    assert code(vault.sign_in, PASSWORD) == "key_store_unavailable"
     assert code(vault.check_pin, PIN) == "key_store_unavailable"
-    assert code(vault.change_pin, PIN, NEW_PIN) == "key_store_unavailable"
     assert code(vault.recover, passphrase, NEW_PIN) == "key_store_unavailable"
     store.down = False
     vault.unlock(PIN)                                            # nothing was changed meanwhile
@@ -280,22 +279,20 @@ def test_d52_setup_is_still_refused_while_a_vault_is_there(tmp_path):
 
 
 # -- two running copies -------------------------------------------------------------------------------
-def test_d52_a_pin_changed_in_one_running_copy_is_the_pin_in_the_other(tmp_path, command):
+def test_d52_a_password_changed_in_one_running_copy_is_the_password_in_the_other(tmp_path, command):
     one = DesktopVault(tmp_path / "vault.db", MacKeychainStore(command, legacy=None))
     one.setup(PIN, 30)
-    one.lock()
     two = DesktopVault(tmp_path / "vault.db", MacKeychainStore(command, legacy=None))
-    two.unlock(PIN)
-    two.lock()
+    two.sign_in(PASSWORD)
+    two.close()
 
-    one.unlock(PIN)
-    one.change_pin(PIN, NEW_PIN)
-    one.lock()
-    assert code(two.unlock, PIN) == "wrong_pin"                  # before: the old PIN, from the copy in memory
-    two.unlock(NEW_PIN)
-    two.lock()
-    one.unlock(NEW_PIN)                                          # and the wrong try in `two` undid nothing
-    one.lock()
+    one.change_password(PASSWORD, NEW_PASSWORD)
+    one.close()
+    assert code(two.sign_in, PASSWORD) == "wrong_password"       # before: the old one, from the copy in memory
+    two.sign_in(NEW_PASSWORD)
+    two.close()
+    one.sign_in(NEW_PASSWORD)                                    # and the wrong try in `two` undid nothing
+    one.close()
 
 
 def test_d52_no_error_or_repr_carries_a_secret(earlier, command):

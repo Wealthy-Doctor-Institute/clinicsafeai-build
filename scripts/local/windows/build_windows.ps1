@@ -123,7 +123,7 @@ Step "prerequisites" {
     }
 }
 
-Step "get the 1.3.0 code from main" {
+Step "get the code from main" {
     $dirty = & git status --porcelain --untracked-files=no
     if ($dirty) {
         Write-Host "Local edits found: saving a copy in _local_build and setting them aside."
@@ -134,7 +134,6 @@ Step "get the 1.3.0 code from main" {
     Exec "git" @("checkout", "-B", "main", "origin/main")
     Exec "git" @("log", "-1", "--oneline")
     $version = (Select-String -Path "deid\__init__.py" -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
-    if ($version -ne "1.3.0") { throw ("expected version 1.3.0, found " + $version) }
     $script:Version = $version
 }
 
@@ -142,7 +141,7 @@ Step "Python environment" {
     if (-not (Test-Path ".venv\Scripts\python.exe")) { Exec "py" @("-3.12", "-m", "venv", ".venv") }
     $script:Py = (Resolve-Path ".venv\Scripts\python.exe").Path
     Exec $script:Py @("-c", "import sys; assert sys.version_info[:2] == (3, 12), sys.version; print(sys.version)")
-    Exec $script:Py @("-m", "pip", "install", "--disable-pip-version-check", "-r", "requirements-dev.txt", "-r", "requirements-build.txt")
+    Exec $script:Py @("-m", "pip", "install", "--disable-pip-version-check", "--require-hashes", "-r", "requirements.lock")
 }
 
 Step "text recognition (Tesseract 5)" {
@@ -190,6 +189,7 @@ Step "models (pinned, checked against MANIFEST.json)" {
 Step "build the app (PyInstaller, models, text recognition inside)" {
     Exec $script:Py @("scripts\build_launcher.py", "--models", "models", "--tesseract", $script:TessDir)
 }
+$env:DEID_BUILD_KEY = Get-Content "build\dev-switch.key" -ErrorAction SilentlyContinue   # the development switches, for the checks below (F-29)
 
 Step "build the installer (Inno Setup)" {
     Exec $script:Py @("scripts\build_installer.py", "--iscc", $script:Iscc)

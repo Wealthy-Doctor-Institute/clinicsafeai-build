@@ -19,7 +19,7 @@ from deid.precision import clinical_ranges
 from deid.proof import HARMLESS, date_verdict, name_verdict, number_verdict
 from deid.refine import _cut_name
 from deid.vault import InMemoryTokenVault
-from deid.vault.access import DesktopVault
+from tests.support.vaults import PASSWORD, DesktopVault
 from deid.vault.keys import MemoryKeyStore
 from documents import ocr, pdf_layout
 from tests.fixtures.synthetic import generate
@@ -207,7 +207,7 @@ def while_loading(tmp_path):
 
     late = LateEngine(load)
     client = client_of(late, access, vault_access=access)
-    assert client.post("/v1/vault/setup", json={"pin": "246813", "retention_days": 30}).status_code == 201
+    assert client.post("/v1/vault/setup", json={"password": PASSWORD, "pin": "246813", "retention_days": 30}).status_code == 201
     lists = {"always": [{"text": "Zorblax", "category": "PERSON"}], "never": []}
     saving = threading.Thread(target=client.put, args=("/v1/wordlists",), kwargs={"json": lists})
     saving.start()
@@ -269,7 +269,7 @@ def test_d47_the_clinics_words_after_lock_and_unlock_while_the_models_load(tmp_p
 
     engine.wait = wakes_late
     try:
-        client.post("/v1/vault/setup", json={"pin": "246813", "retention_days": 30})
+        client.post("/v1/vault/setup", json={"password": PASSWORD, "pin": "246813", "retention_days": 30})
         words = [{"text": "weekly", "category": "ID"}]
         assert client.put("/v1/wordlists", json={"always": words, "never": []}).status_code == 200
         client.post("/v1/jobs?wait=false", files={"file": ("early.txt", b"Plan: labs weekly.\n")})

@@ -28,6 +28,7 @@ from xml.etree import ElementTree as ET
 from contracts import CanonicalDocument, Locator
 from contracts.tables import column_categories, column_texts, find_header_row, label_columns
 
+from . import _xml
 from ._names import APP_NO_TEXT
 from ._symbols import shown
 from ._text import plain_breaks
@@ -81,11 +82,9 @@ def _local(tag: str) -> str:
 
 
 def _parse(raw: bytes) -> ET.Element:
-    if b"<!DOCTYPE" in raw[:4096].upper() or b"<!ENTITY" in raw.upper():
-        raise _Unreadable
     try:
-        return ET.fromstring(raw)
-    except ET.ParseError:
+        return _xml.parse(raw)
+    except _xml.UnreadableXml:
         raise _Unreadable from None
 
 

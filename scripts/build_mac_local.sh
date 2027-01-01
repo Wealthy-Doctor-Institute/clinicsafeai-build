@@ -64,7 +64,7 @@ python_env() {
   base="$(brew --prefix python@3.12)/bin/python3.12"
   [ -x "$PY" ] || "$base" -m venv "$ROOT/.venv" || return 1
   "$PY" -m pip install --upgrade pip
-  "$PY" -m pip install -r requirements-dev.txt -r requirements-build.txt
+  "$PY" -m pip install --require-hashes -r requirements.lock
 }
 
 screen() { (cd app/ui && npm ci && npm test && npm run build); }
@@ -110,6 +110,7 @@ step "models (pinned, checked against MANIFEST.json)" must models
 step "text recognition for the app (pinned packages built for macOS 11, D-57)" must "$PY" scripts/mac_tesseract.py build/tesseract-macos
 step "build the app (PyInstaller, models, text recognition inside)" must \
   "$PY" scripts/build_launcher.py --models models --tesseract build/tesseract-macos
+export DEID_BUILD_KEY="$(cat build/dev-switch.key 2>/dev/null)"   # the development switches, for the checks below (F-29)
 step "build the disk image (.dmg), signed again after the models go in" must "$PY" scripts/build_installer.py
 step "open the disk image and copy the app out, signature intact" must open_dmg
 

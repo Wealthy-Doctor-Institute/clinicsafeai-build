@@ -11,6 +11,8 @@ cd "$(dirname "$0")" || exit 1
 HERE=$(pwd)
 PY="$HERE/.venv/bin/python"
 UV_VERSION="0.11.32"
+# SHA-256 of https://astral.sh/uv/$UV_VERSION/install.sh: change both together.
+UV_INSTALLER_SHA256="43aff33a967fe40e8c17949d8c85c65bc43f3b5c94742393c957f56ab5ba80f4"
 UV="${CLINICSAFEAI_UV:-$HOME/.local/bin/uv}"
 
 say() { printf '\n%s\n' "$*"; }
@@ -37,13 +39,19 @@ fi
 if [ ! -f "$HERE/.venv/.clinicsafeai-ready" ]; then
   if [ ! -x "$UV" ]; then
     say "Getting the Python installer (uv $UV_VERSION)..."
-    curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" | env UV_NO_MODIFY_PATH=1 sh >/dev/null \
+    installer="$HERE/.uv-install.sh"
+    curl -LsSf -o "$installer" "https://astral.sh/uv/$UV_VERSION/install.sh" \
       || stop "The setup could not download what it needs. Check the internet connection, then open ClinicSafeAI again."
+    echo "$UV_INSTALLER_SHA256  $installer" | shasum -a 256 -c - >/dev/null 2>&1 \
+      || { rm -f "$installer"; stop "The downloaded installer is not the one ClinicSafeAI was tested with, so it was not run. Please tell your IT contact."; }
+    env UV_NO_MODIFY_PATH=1 sh "$installer" >/dev/null \
+      || stop "The setup could not download what it needs. Check the internet connection, then open ClinicSafeAI again."
+    rm -f "$installer"
   fi
   say "Getting Python 3.12 and the packages ClinicSafeAI uses..."
   "$UV" venv --quiet --allow-existing --python 3.12 "$HERE/.venv" \
     || stop "Python 3.12 could not be set up. Check the internet connection, then open ClinicSafeAI again."
-  "$UV" pip install --quiet --python "$PY" -r "$HERE/requirements-dev.txt" \
+  "$UV" pip install --quiet --python "$PY" --require-hashes -r "$HERE/requirements.lock" \
     || stop "The packages could not be installed. Check the internet connection, then open ClinicSafeAI again."
   touch "$HERE/.venv/.clinicsafeai-ready"
 fi

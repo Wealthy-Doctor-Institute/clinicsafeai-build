@@ -13,6 +13,7 @@ from app.engine.problems import Problem
 from deid.vault.access import VaultError
 from scripts import fetch_models
 from tests.app.test_desktop_safety import PIN, _client, access, upload  # noqa: F401 - `access` is the fixture of a vault
+from tests.support.vaults import PASSWORD
 
 
 # -- the automatic lock (SEC-7) --------------------------------------------------------------------------
@@ -26,11 +27,14 @@ def test_sec7_one_failed_try_does_not_end_the_automatic_lock(monkeypatch):
                 raise VaultError("the disk is busy")
             return {} if len(tries) == 2 else None
 
+        def clean_up_if_due(self):
+            return None
+
     monkeypatch.setattr(main, "IDLE_CHECK_SECONDS", 0)
     monkeypatch.setattr(main.audit, "event", lambda name, **fields: events.append((name, fields["outcome"])))
 
     async def watch():
-        task = asyncio.create_task(main._lock_when_idle(Service()))
+        task = asyncio.create_task(main._lock_when_idle(Service(), main.audit.Refusals()))
         while len(tries) < 3:
             await asyncio.sleep(0.01)
         task.cancel()
@@ -42,7 +46,7 @@ def test_sec7_one_failed_try_does_not_end_the_automatic_lock(monkeypatch):
 # -- the clinic's word lists (D-47) ------------------------------------------------------------------------
 def test_d71_a_file_is_not_checked_without_the_words_the_clinic_always_replaces(access, monkeypatch):  # noqa: F811
     api = _client(access)
-    assert api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 30}).status_code == 201
+    assert api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 30}).status_code == 201
     service = api.app.state.service
     store = service._list_store()
     monkeypatch.setattr(type(store), "word_lists", lambda self: (_ for _ in ()).throw(VaultError("cannot be read")))

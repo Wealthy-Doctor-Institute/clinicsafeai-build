@@ -10,6 +10,8 @@ of hospital account numbers passed the checks unchanged. Whole numbers a spreads
 Every name and number here is invented.
 """
 
+import re
+
 import pytest
 
 from deid.columns import SCAN, SKIP, WHOLE, plan_column, plan_columns
@@ -132,6 +134,6 @@ def test_f01_no_account_number_reaches_the_version_to_share(header, shape):
     shared = _table(result, doc)
     left = [row[1] for row in shared[1:] if row[1] in numbers]
     assert not left, f"{len(left)} of {len(numbers)} numbers under {header!r} were left as written"
-    whole = " ".join(cell for row in shared for cell in row)
+    whole = re.sub(r"\[[A-Z_]+-\w{6}\]", "", " ".join(cell for row in shared for cell in row))      # a code may hold any digits
     assert not [n for n in numbers if n.removesuffix(".0") in whole]
     assert [row[2] for row in shared[1:]] == [str(100 + 13 * i) for i in range(ROWS)]   # the amounts are kept

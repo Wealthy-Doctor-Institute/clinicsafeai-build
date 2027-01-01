@@ -40,7 +40,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-PIN = "602914"
+PIN, PASSWORD = "602914", "bench of the app"
 PAGE = 3000                                       # characters of a page of clinical text (deid/engine.py)
 
 
@@ -128,7 +128,7 @@ class App:
         engine = ClinicPrivacyEngine(vault=vault, **options)
         engine.warm_up()
         self.web = create_app(engine=engine, vault=vault, registry=default_registry(), token="bench", vault_access=vault)
-        self.ask("POST", "/v1/vault/setup", {"pin": PIN, "retention_days": 30})
+        self.ask("POST", "/v1/vault/setup", {"password": PASSWORD, "pin": PIN, "retention_days": 30})
 
     def ask(self, method: str, path: str, body: dict | None = None, query: str = "", raw: bytes | None = None,
             kind: str = "application/json"):

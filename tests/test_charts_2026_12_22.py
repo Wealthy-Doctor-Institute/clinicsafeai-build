@@ -395,7 +395,8 @@ def test_r6_3_the_development_sets_are_the_same_every_time_and_well_marked():
 
 RUNS = {"words": "Aa " * 17000, "capitals": "AA " * 17000, "digits": "1" * 50000, "numbers": "12 " * 17000, "commas": "Aa, " * 12500, "hyphens": "Aa-" * 17000,
         "fractions": "12/" * 17000, "saints": "St. " * 12500, "labels": "a: " * 17000, "wide": "a:  " * 12500, "tabs": "Aa\t" * 17000,
-        "eponyms": "Neer and " * 5500, "kin": "son " * 12500, "of": "Aa of " * 8500, "quotes": "Aa's " * 10000, "months": "May 2 " * 8500, "dates": "grade 2 - 3/14/2026 " * 2500}
+        "eponyms": "Neer and " * 5500, "kin": "son " * 12500, "of": "Aa of " * 8500, "quotes": "Aa's " * 10000, "months": "May 2 " * 8500, "dates": "grade 2 - 3/14/2026 " * 2500,
+        "tab run": "\t" * 20000, "tabs and spaces": "\t " * 10000}
 
 
 @pytest.mark.parametrize("run", RUNS.values(), ids=RUNS.keys())

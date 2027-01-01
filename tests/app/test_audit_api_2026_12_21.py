@@ -7,7 +7,7 @@ import pytest
 
 from app.engine import service as service_module
 from app.engine.main import default_registry
-from deid.vault.access import DesktopVault
+from tests.support.vaults import PASSWORD, DesktopVault
 from deid.vault.keys import MemoryKeyStore
 from tests.app.conftest import NOTE, PIN, upload
 from tests.app.test_review_groups_api import decide, items, to_check
@@ -202,7 +202,7 @@ def test_sec7_time_the_computer_slept_counts_as_idle(make_client, tmp_path, monk
     access = DesktopVault(tmp_path / "vault.db", MemoryKeyStore())
     client = make_client(vault_access=access)
     service = client.app.state.service
-    assert client.post("/v1/vault/setup", json={"pin": "246813", "retention_days": 30}).status_code == 201
+    assert client.post("/v1/vault/setup", json={"password": PASSWORD, "pin": "246813", "retention_days": 30}).status_code == 201
     assert service.lock_if_idle() is None
     wall = service_module.time.time()
     monkeypatch.setattr(service_module.time, "time", lambda: wall + 9 * 3600)   # a night: the monotonic clock stood still

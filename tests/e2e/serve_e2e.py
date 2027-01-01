@@ -13,6 +13,9 @@ still finds) runs the same way with rules only and with the models.
 computer or on a Mac that did not pass the key on (D-52); once FILE is gone it answers again. The
 sign-in test (app/ui/e2e/signin.mjs) makes and removes FILE.
 
+--from-1-7-1: the app starts with a vault of that version, whose PIN is asked for once and which then gets
+a password (F-08; app/ui/e2e/signin.mjs).
+
 --past DAYS: the history starts with an invented month of work (counts and dates only, the same on every
 run), for the dashboard (app/ui/e2e/dashboard.mjs) and for pictures of it. --drive-encrypted: the status
 answers as on a computer whose drive was confirmed as encrypted.
@@ -36,6 +39,7 @@ from deid import models  # noqa: E402
 from deid.engine import ClinicPrivacyEngine  # noqa: E402
 from deid.vault.access import DesktopVault  # noqa: E402
 from deid.vault.keys import MemoryKeyStore  # noqa: E402
+from tests.support.vaults import vault_of_1_7_1  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--models", action="store_true", help="use the verified models in DEID_MODELS_DIR")
@@ -50,6 +54,8 @@ parser.add_argument("--past", type=int, default=0, metavar="DAYS", help="start w
 parser.add_argument("--server-setup", action="store_true",
                     help="Shared files and People can make this computer the clinic's server (D-65): the first try is "
                          "declined, the second starts a server in this process in place of the installed one")
+parser.add_argument("--from-1-7-1", action="store_true",
+                    help="start with a vault as version 1.7.1 left it: PIN 246813, no password yet")
 parser.add_argument("--drive-encrypted", action="store_true", help="answer as on an encrypted drive")
 args = parser.parse_args()
 
@@ -116,14 +122,18 @@ if args.clinic:
 
 
 class WithheldKeyStore(MemoryKeyStore):
-    """Reads find nothing while the marker file exists; what is written is kept all the same."""
+    """Nothing that was there is found while the marker file exists; what is written meanwhile is."""
 
     def __init__(self, marker: str) -> None:
         super().__init__()
-        self._marker = Path(marker)
+        self._marker, self._since = Path(marker), set()
+
+    def set(self, name, value):
+        super().set(name, value)
+        self._since.add(name) if self._marker.exists() else self._since.discard(name)
 
     def get(self, name):
-        return None if self._marker.exists() else super().get(name)
+        return super().get(name) if name in self._since or not self._marker.exists() else None
 
 
 def also_report(engine, words):
@@ -178,6 +188,8 @@ def past(days: int) -> dict:
 with tempfile.TemporaryDirectory() as tmp:
     key_store = WithheldKeyStore(args.withhold_key) if args.withhold_key else MemoryKeyStore()
     access = DesktopVault(Path(tmp) / "vault.db", key_store)
+    if args.from_1_7_1:
+        vault_of_1_7_1(Path(tmp) / "vault.db", key_store, "246813", people=["Mary Johnson"])
     if args.models:
         engine = ClinicPrivacyEngine(vault=access)
     else:

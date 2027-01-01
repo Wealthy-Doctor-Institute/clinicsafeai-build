@@ -16,7 +16,7 @@ from app.engine.main import create_app
 from deid.engine import ClinicPrivacyEngine
 from contracts import VaultState
 from deid.vault import InMemoryTokenVault
-from deid.vault.access import DesktopVault
+from tests.support.vaults import PASSWORD, DesktopVault
 from deid.vault.keys import MemoryKeyStore
 
 from .conftest import PIN, TOKEN, ReferenceTxtAdapter, ReferenceWriter, upload
@@ -120,43 +120,51 @@ def answers(*values):
 
 def test_r7_5_setup_creates_the_vault_and_shows_the_recovery_passphrase_once(tmp_path):
     access, out = desktop(tmp_path), io.StringIO()
-    launch.setup(access, ask=answers(GOOD_PIN, GOOD_PIN, "365"), out=out)
+    launch.setup(access, ask=answers(PASSWORD, PASSWORD, GOOD_PIN, GOOD_PIN, "365"), out=out)
     text = out.getvalue()
     assert (tmp_path / "vault.db").exists() and (tmp_path / "vault.db.recovery").exists()
     passphrase = [line for line in text.splitlines() if line.startswith("    ")][0].strip()
-    assert len(passphrase) >= 24 and GOOD_PIN not in text
+    assert len(passphrase) >= 24 and GOOD_PIN not in text and PASSWORD not in text
     assert access.state() is VaultState.LOCKED            # setup from the terminal leaves it locked
 
 
 def test_setup_refuses_mismatched_pins_and_an_existing_vault(tmp_path):
     access = desktop(tmp_path)
     with pytest.raises(SystemExit):
-        launch.setup(access, ask=answers(GOOD_PIN, "999999", "30"), out=io.StringIO())
+        launch.setup(access, ask=answers(PASSWORD, PASSWORD, GOOD_PIN, "999999", "30"), out=io.StringIO())
     assert access.state() is VaultState.NOT_SET_UP
-    launch.setup(access, ask=answers(GOOD_PIN, GOOD_PIN, "30"), out=io.StringIO())
+    launch.setup(access, ask=answers(PASSWORD, PASSWORD, GOOD_PIN, GOOD_PIN, "30"), out=io.StringIO())
     with pytest.raises(SystemExit):
-        launch.setup(access, ask=answers(GOOD_PIN, GOOD_PIN, "30"), out=io.StringIO())
+        launch.setup(access, ask=answers(PASSWORD, PASSWORD, GOOD_PIN, GOOD_PIN, "30"), out=io.StringIO())
 
 
 @pytest.mark.parametrize("days", ["0", "-5", "abc", ""])
 def test_setup_requires_a_retention_period(tmp_path, days):
     access = desktop(tmp_path)
     with pytest.raises(SystemExit):
-        launch.setup(access, ask=answers(GOOD_PIN, GOOD_PIN, days), out=io.StringIO())
+        launch.setup(access, ask=answers(PASSWORD, PASSWORD, GOOD_PIN, GOOD_PIN, days), out=io.StringIO())
+    assert access.state() is VaultState.NOT_SET_UP
+
+
+@pytest.mark.parametrize("given", [("short", "short"), (PASSWORD, "another one"), ("1234567890", "1234567890")])
+def test_f08_setup_refuses_a_password_that_will_not_do(tmp_path, given):
+    access = desktop(tmp_path)
+    with pytest.raises(SystemExit):
+        launch.setup(access, ask=answers(*given, GOOD_PIN, GOOD_PIN, "30"), out=io.StringIO())
     assert access.state() is VaultState.NOT_SET_UP
 
 
 def test_setup_refuses_a_short_pin(tmp_path):
     access = desktop(tmp_path)
     with pytest.raises(SystemExit):
-        launch.setup(access, ask=answers("1234", "1234", "30"), out=io.StringIO())
+        launch.setup(access, ask=answers(PASSWORD, PASSWORD, "1234", "1234", "30"), out=io.StringIO())
     assert access.state() is VaultState.NOT_SET_UP
 
 
 def test_tokens_survive_a_restart_of_the_engine(tmp_path):
     store = MemoryKeyStore()
     first = desktop(tmp_path, store)
-    launch.setup(first, ask=answers(GOOD_PIN, GOOD_PIN, "30"), out=io.StringIO())
+    launch.setup(first, ask=answers(PASSWORD, PASSWORD, GOOD_PIN, GOOD_PIN, "30"), out=io.StringIO())
     first.unlock(GOOD_PIN)
     token = first.token_for("PATIENT", "Maria Gonzalez", "job-1")
     first.lock()

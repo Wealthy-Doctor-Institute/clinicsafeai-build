@@ -51,14 +51,14 @@ def test_sec4_a_vault_that_is_gone_is_never_replaced_by_an_empty_one(made):
 
 
 def test_d62_the_desktop_vault_of_the_same_user_has_a_key_of_its_own(made, tmp_path):
-    from deid.vault.access import DesktopVault
+    from tests.support.vaults import PASSWORD, DesktopVault
 
     _, _, store = made
     desktop = DesktopVault(tmp_path / "desktop" / "vault.db", store)
     desktop.setup("246813", 365)
     desktop.lock()
     desktop.unlock("246813")
-    assert len({v for k, v in store.dump().items() if k.endswith("vault-key")}) == 2
+    assert desktop._keys.key_for(PASSWORD).hex() != store.get("clinic-vault-key") and store.get("vault-key") is None
 
 
 def test_d62_a_desktop_vault_file_gets_no_new_schema(made, tmp_path):

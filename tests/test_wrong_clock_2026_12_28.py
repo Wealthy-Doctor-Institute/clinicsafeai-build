@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from deid.vault import purge_if_due, store
-from deid.vault.access import DesktopVault
+from tests.support.vaults import PASSWORD, DesktopVault
 from deid.vault.keys import MemoryKeyStore, PinLocked, VaultKeys
 
 PIN = "135790"
@@ -94,26 +94,29 @@ def test_r7_4_a_clinic_that_opens_the_app_every_day_sees_no_delay(vault, clock):
     assert vault.restore(code)[1] == 0
 
 
-def test_r7_3_five_wrong_pins_while_the_clock_was_ahead_do_not_lock_for_years(clock):
-    keys = VaultKeys(MemoryKeyStore())
-    keys.set_pin(PIN)
+def test_r7_3_five_wrong_passwords_while_the_clock_was_ahead_do_not_lock_for_years(clock):
+    store = MemoryKeyStore()
+    keys = VaultKeys(store)
+    keys.keep(b"k" * 32, PASSWORD)
     clock.off = timedelta(days=1100)
     with pytest.raises(PinLocked):
         for _ in range(5):
-            keys.check_pin("000000")
+            keys.key_for("wrong")
     clock.off = timedelta()
-    assert keys.pin_locked_until() is None and keys.check_pin(PIN)
+    assert keys.locked_until() <= clock.now(timezone.utc) + timedelta(minutes=5)         # what is left of the wait (F-34)
+    again = VaultKeys(store)                                                                  # and after a restart nothing
+    assert again.locked_until() is None and again.key_for(PASSWORD)
 
 
 def test_r7_3_a_clock_set_right_by_seconds_does_not_end_the_wait(clock):
     keys = VaultKeys(MemoryKeyStore())
-    keys.set_pin(PIN)
+    keys.keep(b"k" * 32, PASSWORD)
     with pytest.raises(PinLocked):
         for _ in range(5):
-            keys.check_pin("000000")
+            keys.key_for("wrong")
     clock.off = timedelta(seconds=-20)
     with pytest.raises(PinLocked):
-        keys.check_pin(PIN)
+        keys.key_for(PASSWORD)
 
 
 def test_r7_4_the_first_purge_of_a_vault_and_its_record_hold_no_more_than_dates(vault, clock):
@@ -121,6 +124,6 @@ def test_r7_4_the_first_purge_of_a_vault_and_its_record_hold_no_more_than_dates(
     _reopen(vault)
     with vault._db.batch() as db:
         kept = dict(db.execute("SELECT name, value FROM meta").fetchall())
-    assert set(kept) == {"schema_version", "retention_days", "last_purge", "clock_since"}
+    assert set(kept) == {"schema_version", "retention_days", "last_purge", "clock_since", "pin_hash"}
     assert datetime.fromisoformat(kept["clock_since"]).tzinfo is timezone.utc and json.dumps(kept)
     assert purge_if_due(vault._db) is None

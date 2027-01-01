@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from contracts import TokenVault, VaultAccess, VaultError, VaultState
-from deid.vault.access import DesktopVault
 from deid.vault.keys import MemoryKeyStore
+from tests.support.vaults import PASSWORD, DesktopVault
 
 PIN, OTHER = "246813", "135792"
 
@@ -69,19 +69,19 @@ def test_unlock_before_setup(vault):
     assert code(vault.unlock, PIN) == "vault_not_set_up"
 
 
-def test_spec_9_4_five_wrong_pins_lock_with_a_retry_time(vault):
+def test_spec_9_4_five_wrong_passwords_lock_with_a_retry_time(vault):
     vault.setup(PIN, 30)
-    vault.lock()
+    vault.close()
     for _ in range(4):
-        assert code(vault.unlock, OTHER) == "wrong_pin"
-    assert vault.pin_wait_seconds() is None
-    with pytest.raises(VaultError) as fifth:              # the fifth wrong PIN starts the lock and says so (QA-029)
-        vault.unlock(OTHER)
-    assert fifth.value.code == "pin_locked" and 0 < fifth.value.retry_after_seconds <= 300
-    assert 0 < vault.pin_wait_seconds() <= 300            # the lock screen can show the wait before a PIN is typed
+        assert code(vault.sign_in, OTHER) == "wrong_password"
+    assert vault.wait_seconds() is None
+    with pytest.raises(VaultError) as fifth:              # the fifth wrong one starts the lock and says so (QA-029)
+        vault.sign_in(OTHER)
+    assert fifth.value.code == "password_locked" and 0 < fifth.value.retry_after_seconds <= 300
+    assert 0 < vault.wait_seconds() <= 300                # the screen can show the wait before a password is typed
     with pytest.raises(VaultError) as err:
-        vault.unlock(PIN)
-    assert err.value.code == "pin_locked" and 0 < err.value.retry_after_seconds <= 300
+        vault.sign_in(PASSWORD)
+    assert err.value.code == "password_locked" and 0 < err.value.retry_after_seconds <= 300
 
 
 def test_tokens_need_an_unlocked_vault_and_survive_lock_and_unlock(vault):
@@ -103,15 +103,15 @@ def test_check_pin_counts_towards_the_lock(vault):
     vault.check_pin(PIN)
     for _ in range(4):
         assert code(vault.check_pin, OTHER) == "wrong_pin"
-    assert code(vault.check_pin, OTHER) == "pin_locked"
-    assert code(vault.check_pin, PIN) == "pin_locked"
+    assert code(vault.check_pin, OTHER) == "password_needed"                   # and the vault is closed (F-08)
+    assert vault.state() is VaultState.LOCKED and code(vault.check_pin, PIN) == "password_needed"
 
 
 def test_change_pin(vault):
     vault.setup(PIN, 30)
-    assert code(vault.change_pin, OTHER, "999888") == "wrong_pin"
-    assert code(vault.change_pin, PIN, "123") == "invalid_pin"
-    vault.change_pin(PIN, "999888")
+    assert code(vault.change_pin, OTHER, "999888") == "wrong_password"
+    assert code(vault.change_pin, PASSWORD, "123") == "invalid_pin"
+    vault.change_pin(PASSWORD, "999888")
     vault.lock()
     assert code(vault.unlock, PIN) == "wrong_pin"
     vault.unlock("999888")

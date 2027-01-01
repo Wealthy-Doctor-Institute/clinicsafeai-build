@@ -6,9 +6,9 @@ import pytest
 
 from contracts import VaultError
 from deid.vault import InMemoryTokenVault, MemoryKeyStore, SqlCipherVault
-from deid.vault.access import DesktopVault
+from tests.support.vaults import PASSWORD, DesktopVault
 from deid.vault.store import SCHEMA_VERSION
-from deid.vault.tokens import canonical_token, restore_codes, tokens_in
+from contracts.codes import canonical_token, restore_codes, tokens_in
 
 PIN, OTHER = "482913", "000000"
 KEY = bytes(range(32))
@@ -99,26 +99,26 @@ def code(action, *args):
     return err.value.code
 
 
-def test_qa029_the_wait_is_known_without_trying_a_pin_and_survives_a_restart(tmp_path):
+def test_qa029_the_wait_is_known_without_a_try_and_survives_a_restart(tmp_path):
     store = MemoryKeyStore()
     vault = DesktopVault(tmp_path / "clinic.vault", store)
     vault.setup(PIN, 30)
-    vault.lock()
+    vault.close()
     for _ in range(4):
-        assert code(vault.unlock, OTHER) == "wrong_pin"
-    assert code(vault.unlock, OTHER) == "pin_locked"
+        assert code(vault.sign_in, OTHER) == "wrong_password"
+    assert code(vault.sign_in, OTHER) == "password_locked"
     again = DesktopVault(tmp_path / "clinic.vault", store)                      # the app was closed and opened
-    assert 0 < again.pin_wait_seconds() <= 300
-    assert code(again.unlock, PIN) == "pin_locked"
+    assert 0 < again.wait_seconds() <= 300
+    assert code(again.sign_in, PASSWORD) == "password_locked"
     vault.close()
     again.close()
 
 
 def test_qa029_no_wait_is_reported_before_setup_or_without_a_lock(desktop):
-    assert desktop.pin_wait_seconds() is None
+    assert desktop.wait_seconds() is None
     desktop.setup(PIN, 30)
     assert code(desktop.check_pin, OTHER) == "wrong_pin"
-    assert desktop.pin_wait_seconds() is None
+    assert desktop.wait_seconds() is None
 
 
 # -- QA-028: wrong recovery passphrases --------------------------------------------------------------

@@ -15,6 +15,7 @@ from app.engine.registry import Registry
 from contracts import CanonicalDocument, ContentUnit, Locator
 from deid.engine import ClinicPrivacyEngine
 from deid.vault import InMemoryTokenVault
+from tests.support import contract
 
 TOKEN = "test-token-" + "x" * 32
 PIN = "2468"
@@ -77,7 +78,9 @@ def make_client(vault):
             registry.writer = writer or ReferenceWriter()
         engine = ClinicPrivacyEngine(vault=vault, engines=("rules",), verify_engines=())
         app = create_app(engine=engine, vault=vault, registry=registry, token=TOKEN, pin_check=pin_check, **kw)
-        return TestClient(app, base_url="http://127.0.0.1", headers={"Authorization": f"Bearer {TOKEN}"})
+        client = TestClient(app, base_url="http://127.0.0.1", headers={"Authorization": f"Bearer {TOKEN}"})
+        client.event_hooks = {"response": [contract.check]}          # every answer is the contract's (F-43)
+        return client
     return build
 
 

@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 from app.engine.main import create_app, default_registry
 from app.engine.service import MAX_TEXT_CHARACTERS
 from deid.engine import ClinicPrivacyEngine
-from deid.vault.access import DesktopVault
+from tests.support.vaults import PASSWORD, DesktopVault
 from deid.vault.keys import MemoryKeyStore
 from documents import ocr
 from tests.fixtures.synthetic import generate
@@ -187,52 +187,52 @@ def api(tmp_path):
     access.lock()
 
 
-def test_qa029_the_fifth_wrong_pin_says_so_and_the_status_carries_the_wait(api):
-    api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 30})
-    api.post("/v1/vault/lock")
+def test_qa029_the_fifth_wrong_password_says_so_and_the_status_carries_the_wait(api):
+    api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 30})
+    api.app.state.service.access.close()                                       # the app was closed and opened
     for _ in range(4):
-        assert api.post("/v1/vault/unlock", json={"pin": OTHER}).json()["code"] == "wrong_pin"
-    assert "pin_wait_seconds" not in api.get("/v1/vault").json()
-    fifth = api.post("/v1/vault/unlock", json={"pin": OTHER})
-    assert fifth.status_code == 423 and fifth.json()["code"] == "pin_locked" and 0 < fifth.json()["retry_after_seconds"] <= 300
+        assert api.post("/v1/vault/sign-in", json={"password": OTHER}).json()["code"] == "wrong_password"
+    assert "wait_seconds" not in api.get("/v1/vault").json()
+    fifth = api.post("/v1/vault/sign-in", json={"password": OTHER})
+    assert fifth.status_code == 423 and fifth.json()["code"] == "password_locked" and 0 < fifth.json()["retry_after_seconds"] <= 300
     status = api.get("/v1/vault").json()
-    assert status["state"] == "locked" and 0 < status["pin_wait_seconds"] <= 300
-    assert api.post("/v1/vault/unlock", json={"pin": PIN}).json()["code"] == "pin_locked"
+    assert status["state"] == "locked" and 0 < status["wait_seconds"] <= 300
+    assert api.post("/v1/vault/sign-in", json={"password": PASSWORD}).json()["code"] == "password_locked"
 
 
 def test_qa028_wrong_recovery_passphrases_are_limited(api):
-    passphrase = api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 30}).json()["recovery_passphrase"]
+    passphrase = api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 30}).json()["recovery_passphrase"]
     api.post("/v1/vault/lock")
-    wrong = {"recovery_passphrase": "0000-0000-0000-0000-0000-0000-0000-0000", "new_pin": "135790"}
+    wrong = {"recovery_passphrase": "0000-0000-0000-0000-0000-0000-0000-0000", "new_password": PASSWORD, "new_pin": "135790"}
     for _ in range(4):
         assert api.post("/v1/vault/recover", json=wrong).json()["code"] == "recovery_failed"
     fifth = api.post("/v1/vault/recover", json=wrong)
     assert fifth.status_code == 423 and fifth.json()["code"] == "recovery_locked"
     assert 0 < fifth.json()["retry_after_seconds"] <= 300 and "passphrases" in fifth.json()["message"]
-    right = api.post("/v1/vault/recover", json={"recovery_passphrase": passphrase, "new_pin": "135790"})
+    right = api.post("/v1/vault/recover", json={"recovery_passphrase": passphrase, "new_password": PASSWORD, "new_pin": "135790"})
     assert right.json()["code"] == "recovery_locked" and passphrase not in right.text
 
 
 @pytest.mark.parametrize("days, accepted", [(1, True), (365, True), (3650, True), (3651, False), (99999, False), (0, False)])
 def test_qa033_the_days_to_keep_records_have_an_upper_limit(api, days, accepted):
-    api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 30})
+    api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 30})
     response = api.put("/v1/vault/retention", json={"retention_days": days})
     if accepted:
         assert response.status_code == 200 and response.json()["retention_days"] == days
     else:
         assert response.status_code == 422 and response.json()["code"] == "invalid_retention"
         assert "from 1 to 3650" in response.json()["message"] and api.get("/v1/vault").json()["retention_days"] == 30
-    assert api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 99999}).json()["code"] in ("vault_exists",)
+    assert api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 99999}).json()["code"] in ("vault_exists",)
 
 
 def test_qa033_setup_refuses_a_period_over_the_limit(api):
-    response = api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 99999})
+    response = api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 99999})
     assert response.status_code == 422 and response.json()["code"] == "invalid_retention"
     assert api.get("/v1/vault").json()["state"] == "not_set_up"
 
 
 def test_qa022_restore_reads_a_lower_case_code_and_reports_a_damaged_one(api):
-    api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 30})
+    api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 30})
     jid = upload(api).json()["job_id"]
     units = api.get(f"/v1/jobs/{jid}/view").json()["units"]
     code = next(u["redacted"][h["start"]:h["end"]] for u in units for h in u["highlights_redacted"]

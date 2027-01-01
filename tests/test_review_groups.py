@@ -64,7 +64,7 @@ def test_r2_6_d53_scope_one_still_decides_one_item(engine):
 
 def test_d53_case_and_spacing_variants_share_a_key_and_types_keep_groups_apart():
     assert group_key("PERSON", "Grace  Liu") == group_key("PERSON", "grace liu") == group_key("PERSON", "Liu, Grace")
-    assert group_key("MRN", "0448-2913") == group_key("MRN", "4482913")
+    assert group_key("MRN", "448-2913") == group_key("MRN", "4482913") != group_key("MRN", "0448-2913")       # F-19
     assert group_key("PHONE", "(419) 555-0182") == group_key("PHONE", "419.555.0182")
     assert group_key("PERSON", "alicia") != group_key("PATIENT", "alicia")
 

@@ -34,13 +34,13 @@ def disk(monkeypatch):
 
 def test_r7_5_the_recovery_file_is_on_the_disk_before_the_passphrase_is_shown(tmp_path, disk):
     path, store = tmp_path / "vault.db", MemoryKeyStore()
-    vault, passphrase = create_vault(path, store, "135790", 365)
+    vault, _, passphrase = create_vault(path, store, "blue kettle seven", "135790", 365)
     vault.close()
     record = path.with_name("vault.db.recovery")
     assert disk[record.name] == record.stat().st_size
     if os.name == "posix":
         assert record.stat().st_mode & 0o777 == 0o600
-    recover_vault(path, MemoryKeyStore(), passphrase, "246802").close()
+    recover_vault(path, MemoryKeyStore(), passphrase, "green lamp twelve", "246802")[0].close()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["vault.db", "vault.db.recovery"]
 
 

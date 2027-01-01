@@ -7,9 +7,11 @@ Everything happens in memory; the result holds patient data and is only returned
 - Text and Markdown: the codes are replaced in place; line endings and encoding are kept (Windows
   text that cannot hold a restored character is saved as UTF-8 with a byte-order mark).
 - CSV: cell by cell, so a restored value with a comma or quote stays in its cell.
-- JSON: in place, each restored value escaped as JSON text.
+- JSON: in the texts of the file, each written again as JSON text; the layout stays.
 - Word and Excel: in every XML part of the package, including a code that Word split over several
-  runs (a run of formatting changes inside it); the rest of the file is copied as it is.
+  runs (a run of formatting changes inside it); the rest of the file is copied as it is. In an Excel
+  formula a detail goes only inside a text in quotation marks, with its own doubled; a code in
+  another place of a formula is left and reported.
 - A PDF whose codes are text (a PDF download of this app, D-45): each code is replaced in the
   text object that holds it, in the same place, squeezed sideways where the detail is longer; the
   rest of the file is written again as it is.
@@ -19,27 +21,31 @@ Everything happens in memory; the result holds patient data and is only returned
   because readings at different sizes miss different codes. A page with its text sideways is read
   at its turn; a place that shows only the type ("[PHONE]") is counted as not restored.
 
-A code that is not on this computer is left as it is and reported by the caller.
+How a code is written does not matter (`contracts.codes`): escaped, in small letters, with another
+dash or without its brackets it is that code. A code that is not on this computer, or that can stand
+for more than one detail, is left as it is and reported by the caller.
 """
 
 from __future__ import annotations
 
 import codecs
 import csv
+import html
 import io
 import json
 import re
 import zipfile
 from collections.abc import Callable, Iterable
-from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 from PIL import Image, ImageDraw
 
 from contracts import TOKEN_PATTERN, TOKENIZED_CATEGORIES
+from contracts.codes import WrittenCode, code_swaps, read_codes, swapped, tokens_in
 
 from . import ocr, pages
 from ._text import decode
+from ._xml import parse
 from .csv_adapter import _delimiter
 from .export import spreadsheet_literal
 
@@ -54,12 +60,19 @@ REREAD_PIXELS = 50_000_000             # the largest picture given to OCR when a
 
 TOKEN = re.compile(TOKEN_PATTERN)
 # Inside a Word or Excel part a code may be split by run and formatting tags; never by a tag that
-# starts or ends a paragraph, cell, row, shared string or story.
-_BOUNDARY = r"(?:p|tc|tr|tbl|body|hdr|ftr|footnote|endnote|comment|txbxContent|si|is|c|row|sheetData)"
-_TAG = rf"(?:<(?!/?(?:\w+:)?{_BOUNDARY}[\s/>])[^<>]*>)*"
-_SPLIT_TOKEN = re.compile(
-    r"\[" + _TAG + r"((?:[A-Z_]" + _TAG + r"){1,24})-" + _TAG + "((?:[0-9A-HJKMNP-TV-Z]" + _TAG + r"){6})\]")
+# starts or ends a paragraph, cell, row, shared string, formula, drawing or story.
+_FORMULA = r"(?:f|formula\d?|definedName|calculatedColumnFormula|totalsRowFormula)"
+_BOUNDARY = (r"(?:p|tc|tr|tbl|body|hdr|ftr|footnote|endnote|comment|txbxContent|si|is|c|v|row|sheetData|drawing|pict|object"
+             rf"|{_FORMULA})")
+_BOUNDARY_TAG = re.compile(rf"<(?=/?(?:\w+:)?{_BOUNDARY}[\s/>])[^<>]*>")
+_FORMULA_TAG = re.compile(rf"<(?:\w+:)?{_FORMULA}(?:\s[^<>]*)?(?<!/)>")
 _TAGS = re.compile(r"<[^<>]*>")
+_HYPHEN_TAG = re.compile(r"<(?:\w+:)?noBreakHyphen\s*/>")       # Word's own way to write a non-breaking hyphen
+_BREAK_TAG = re.compile(r"<(?:\w+:)?(?:br|cr|tab)(?:\s[^<>]*)?/>")
+_XML_PIECE = re.compile(r"<[^<>]*>|&#?\w{1,10};|.", re.DOTALL)
+_ATTRIBUTE = re.compile(r"=\s*(?:\"([^\"<>]*)\"|'([^'<>]*)')(?=[^<>]*>)")
+_FORMULA_TEXT = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'")    # a text, or the name of a sheet
+_JSON_TEXT = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
 _PAGE_CODE = re.compile(r"[\[(|{]?\s*([A-Za-z_]{2,24})\s*[-\u2010-\u2015~]\s*([0-9A-Za-z\u00e9]{6,7})\s*[\])|}\\]?[A-Za-z]?[.,;:)]*")
 # An item a page download shows by its type only, its code having no room ("[PHONE]" on a sideways line): there is
 # nothing to restore it by, which is said rather than passed over.
@@ -72,6 +85,7 @@ _DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015~"
 _UNREAD_CODE = re.compile(r"(?:[\[{|][A-Za-z_]{2,24}[-\u2010-\u2015~]\S{3,9}?[\])}|\\]?"
                           r"|[(]?[A-Za-z_]{2,24}[-\u2010-\u2015~]\S{3,9}?[\]}|\\])[.,;:)]*")
 _STRAY = re.compile(r"^\S(?=\[[A-Za-z_]{2,24}[-\u2010-\u2015~])")     # "I[MRN-...": a mark OCR read in front of the bracket
+_EMPHASIS = re.compile(r"[*`]+|\\(?=[\[\]])")     # Markdown printed as it was written: "**[MRN-...]**", "\[MRN-...\]"
 # A code OCR cut in two inside its last part ("[PATIENT-D69AF" and "1]"), and a code with marks OCR
 # read between its characters ("[PHONE-3NV0W'1]"): the commonest misreadings of a typed page.
 _OPEN_CODE = re.compile(r"[\[({|]([A-Za-z_]{2,24})[-\u2010-\u2015~][0-9A-Za-z]{0,6}")
@@ -88,7 +102,8 @@ _READS_AS = {
     "B": "8", "b": "6", "z": "2", "Z": "2", "2": "Z", "c": "G", "C": "G", "e": "6", "\u00e9": "6",
     "y": "VJ", "Y": "V", "v": "Y", "V": "YJ", "E": "6G", "t": "7", "T": "7", "7": "T",
 }
-MAX_CODE_VARIANTS = 150                 # codes tried for one word: keeps a chance match on another code remote
+# Codes tried for one word. A word that can be read in more ways says too little: it is reported.
+MAX_CODE_VARIANTS = 150
 
 
 class _Lookup:
@@ -109,26 +124,21 @@ class _Lookup:
             self._known.update(many(new))
 
     def probe(self, token: str) -> str | None:
-        """The stored detail for a code, without counting it (for codes read from a page)."""
+        """The stored detail for a code; None for one that is not on this computer, or not clear."""
         if token not in self._known:
             self._known[token] = self._lookup(token)
         return self._known[token]
 
-    def value(self, token: str) -> str | None:
-        found = self.probe(token)
-        if found is None:
-            if token not in self.unknown:
-                self.unknown.append(token)
-        else:
-            self.restored += 1
+    def swaps(self, text: str, allowed: Callable[[WrittenCode], bool] = lambda code: True) -> list[tuple[int, int, str]]:
+        """What to replace in a text (`contracts.codes.code_swaps`); counts it, and lists what is left."""
+        found, left = code_swaps(text, self.probe, allowed)
+        self.restored += len(found)
+        self.unknown += [piece for piece in left if piece not in self.unknown]
         return found
 
     def text(self, text: str, escape_value: Callable[[str], str] = lambda v: v) -> str:
-        def swap(match: re.Match) -> str:
-            found = self.value(match.group(0))
-            return match.group(0) if found is None else escape_value(found)
-        self.ahead(m.group(0) for m in TOKEN.finditer(text))
-        return TOKEN.sub(swap, text)
+        self.ahead(tokens_in(text))
+        return swapped(text, [(start, end, escape_value(value)) for start, end, value in self.swaps(text)])
 
 
 # -- text, CSV, JSON ------------------------------------------------------------------------------
@@ -161,25 +171,32 @@ def _restore_text(data: bytes, found: _Lookup) -> bytes:
 
 def _restore_csv(data: bytes, found: _Lookup) -> bytes:
     text, encoding = _decoded(data)
-    if not TOKEN.search(text):
+    if not read_codes(text):
         return data
-    found.ahead(m.group(0) for m in TOKEN.finditer(text))
+    found.ahead(tokens_in(text))
     ending = "\r\n" if "\r\n" in text else "\n"
     delimiter = _delimiter(text)
     out = io.StringIO(newline="")
     writer = csv.writer(out, delimiter=delimiter, lineterminator=ending)
     for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter):
-        writer.writerow([spreadsheet_literal(found.text(cell)) if TOKEN.search(cell) else cell for cell in row])
+        writer.writerow([spreadsheet_literal(found.text(cell)) if read_codes(cell) else cell for cell in row])
     return _encoded(out.getvalue(), encoding)
 
 
 def _restore_json(data: bytes, found: _Lookup) -> bytes:
     text, encoding = _decoded(data)
-    restored = found.text(text, lambda value: json.dumps(value, ensure_ascii=False)[1:-1])
     try:
         json.loads(text)
-    except ValueError:
-        return _encoded(restored, encoding)   # not JSON to begin with: replaced as text
+    except ValueError:                        # not JSON to begin with: replaced as text
+        return _encoded(found.text(text, lambda value: json.dumps(value, ensure_ascii=False)[1:-1]), encoding)
+    found.ahead(tokens_in(text))
+
+    def swap(match: re.Match) -> str:
+        """One text of the file, read as what it says: a dash can stand there as "\\u2011"."""
+        says = json.loads(match.group(0), strict=False)
+        new = found.text(says)
+        return match.group(0) if new == says else json.dumps(new, ensure_ascii=False)
+    restored = _JSON_TEXT.sub(swap, text)
     json.loads(restored)                      # still valid JSON, or ValueError
     return _encoded(restored, encoding)
 
@@ -189,19 +206,71 @@ def _xml_value(value: str) -> str:
     return escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", value), {'"': "&quot;", "'": "&apos;"})
 
 
-def _restore_xml(xml: str, found: _Lookup) -> str:
-    def token_of(match: re.Match) -> str:
-        return "[" + _TAGS.sub("", match.group(1)) + "-" + _TAGS.sub("", match.group(2)) + "]"
+def _restore_xml(xml: str, found: _Lookup, formulas: bool = False) -> str:
+    """One part of a package. Only text changes: a detail goes where its code starts, the other characters of the code go, and
+    every tag stays, so the XML stays well formed."""
+    codes = read_codes(_plain(_BOUNDARY_TAG.sub("\n", xml)))
+    found.ahead(code.token for code in codes if code.token)
+    edits: list[tuple[int, int, str]] = []
+    if read_codes(xml):                                     # in tags, such as the address of a link
+        for match in _ATTRIBUTE.finditer(xml):
+            start, value = match.start(match.lastindex), html.unescape(match.group(match.lastindex))
+            # A name of a sheet or a bookmark cannot take any detail, and never has brackets.
+            if swaps := found.swaps(value, lambda code: code.bracketed):
+                edits.append((start, match.end(match.lastindex), _xml_value(swapped(value, swaps)).replace("\n", "&#10;")))
+    if codes:
+        start, formula = 0, False
+        for stop in [*_BOUNDARY_TAG.finditer(xml), None]:
+            end = stop.start() if stop else len(xml)
+            edits += _text_edits(xml, start, end, found, formula)
+            if stop:
+                start, formula = stop.end(), formulas and _FORMULA_TAG.fullmatch(stop.group(0)) is not None
+    return swapped(xml, sorted(edits))
 
-    def swap(match: re.Match) -> str:
-        value = found.value(token_of(match))
-        if value is None:
-            return match.group(0)
-        # The value goes where the code starts; tags that were inside the code are dropped, and
-        # because they never open or close a paragraph or cell, the XML stays well formed.
-        return _xml_value(value)
-    found.ahead(token_of(m) for m in _SPLIT_TOKEN.finditer(xml))
-    return _SPLIT_TOKEN.sub(swap, xml)
+
+def _plain(xml: str) -> str:
+    """The text of a piece of XML, as it is read."""
+    return html.unescape(_TAGS.sub("", _BREAK_TAG.sub("\n", _HYPHEN_TAG.sub("-", xml))))
+
+
+def _text_edits(xml: str, start: int, end: int, found: _Lookup, formula: bool) -> list[tuple[int, int, str]]:
+    """The changes to the text between two boundary tags: each character of it that goes, and each detail."""
+    if end - start < 8 or not read_codes(_plain(xml[start:end])):
+        return []
+    text, places = [], []
+    for piece in _XML_PIECE.finditer(xml, start, end):
+        written = piece.group(0)
+        if len(written) > 1 and written[0] == "<":
+            written = "-" if _HYPHEN_TAG.fullmatch(written) else "\n" if _BREAK_TAG.fullmatch(written) else ""
+        elif len(written) > 1:
+            written = html.unescape(written)[:1]
+        if written:
+            text.append(written)
+            places.append(piece.span())
+    plain = "".join(text)
+    swaps = found.swaps(plain, _in_a_text(plain)) if formula else found.swaps(plain)
+    edits = []
+    for first, last, value in swaps:
+        value = _xml_value(value.replace('"', '""') if formula else value)
+        edits += [(*places[k], value if k == first else "") for k in range(first, last)]
+    return edits
+
+
+def _in_a_text(formula: str) -> Callable[[WrittenCode], bool]:
+    """Whether a code stands inside a text of a formula. Anywhere else a detail would be read as part of the formula."""
+    texts = [m.span() for m in _FORMULA_TEXT.finditer(formula) if m.group(0)[0] == '"']
+    return lambda code: any(a < code.start and code.end < b for a, b in texts)
+
+
+def _part_text(raw: bytes) -> str:
+    """The XML of a part. Office writes UTF-8; a part in another encoding has nothing of a document's text in it, unless it
+    shows a bracket: then the file is refused, not passed over."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        if b"[" in raw:
+            raise
+        return ""
 
 
 def _restore_package(data: bytes, found: _Lookup, main: str) -> bytes:
@@ -222,11 +291,11 @@ def _restore_package(data: bytes, found: _Lookup, main: str) -> bytes:
                 raw = stream.read(MAX_PART_BYTES + 1)
             if len(raw) > MAX_PART_BYTES:
                 raise ValueError("this file is too large")
-            if info.filename.lower().endswith((".xml", ".rels")) and b"[" in raw:
-                text = raw.decode("utf-8")
-                restored = _restore_xml(text, found)
+            if info.filename.lower().endswith((".xml", ".rels")):
+                text = _part_text(raw)
+                restored = _restore_xml(text, found, formulas=main.startswith("xl/"))
                 if restored != text:
-                    ET.fromstring(restored.encode("utf-8"))      # well formed, or ParseError (a ValueError)
+                    parse(restored.encode("utf-8"))              # well formed, or UnreadableXml (a ValueError)
                     raw = restored.encode("utf-8")
             target.writestr(info, raw, compress_type=info.compress_type)
     return out.getvalue()
@@ -302,10 +371,10 @@ def _restore_picture(picture: Image.Image, found: _Lookup, upscale: bool = True)
     if again >= 1.25 and not all(_TYPE_ONLY.fullmatch(shown) for _, shown in unread):
         unread = _restore_words(picture, _read(picture, again), found, unread, done)
     for _, shown in unread:
-        if _TYPE_ONLY.fullmatch(shown):
-            found.unknown.append(shown)     # each place by itself: the type says nothing about whose it is
-        else:
-            found.value(shown)              # counted once: not on this computer, or not read as a code
+        # A type alone is counted at each place: it says nothing about whose it is. A code is counted once: it is not on
+        # this computer, was not read as a code, or can be read as more than one (then `shown` may be a held one).
+        if _TYPE_ONLY.fullmatch(shown) or shown not in found.unknown:
+            found.unknown.append(shown)
     return picture.rotate(-turn, expand=True) if turn else picture
 
 
@@ -363,7 +432,7 @@ def _restore_words(picture: Image.Image, words: list[ocr.Word], found: _Lookup,
             else:
                 after = line[i + span].box[0] - 6 if i + span < len(line) else picture.width - 4
                 _write_value(picture, box, code[1], after)
-                found.value(code[0])                    # counted as restored
+                found.restored += 1
                 done.append(box)
             i += span
     left = [(box, shown) for box, shown in before if not any(_same_place(box, other) for other in done)]
@@ -399,9 +468,10 @@ def _code_on_page(word: str, found: _Lookup) -> tuple[str, str | None] | None:
     computer holds; (the word to report, None) for a code it does not hold, or a word with the
     shape of a code that was not read as one.
 
-    An ordinary word with a dash is no code (QA-043): "non-smoker" and "post-partum" name no kind
-    of code, and "patient-focused" names one but has no bracket and no digit."""
-    word = _STRAY.sub("", word)
+    An ordinary word with a dash is no code (QA-043, F-20): "non-smoker" and "post-partum" name no
+    kind of code, and "patient-focused" names one but has no bracket and no digit, so no code is
+    looked for in it."""
+    word = _STRAY.sub("", _EMPHASIS.sub("", word))
     alone = _TYPE_ONLY.fullmatch(word)
     if alone and _categories(alone.group(1)):
         return word, None
@@ -411,43 +481,39 @@ def _code_on_page(word: str, found: _Lookup) -> tuple[str, str | None] | None:
         if marked:
             match = _PAGE_CODE.fullmatch(marked.group(1) + re.sub(r"[^0-9A-Za-z\u00e9]", "", marked.group(2)) + marked.group(3))
     if match and _categories(match.group(1)):
-        token, value = _page_token(match, found)
-        if value is not None:
-            return token, value
         bare = word.rstrip(".,;:")
         marked = (bare[:1] in "[{|" or bare[-1:] in "]}|\\" or match.group(1).upper() not in TOKENIZED_CATEGORIES
                   or any(ch.isdigit() for ch in match.group(2)))
-        return (token, None) if marked else None
+        return _page_token(match, found) if marked else None
     return (word, None) if _UNREAD_CODE.fullmatch(word) else None
 
 
-def _page_token(match: re.Match, found: _Lookup) -> tuple[str | None, str | None]:
+def _page_token(match: re.Match, found: _Lookup) -> tuple[str, str | None]:
     """The code a word read from a page stands for, trying the ways OCR misreads a bracket and
-    look-alike characters: (token, stored detail), or (code as read, None) when no stored code
-    matches exactly. A code is never matched loosely: every code tried must be one this computer
-    holds, character for character, and only a bounded number is tried (MAX_CODE_VARIANTS), so a
-    wrong match, which would put another patient's details in the file, stays remote."""
+    look-alike characters: (token, stored detail), or (code as read, None).
+
+    Read as it was issued, it is that code. Misread, it is taken for a code only when exactly one
+    held code fits, character for character (F-20): with two, or with more readings than
+    MAX_CODE_VARIANTS, the page does not say which, and another patient's detail must never be
+    written."""
     names, read = _categories(match.group(1)), match.group(2)
+    exact = [read.upper()]
     if len(read) == 6:
         candidates = _look_alikes(read, 2)
     else:
         # OCR added a character (a bracket, or a letter between two): each one left out in turn.
-        candidates = []
-        for k in range(len(read)):
-            candidates += _look_alikes(read[:k] + read[k + 1:], 1)
-        candidates = list(dict.fromkeys(candidates))
-    first = None
-    for name in names:
-        for variant in candidates[:MAX_CODE_VARIANTS]:
-            token = f"[{name.upper()}-{variant}]"
-            if not TOKEN.fullmatch(token):
-                continue
-            first = first or token
-            value = found.probe(token)
-            if value is not None:
-                return token, value             # counted by the caller when it is written on the page
-    # Read as a code but not one this computer has: counted, so the physician is told.
-    return first or f"[{match.group(1).upper()}-{match.group(2).upper()}]", None
+        candidates = list(dict.fromkeys(v for k in range(len(read)) for v in _look_alikes(read[:k] + read[k + 1:], 1)))
+
+    def held(variants: list[str]) -> list[str]:
+        tokens = [f"[{name}-{variant}]" for name in names for variant in variants]
+        return [token for token in tokens if TOKEN.fullmatch(token) and found.probe(token) is not None]
+
+    fits = held(exact) or (held(candidates) if len(candidates) <= MAX_CODE_VARIANTS else [])
+    if len(fits) == 1:
+        return fits[0], found.probe(fits[0])        # counted by the caller when it is written on the page
+    # Counted, so the physician is told: under the likeliest reading, or as it was read.
+    shown = next((v for v in exact + candidates if TOKEN.fullmatch(f"[{names[0]}-{v}]")), read.upper())
+    return f"[{names[0]}-{shown}]", None
 
 
 def _look_alikes(read: str, swaps: int) -> list[str]:
@@ -489,24 +555,33 @@ def _restore_text_layer(data: bytes, found: _Lookup) -> bytes | None:
     from .pdf_layout import LayoutError, drawable, page_text_objects, replace_text, text_layer
 
     try:
-        codes = [m.group(0) for page in text_layer(data) for m in TOKEN.finditer(page)]
+        codes = [code for page in text_layer(data) for code in _codes(page, found)]
         if not codes:
             return None
         objects = page_text_objects(data)
     except Exception:                               # not a PDF PDFium reads: the pages are read instead
         return None
-    whole = [m.group(0) for text, standard in objects if standard for m in TOKEN.finditer(text)]
+    whole = [code for text, standard in objects if standard for code in _codes(text, found)]
     if sorted(whole) != sorted(codes):
         return None                                 # a code split over text objects, or in another font
-    found.ahead(codes)
-    for code in set(codes):
-        value = found.probe(code)
+    for token in tokens_in("\n".join(codes)):
+        value = found.probe(token)
         if value is not None:
             try:
                 drawable(value)
             except LayoutError:
                 return None
-    return replace_text(data, lambda text: found.text(text) if TOKEN.search(text) else None)
+
+    def new_text(text: str) -> str | None:
+        new = found.text(text)
+        return None if new == text else new
+    return replace_text(data, new_text)
+
+
+def _codes(text: str, found: _Lookup) -> list[str]:
+    """Every code in a text as it is written there: those of this computer, and those anybody would take for one."""
+    found.ahead(tokens_in(text))
+    return [c.written for c in read_codes(text) if c.listed or (c.token and found.probe(c.token) is not None)]
 
 
 def _restore_pages(data: bytes, kind: str, found: _Lookup) -> bytes:

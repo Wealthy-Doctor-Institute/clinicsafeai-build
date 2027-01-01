@@ -9,7 +9,7 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 from app.engine.problems import is_disk_full
 from contracts import VaultError
-from deid.vault.access import DesktopVault
+from tests.support.vaults import PASSWORD, DesktopVault
 from deid.vault.keys import MemoryKeyStore
 from deid.vault.store import SqlCipherVault
 
@@ -30,7 +30,7 @@ def held(saved):
     """Another program holds the file: a backup, a scan for viruses."""
     vault = saved[0]
     other = sqlcipher.connect(str(vault._path), isolation_level=None)
-    other.execute(f"PRAGMA key = \"x'{vault._keys.vault_key().hex()}'\"")
+    other.execute(f"PRAGMA key = \"x'{vault._keys.key_for(PASSWORD).hex()}'\"")
     other.execute("BEGIN EXCLUSIVE")
     yield other
     other.close()
@@ -80,7 +80,8 @@ def test_d65_a_full_disk_is_told_and_not_taken_for_a_lost_key(saved, full, monke
 
 def test_d52_another_vaults_key_is_still_a_matter_for_the_passphrase(saved):
     vault, passphrase, code = saved
-    vault._keys.install_vault_key(b"x" * 32)
+    vault.close()
+    vault._keys.keep(b"x" * 32, PASSWORD)
     with pytest.raises(VaultError, match="recovery_needed"):
         vault.unlock(PIN)
     vault.recover(passphrase, PIN)

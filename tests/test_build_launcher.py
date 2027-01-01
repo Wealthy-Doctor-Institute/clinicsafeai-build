@@ -53,7 +53,7 @@ def test_d32_tesseract_is_bundled_without_training_tools_or_other_languages(tmp_
     monkeypatch.setattr(build_launcher.sys, "platform", "win32")
     assert build_launcher.tesseract_problem(folder) is None
     target = tmp_path / "app" / "tesseract"
-    build_launcher.bundle_tesseract(folder, target)
+    build_launcher.bundle_tesseract(folder, target, pins=tmp_path / "no-list.json")
     names = sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file())
     assert names == ["LICENSE", "NOTICE.txt", "libleptonica-6.dll", "libtesseract-5.dll", "tessdata/configs/tsv",
                      "tessdata/eng.traineddata", "tesseract.exe"]

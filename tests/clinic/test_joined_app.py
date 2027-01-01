@@ -13,7 +13,8 @@ from app.engine.clinic.connection import Connection
 from app.engine.clinic.network import Address, Link, Unreachable, WrongServer, learn, own_hosts, parse_address
 from app.engine.main import create_app, default_registry
 from deid.engine import ClinicPrivacyEngine
-from deid.vault.access import DesktopVault
+from tests.support.vaults import PASSWORD as VAULT_PASSWORD
+from tests.support.vaults import DesktopVault
 from deid.vault.keys import MemoryKeyStore
 
 from .conftest import NOTE, SEEDED, Person
@@ -156,7 +157,7 @@ def test_sec6_joining_locks_what_was_open_on_this_computer(running, tmp_path):
     clinic, port, code = running
     clinic.set_up()
     desk, vault, _ = _app(tmp_path)
-    desk.post("/v1/vault/setup", json={"pin": "246813", "retention_days": 30})
+    desk.post("/v1/vault/setup", json={"password": VAULT_PASSWORD, "pin": "246813", "retention_days": 30})
     job = desk.post("/v1/jobs", files={"file": ("n.txt", NOTE.encode(), "text/plain")}).json()["job_id"]
     assert _join(desk, port, code).status_code == 200
     assert desk.get(f"/v1/jobs/{job}").json()["code"] == "signed_out"

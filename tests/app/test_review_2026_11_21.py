@@ -7,7 +7,7 @@ from starlette.testclient import TestClient
 from app.engine.main import create_app
 from app.engine.registry import Registry
 from deid.engine import ClinicPrivacyEngine
-from deid.vault.access import DesktopVault
+from tests.support.vaults import PASSWORD, DesktopVault
 from deid.vault.keys import MemoryKeyStore
 
 from .conftest import TOKEN, ReferenceTxtAdapter, ReferenceWriter, upload
@@ -29,7 +29,7 @@ def _client(access, adapter):
     engine = ClinicPrivacyEngine(vault=access, engines=("rules",), verify_engines=())
     app = create_app(engine=engine, vault=access, registry=registry, token=TOKEN, vault_access=access)
     api = TestClient(app, base_url="http://127.0.0.1", headers={"Authorization": f"Bearer {TOKEN}"})
-    api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 30})
+    api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 30})
     return api
 
 

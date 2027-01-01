@@ -104,6 +104,7 @@ def test_d25_d55_a_kept_item_stays_kept_through_cached_passes(action):
 def test_d55_the_name_linker_reports_no_change_on_a_settled_file():
     # The patient's full name also stands after "her daughter": each pass made it a relative and then
     # the patient again, and said so; every decision then worked the whole file out twice (1.3.1).
+    # Since F-07 the daughter is somebody else, and the last line, which can be either, is asked about.
     eng = engine()
     doc = make_doc(["Patient: Mary Stewart  MRN: 4482913", "Spoke with her daughter Mary Stewart about meds.",
                     "Mary Stewart called back."])
@@ -111,7 +112,8 @@ def test_d55_the_name_linker_reports_no_change_on_a_settled_file():
     job = eng._jobs[doc.job_id]
     findings = list(result.findings)
     assert [eng._link_names(job, findings) for _ in range(3)] == [False, False, False]
-    assert {f.category for f in findings if "Stewart" in doc.units[int(f.unit_id[4:])].text[f.start:f.end]} == {"PATIENT"}
+    stewart = [f for f in findings if "Stewart" in doc.units[int(f.unit_id[4:])].text[f.start:f.end]]
+    assert [(f.category, f.status) for f in stewart] == [("PATIENT", "auto"), ("PERSON", "auto"), ("PERSON", "review")]
 
 
 def test_d55_name_part_patterns_are_made_once_and_find_the_same_mentions():

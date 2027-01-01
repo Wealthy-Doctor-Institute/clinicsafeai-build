@@ -7,4 +7,4 @@ httpx==0.28.1            # test client for the engine service
 openpyxl==3.1.5          # makes the workbooks the tests read; not in the app
 et_xmlfile==2.0.0        # needed by openpyxl
 # spaCy model needed even by the rules-only tests; version and URL match model_pins.json
-en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl
+en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl#sha256=293e9547a655b25499198ab15a525b05b9407a75f10255e405e8c3854329ab63

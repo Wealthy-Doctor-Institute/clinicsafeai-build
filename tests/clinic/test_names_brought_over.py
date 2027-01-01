@@ -5,8 +5,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.engine.clinic.sessions import COOKIE
-from deid.vault.access import DesktopVault
 from deid.vault.keys import MemoryKeyStore
+from tests.support.vaults import PASSWORD as VAULT_PASSWORD
+from tests.support.vaults import DesktopVault
 
 from .conftest import NOTE, SEEDED
 from .test_joined_app import _app, _join, running  # noqa: F401 - the server on a real port
@@ -107,12 +108,12 @@ def test_d65_a_joined_app_brings_its_names_over(running, tmp_path):             
     from .conftest import Person
 
     sarah = Person(desk, "sarah.lee", manager.secret, manager.step)
-    assert sarah.call("POST", "/connection/names", json={"pin": PIN}).status_code == 401          # signed out
+    assert sarah.call("POST", "/connection/names", json={"password": VAULT_PASSWORD}).status_code == 401          # signed out
     sarah.sign_in()
     assert sarah.call("GET", "/connection").json()["names_here"] is True
-    refused = sarah.call("POST", "/connection/names", json={"pin": "000000"})
-    assert (refused.status_code, refused.json()["code"]) == (403, "wrong_pin")
-    assert sarah.call("POST", "/connection/names", json={"pin": PIN}).json() == {"added": 1, "already": 0, "left": 0, "deleted": 0, "clashes": []}
+    refused = sarah.call("POST", "/connection/names", json={"password": "another password"})
+    assert (refused.status_code, refused.json()["code"]) == (403, "wrong_password")
+    assert sarah.call("POST", "/connection/names", json={"password": VAULT_PASSWORD}).json() == {"added": 1, "already": 0, "left": 0, "deleted": 0, "clashes": []}
     assert vault.state().value == "locked"                                                         # as it was
     answer = sarah.call("POST", "/restore", json={"text": f"Plan for {code}"})
     assert answer.json()["text"] == "Plan for Rosa Delgado"
@@ -132,7 +133,7 @@ def test_d65_many_names_go_over_in_several_calls(running, tmp_path, monkeypatch)
 
     sarah = Person(desk, "sarah.lee", manager.secret, manager.step)
     sarah.sign_in()
-    assert sarah.call("POST", "/connection/names", json={"pin": PIN}).json() == {"added": 40, "already": 0, "left": 0, "deleted": 0, "clashes": []}
+    assert sarah.call("POST", "/connection/names", json={"password": VAULT_PASSWORD}).json() == {"added": 40, "already": 0, "left": 0, "deleted": 0, "clashes": []}
     assert clinic.server.vault.restore(" ".join(codes))[1] == 40
 
 

@@ -23,9 +23,12 @@ file in the app needs a newer macOS than the app promises (D-57). A Mac app buil
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
+import json
 import os
 import platform
+import secrets
 import shutil
 import subprocess
 import sys
@@ -38,6 +41,9 @@ from scripts import mac_tesseract  # noqa: E402
 
 SPEC = ROOT / "app" / "launcher" / "clinicsafeai.spec"
 DIST = ROOT / "dist"
+GENERATED = ROOT / "build" / "generated"           # the spec puts the lock module from here into the program
+DEV_KEY = ROOT / "build" / "dev-switch.key"        # for the checks of this build only: never in the app
+TESSERACT_PINS = ROOT / "packaging" / "windows" / "tesseract.json"
 
 
 UI = ROOT / "app" / "ui"
@@ -86,6 +92,11 @@ def main(argv=None) -> int:
         if problem:
             print(problem, file=sys.stderr)
             return 2
+    if args.models:
+        check_against_pins(Path(args.models))
+    else:
+        print("No --models: the built app will refuse every model folder.", file=sys.stderr)
+    write_build_lock(Path(args.models) if args.models else None)
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", str(DIST),
                     "--workpath", str(ROOT / "build" / "pyinstaller"), str(SPEC)], check=True, cwd=ROOT)
 
@@ -110,6 +121,49 @@ def main(argv=None) -> int:
     if args.zip:
         return _pack(app, bool(args.models))
     return 0
+
+
+def write_build_lock(models: Path | None, generated: Path = GENERATED, key_file: Path = DEV_KEY) -> None:
+    """Writes the module that goes inside the program: which model manifest it accepts and which
+    value its development switches need (deid/models.py).
+
+    Args:
+        models: The model folder that will lie next to the app, or None.
+        generated: Where the module is written for PyInstaller.
+        key_file: Where the value for this build's own checks is written.
+    """
+    from deid import models as engine_models
+
+    key = secrets.token_hex(32)
+    manifest = hashlib.sha256((models / engine_models.MANIFEST_NAME).read_bytes()).hexdigest() if models else ""
+    generated.mkdir(parents=True, exist_ok=True)
+    (generated / f"{engine_models.BUILD_LOCK}.py").write_text(
+        f'MANIFEST_SHA256 = "{manifest}"\nDEV_KEY_SHA256 = "{hashlib.sha256(key.encode()).hexdigest()}"\n', encoding="utf-8")
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    key_file.write_text(key, encoding="utf-8")
+
+
+def check_against_pins(folder: Path) -> None:
+    """Stops the build when a pinned model in `folder` (a cache, perhaps) is not the tested one.
+
+    Args:
+        folder: The model folder with MANIFEST.json.
+
+    Raises:
+        SystemExit: When a pinned model has another revision or other files than model_pins.json.
+    """
+    from deid import models as engine_models
+    from scripts import fetch_models
+
+    pins = fetch_models.load_pins()
+    for entry in engine_models._entries(folder / engine_models.MANIFEST_NAME):
+        pin = next((p for p in pins.values() if isinstance(p, dict) and (
+            p.get("repo") == entry.get("repo") if "repo" in p else p.get("package") == entry.get("package"))), None)
+        if pin is None or not pin.get("files"):
+            continue
+        if entry.get("revision") not in (pin.get("revision"), pin.get("version")):
+            raise SystemExit(f"{entry.get('repo')}: not the pinned revision")
+        fetch_models.check_pinned(entry, pin)
 
 
 def check_ocr(program: Path) -> None:
@@ -187,9 +241,10 @@ def tesseract_problem(folder: Path) -> str | None:
     return None
 
 
-def bundle_tesseract(source: Path, target: Path) -> int:
+def bundle_tesseract(source: Path, target: Path, pins: Path = TESSERACT_PINS) -> int:
     """Copy what the app runs: tesseract.exe, the DLLs next to it, the English data and the configs
-    (the "tsv" output setting). Training tools, other languages and the uninstaller are left out."""
+    (the "tsv" output setting). Training tools, other languages and the uninstaller are left out.
+    Every copied file must be the one listed in `pins`; without a list, the hashes are printed."""
     shutil.rmtree(target, ignore_errors=True)
     (target / "tessdata" / "configs").mkdir(parents=True)
     files = [source / "tesseract.exe", *sorted(source.glob("*.dll"))]
@@ -202,8 +257,22 @@ def bundle_tesseract(source: Path, target: Path) -> int:
     configs = sorted(p for p in (source / "tessdata" / "configs").iterdir() if p.is_file())
     for path in configs:
         shutil.copy2(path, target / "tessdata" / "configs" / path.name)
+    _check_tesseract(target, pins)
     (target / "NOTICE.txt").write_text(NOTICE, encoding="utf-8")
     return len(files) + len(data) + len(configs) + 1
+
+
+def _check_tesseract(copied: Path, pins: Path) -> None:
+    found = {p.relative_to(copied).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in sorted(copied.rglob("*")) if p.is_file()}
+    if not pins.is_file():
+        print(f"No list at {pins}; the text recognition files are:\n{json.dumps({'files': found}, indent=2)}")
+        return
+    known = json.loads(pins.read_text(encoding="utf-8"))["files"]
+    wrong = [name for name, digest in found.items() if known.get(name) != digest]
+    if wrong:
+        shutil.rmtree(copied)                       # never left where a later step would pack them
+        raise SystemExit(f"Not the files listed in {pins.name}: " + ", ".join(wrong))
 
 
 def _pack(app: Path, with_models: bool) -> int:

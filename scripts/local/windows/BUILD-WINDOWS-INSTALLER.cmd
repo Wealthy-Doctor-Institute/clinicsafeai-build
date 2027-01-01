@@ -14,7 +14,7 @@ echo.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~2build_windows.ps1"
 echo.
 echo Finished. Installer files: %CD%\_local_build\release
-echo The file to send people is ClinicSafeAI-1.3.0-Windows.zip in that folder.
+echo The file to send people is the ClinicSafeAI Windows .zip in that folder.
 explorer "%CD%\_local_build\release"
 echo Step results: %CD%\_local_build\logs\status.txt
 pause

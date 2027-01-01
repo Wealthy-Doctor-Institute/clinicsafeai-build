@@ -172,9 +172,11 @@ def test_r7_vault_states_errors_and_protocol():
         VaultError("something_else")
     assert VAULT_ERROR_CODES == {"vault_not_set_up", "vault_exists", "vault_locked", "wrong_pin", "pin_locked",
                                  "recovery_failed", "recovery_locked", "invalid_pin", "invalid_retention",
-                                 "invalid_token", "recovery_needed", "vault_other_version", "key_store_unavailable"}
+                                 "invalid_token", "recovery_needed", "wrong_password", "password_locked", "password_needed",
+                                 "invalid_password", "no_pin", "vault_other_version", "vault_damaged",
+                                 "key_store_unavailable"}
     assert not isinstance(object(), VaultAccess)
-    names = {"state", "setup", "unlock", "lock", "check_pin", "change_pin", "recover", "retention_days",
+    names = {"state", "setup", "unlock", "lock", "close", "check_pin", "change_pin", "sign_in", "choose_password", "change_password", "recover", "retention_days",
              "set_retention_days", "delete_patient", "purge_if_due"}
     assert names <= set(dir(VaultAccess))
 
@@ -183,7 +185,7 @@ def test_r7_openapi_vault_endpoints_and_secret_marks():
     from contracts import VAULT_ERROR_CODES, VaultState
     spec = _api()
     paths = spec["paths"]
-    expected = {"/vault", "/vault/setup", "/vault/unlock", "/vault/lock", "/vault/pin", "/vault/recover",
+    expected = {"/vault", "/vault/setup", "/vault/sign-in", "/vault/password", "/vault/unlock", "/vault/lock", "/vault/pin", "/vault/recover",
                 "/vault/retention", "/vault/patients/delete"}
     assert expected <= set(paths)
     schemas = spec["components"]["schemas"]
@@ -191,12 +193,12 @@ def test_r7_openapi_vault_endpoints_and_secret_marks():
     assert VAULT_ERROR_CODES <= set(schemas["Problem"]["properties"]["code"]["x-vault-codes"])
     assert "retry_after_seconds" in schemas["Problem"]["properties"]
     # every call that carries a PIN, a recovery passphrase or a token in its body or response is marked
-    for path in ("/vault/setup", "/vault/unlock", "/vault/pin", "/vault/recover", "/vault/patients/delete", "/restore"):
+    for path in ("/vault/setup", "/vault/sign-in", "/vault/password", "/vault/unlock", "/vault/pin", "/vault/recover", "/vault/patients/delete", "/restore"):
         assert paths[path]["post"]["x-contains-secret"] is True, path
     # the retention period has no default (D-8) and setup returns the recovery passphrase once (R7.5)
     setup = paths["/vault/setup"]["post"]
     body = setup["requestBody"]["content"]["application/json"]["schema"]
-    assert set(body["required"]) == {"pin", "retention_days"} and "default" not in body["properties"]["retention_days"]
+    assert set(body["required"]) == {"password", "pin", "retention_days"} and "default" not in body["properties"]["retention_days"]
     assert "recovery_passphrase" in setup["responses"]["201"]["content"]["application/json"]["schema"]["required"]
     # a patient token never travels in a URL
     assert not any("{token}" in p for p in paths)
@@ -217,12 +219,12 @@ def test_r6_openapi_report_json_and_pdf():
 
 def test_d65_openapi_says_where_the_server_is_and_what_became_of_names_brought_over():
     schemas = _api()["components"]["schemas"]
-    assert {"here", "names_here", "address", "clinic", "lost", "mode"} == set(schemas["Connection"]["properties"])
+    assert {"here", "names_here", "names_open_with", "address", "clinic", "lost", "mode"} == set(schemas["Connection"]["properties"])
     assert schemas["NamesBrought"]["required"] == list(schemas["NamesBrought"]["properties"]) == ["added", "already", "left", "deleted", "clashes"]
 
 
 def test_openapi_version_matches_contract_version():
-    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.18.0"   # 0.18.0: the server set up from the app, names brought over (D-65). 0.17.0: what the dashboard is given (D-64)
+    assert _api()["info"]["version"] == contracts.CONTRACT_VERSION == "0.19.0"   # 0.19.0: a password opens the vault, the PIN opens it again after a lock (F-08). 0.18.0: the server set up from the app, names brought over (D-65). 0.17.0: what the dashboard is given (D-64)
 
 
 # -- contract 0.3.0: same file type out, the reviewer's Keep is final (D-25) --
@@ -332,8 +334,8 @@ def test_contract_0_6_0_changes():
     cannot show, the recovery wait, and an upper limit for the retention period."""
     assert _api()["components"]["schemas"]["RetentionDays"]["maximum"] == 3650
     schemas = _api()["components"]["schemas"]
-    assert schemas["VaultStatus"]["properties"]["pin_wait_seconds"]["type"] == "integer"
-    assert "pin_wait_seconds" not in schemas["VaultStatus"]["required"]
+    assert schemas["VaultStatus"]["properties"]["wait_seconds"]["type"] == "integer"
+    assert "wait_seconds" not in schemas["VaultStatus"]["required"]
     assert schemas["Job"]["properties"]["page_codes_short"]["type"] == "integer"
     assert "page_codes_short" not in schemas["Job"]["required"]
     from contracts import VAULT_ERROR_STATUS
@@ -417,7 +419,7 @@ def test_contract_0_11_0_changes():
     assert VAULT_ERROR_STATUS["vault_other_version"] == 409
     assert VAULT_ERROR_STATUS["key_store_unavailable"] == 503
     assert str(VaultError("recovery_needed")) == "recovery_needed"
-    assert "recovery_needed" in (VaultAccess.unlock.__doc__ or "")
+    assert "recovery_needed" in (VaultAccess.sign_in.__doc__ or "")
     api = _api()
     status = api["components"]["schemas"]["VaultStatus"]
     assert status["properties"]["recovery_needed"]["type"] == "boolean"

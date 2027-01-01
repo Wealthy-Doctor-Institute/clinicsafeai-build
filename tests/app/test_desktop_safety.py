@@ -1,9 +1,11 @@
 """Desktop safety rules that only show in the packaged app: the audit trail without a console,
 the automatic lock (SEC-7) and the development switches. Synthetic data only."""
+import hashlib
 import io
 import json
 import logging
 import sys
+import types
 
 import pytest
 from starlette.testclient import TestClient
@@ -13,7 +15,7 @@ from app.engine.main import create_app
 from app.launcher import core
 from deid import audit, models
 from deid.engine import ClinicPrivacyEngine
-from deid.vault.access import DesktopVault
+from tests.support.vaults import PASSWORD, DesktopVault
 from deid.vault.keys import MemoryKeyStore
 
 from .conftest import SEEDED, TOKEN, ReferenceTxtAdapter, ReferenceWriter, upload
@@ -54,7 +56,7 @@ def test_every_call_is_kept_in_the_audit_file_when_the_app_has_no_console(access
     monkeypatch.setattr(sys, "stdout", None)
     core.quiet_streams()
     api = _client(access)
-    assert api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 30}).status_code == 201
+    assert api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 30}).status_code == 201
     job_id = upload(api).json()["job_id"]
     api.get(f"/v1/jobs/{job_id}")
     api.post(f"/v1/jobs/{job_id}/approve", json={"attestation": True})
@@ -73,7 +75,7 @@ def test_the_desktop_keeps_its_audit_next_to_the_vault(monkeypatch, tmp_path):
 def test_the_engine_locks_and_closes_open_files_after_the_idle_time(access):
     api = _client(access, idle_lock_seconds=60)
     service = api.app.state.service
-    api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 30})
+    api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 30})
     job_id = upload(api).json()["job_id"]
     now = service._last_activity
     assert service.lock_if_idle(now + 59) is None                 # still in use
@@ -88,7 +90,7 @@ def test_the_engine_locks_and_closes_open_files_after_the_idle_time(access):
 def test_any_authenticated_call_keeps_the_engine_unlocked(access):
     api = _client(access, idle_lock_seconds=60)
     service = api.app.state.service
-    api.post("/v1/vault/setup", json={"pin": PIN, "retention_days": 30})
+    api.post("/v1/vault/setup", json={"password": PASSWORD, "pin": PIN, "retention_days": 30})
     before = service._last_activity
     api.get("/v1/vault")                                          # the screen's once-a-minute status call
     assert service._last_activity > before
@@ -104,6 +106,10 @@ def test_a_packaged_app_ignores_development_switches_outside_the_build_workflow(
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert models.dev_switch(switch) is False                     # a physician's computer
     monkeypatch.setenv("CI", "true")
+    assert models.dev_switch(switch) is False                     # CI=true alone is not enough (F-29)
+    lock = types.SimpleNamespace(DEV_KEY_SHA256=hashlib.sha256(b"this build").hexdigest())
+    monkeypatch.setitem(sys.modules, models.BUILD_LOCK, lock)
+    monkeypatch.setenv("DEID_BUILD_KEY", "this build")
     assert models.dev_switch(switch) is True                      # the build workflow's self-test
 
 

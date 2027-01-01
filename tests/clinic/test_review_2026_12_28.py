@@ -20,6 +20,7 @@ from app.launcher.server_setup import COPYING, DONE, FAILED, STARTING, Answer, S
 from contracts import CONTRACT_VERSION
 from deid.vault.clinic import open_clinic_vault
 from deid.vault.keys import MemoryKeyStore
+from tests.support.vaults import PASSWORD as VAULT_PASSWORD
 
 from .conftest import Person
 from .test_joined_app import _app, _join, running  # noqa: F401 - the server on a real port
@@ -132,9 +133,9 @@ def test_r74_the_screen_is_told_how_many_were_deleted_at_the_clinic(running, tmp
     _join(desk, port, check)
     sarah = Person(desk, "sarah.lee", manager.secret, manager.step)
     sarah.sign_in()
-    sarah.call("POST", "/connection/names", json={"pin": "246813"})
+    sarah.call("POST", "/connection/names", json={"password": VAULT_PASSWORD})
     clinic.server.delete_patient(code)
-    again = sarah.call("POST", "/connection/names", json={"pin": "246813"})
+    again = sarah.call("POST", "/connection/names", json={"password": VAULT_PASSWORD})
     assert again.json() == {"added": 0, "already": 0, "left": 0, "deleted": 1, "clashes": []}
 
 

@@ -7,7 +7,7 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from documents import ocr
-from documents.restore import MAX_CODE_VARIANTS, READ_UPSCALE_BELOW, FileRestore, _look_alikes, _restore_picture
+from documents.restore import MAX_CODE_VARIANTS, READ_UPSCALE_BELOW, FileRestore, _look_alikes, _Lookup, _restore_picture
 
 WIDTH, HEIGHT = 600, 40
 
@@ -97,7 +97,7 @@ def test_qa014_a_large_picture_or_a_pdf_page_is_read_once_and_again_larger_only_
     asked = readings(monkeypatch, line("MRN:", "[MRN-E0CPYJ]", scale=2), line("MRN:", "[MRN-EOCPY¥]"), width=wide)
     _, restored, unknown = FileRestore().restore(picture(wide, 60), "png", vault(MRN_E0CPYJ="4482913"))
     assert (restored, unknown) == (1, []) and asked == [(wide, 60), (2 * wide, 120)]
-    found = type("Found", (), {"probe": lambda self, token: None, "value": lambda self, token: None})()
+    found = _Lookup(lambda token: None)
     asked = readings(monkeypatch, [], line("MRN:", "[MRN-EOCPY¥]"), width=9000)
     _restore_picture(Image.new("RGB", (9000, 6000), "white"), found, upscale=False)        # too large to read at a larger size
     assert asked == [(9000, 6000)]

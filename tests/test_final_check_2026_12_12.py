@@ -73,7 +73,7 @@ def test_r5_4_words_found_in_the_laid_out_download_become_items_with_their_reaso
     lines = ["Flight Toronto (YYZ) to Helsinki", "Economy / Coach (V)", "Seat Economy / Coach"]
     doc = make_doc(lines)
     result = engine.process_document(doc)
-    verifier_reads(engine, monkeypatch, {"YYZ": "CITY", "Economy /\r\nCoach": "ORGANIZATION"})
+    verifier_reads(engine, monkeypatch, {"YYZ": "CITY", "Economy /\nCoach": "ORGANIZATION"})       # it reads one kind of line end
     download = "\r\n".join(result.redacted_units.values()).replace("(YYZ)", "( YYZ)").replace(
         "Economy / Coach (V)", "Economy /\r\nCoach (V)")
     hits = engine.rescan_export(download.encode(), result, permit_approved=False)

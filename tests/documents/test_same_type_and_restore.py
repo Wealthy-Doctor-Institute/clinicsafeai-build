@@ -220,7 +220,8 @@ def test_d33_word_restores_a_code_split_over_runs_and_copies_everything_else(vau
         xml = package.read("word/document.xml").decode()
         assert package.read("word/styles.xml") == before.read("word/styles.xml")
         assert package.namelist() == before.namelist()
-    assert "Seen Maria &quot;Mia&quot; Gonzalez, Jr. today" in xml and "(419) 555-0182" in xml
+    assert "Seen Maria &quot;Mia&quot; Gonzalez, Jr.</w:t>" in xml and "(419) 555-0182" in xml
+    assert "<w:rPr><w:b/></w:rPr><w:t> today</w:t>" in xml                  # the text after the code keeps its own look
     assert 'mc:Ignorable="w14"' in xml and 'xmlns:w14=' in xml               # prefixes kept: Word opens it
     assert "[PATIENT-</w:t>" in xml                                         # never joined across paragraphs
     assert restored == 2 and unknown == []
